@@ -39,7 +39,7 @@ blake3 = "1"
 infer = "0.22"
 unicode-normalization = "0.1"
 ignore = "0.4"
-sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros", "migrate", "derive"] }
 tempfile = "3"
 proptest = "1"
 

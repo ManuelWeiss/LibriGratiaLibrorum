@@ -6,6 +6,18 @@ license.workspace = true
 repository.workspace = true
 description = "SQLite repositories, migrations, FTS5 index (Phase 1+). Phase 0: schema constants."
 
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+libris-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+
 [lints]
 workspace = true
 
