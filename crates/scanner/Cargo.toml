@@ -8,6 +8,20 @@ description = "Collection walking, diffing, move detection (Phase 1+). Phase 0: 
 
 [dependencies]
 serde.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+ignore.workspace = true
+unicode-normalization.workspace = true
+libris-core.workspace = true
+libris-collfs.workspace = true
+libris-formats.workspace = true
+libris-storage.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+tokio.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true
