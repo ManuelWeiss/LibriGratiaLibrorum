@@ -1071,18 +1071,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "libris-calibre"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libris-core",
+ "libris-formats",
+ "libris-scanner",
+ "libris-storage",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+ "zip",
+]
+
+[[package]]
 name = "libris-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "libris-auth",
+ "libris-calibre",
  "libris-core",
  "libris-formats",
  "libris-jobs",
  "libris-scanner",
  "libris-storage",
  "serde_json",
+ "sqlx",
  "tempfile",
  "tokio",
  "tracing-subscriber",

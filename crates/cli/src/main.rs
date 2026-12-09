@@ -77,6 +77,11 @@ enum Cmd {
         #[arg(long, default_value_t = 10)]
         limit: i64,
     },
+    /// Import Calibre metadata (read-only) into a scanned collection.
+    Calibre {
+        #[command(subcommand)]
+        cmd: CalibreCmd,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -154,6 +159,19 @@ enum WorkerCmd {
         kinds: Option<String>,
         #[arg(long = "lease-secs", default_value_t = 300)]
         lease_secs: i64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CalibreCmd {
+    /// Import Calibre metadata into a collection of already-scanned books.
+    Import {
+        #[arg(long)]
+        collection: String,
+        #[arg(long = "calibre-db")]
+        calibre_db: String,
+        #[arg(long = "dry-run", default_value_t = false)]
+        dry_run: bool,
     },
 }
 
@@ -499,6 +517,43 @@ async fn search_cmd(
     Ok(hits)
 }
 
+async fn calibre_import(
+    db: &Db,
+    data_dir: &Path,
+    collection: &str,
+    calibre_db: &Path,
+    dry_run: bool,
+) -> anyhow::Result<libris_calibre::CalibreReport> {
+    let _ = data_dir;
+    let coll = match db.get_collection_by_name(collection).await {
+        Ok(c) => c,
+        Err(_) => {
+            if let Ok(id) = collection.parse::<i64>() {
+                db.get_collection(id).await?
+            } else {
+                db.get_collection_by_name(collection).await?
+            }
+        }
+    };
+    let opts = libris_calibre::CalibreImportOptions { dry_run };
+    let rep = libris_calibre::import_collection(db, coll.id, calibre_db, &opts).await?;
+    println!(
+        "calibre import {}: seen={} matched={} filled={} skipped={}",
+        if dry_run { "(dry-run)" } else { "" },
+        rep.books_seen,
+        rep.books_matched,
+        rep.fields_filled,
+        rep.books_skipped
+    );
+    for w in &rep.warnings {
+        println!("warning: {w}");
+    }
+    if dry_run {
+        println!("dry-run: no changes written");
+    }
+    Ok(rep)
+}
+
 fn read_password_stdin() -> anyhow::Result<String> {
     use std::io::BufRead as _;
     let mut line = String::new();
@@ -750,6 +805,22 @@ fn main() -> anyhow::Result<()> {
             let db = open_db(&dir)?;
             rt().block_on(search_cmd(&db, dir.as_path(), &query, &collection, limit))?;
         }
+        Cmd::Calibre { cmd } => match cmd {
+            CalibreCmd::Import {
+                collection,
+                calibre_db,
+                dry_run,
+            } => {
+                let db = open_db(&dir)?;
+                rt().block_on(calibre_import(
+                    &db,
+                    dir.as_path(),
+                    &collection,
+                    Path::new(&calibre_db),
+                    dry_run,
+                ))?;
+            }
+        },
     }
     Ok(())
 }
@@ -1033,5 +1104,101 @@ mod tests {
         let e_now = libris_auth::expiry_after_days(0);
         assert_eq!(e_now.len(), 19);
         assert!(e > e_now);
+    }
+
+    #[tokio::test]
+    async fn calibre_import_dry_run_then_real() {
+        use sqlx::SqlitePool;
+        use sqlx::sqlite::SqliteConnectOptions;
+        let (_dir, db, data_dir) = test_db().await;
+        let root = data_dir.join("lib");
+        std::fs::create_dir_all(&root).unwrap();
+        let coll = db
+            .create_collection(
+                "main",
+                root.to_str().unwrap(),
+                CollectionMode::Readonly,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        let book = db
+            .insert_book("", "", None, None, None, None, None)
+            .await
+            .unwrap();
+        db.insert_file(
+            book.id,
+            coll.id,
+            "Author/Title (1)/book.epub",
+            "Author/Title (1)/book.epub",
+            "epub",
+            1,
+            1,
+            "fp",
+            None,
+        )
+        .await
+        .unwrap();
+        let calibre = data_dir.join("metadata.db");
+        {
+            let opts = SqliteConnectOptions::new()
+                .filename(&calibre)
+                .create_if_missing(true);
+            let pool = SqlitePool::connect_with(opts).await.unwrap();
+            for ddl in [
+                "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, sort TEXT, pubdate TEXT, series_index REAL, path TEXT, languages TEXT, rating INTEGER, metadata_locked_json TEXT)",
+                "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, sort TEXT)",
+                "CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INTEGER, author INTEGER)",
+                "CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, sort TEXT)",
+                "CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INTEGER, tag INTEGER)",
+                "CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT, sort TEXT)",
+                "CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INTEGER, series INTEGER)",
+                "CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT, sort TEXT)",
+                "CREATE TABLE books_publishers_link (id INTEGER PRIMARY KEY, book INTEGER, publisher INTEGER)",
+                "CREATE TABLE identifiers (id INTEGER PRIMARY KEY, book INTEGER, type TEXT, val TEXT)",
+                "CREATE TABLE comments (id INTEGER PRIMARY KEY, book INTEGER, text TEXT)",
+                "CREATE TABLE custom_columns (id INTEGER PRIMARY KEY, num INTEGER, name TEXT, label TEXT, datatype TEXT, is_multiple INTEGER)",
+                "CREATE TABLE custom_column_1 (id INTEGER PRIMARY KEY, book INTEGER, val TEXT)",
+            ] {
+                sqlx::query(ddl).execute(&pool).await.unwrap();
+            }
+            sqlx::query("INSERT INTO books (id, title, sort, path, languages, rating, metadata_locked_json) VALUES (1, 'T', 't', 'Author/Title (1)', 'en', 8, '{}')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO authors (id, name, sort) VALUES (1, 'A', 'A')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO books_authors_link (book, author) VALUES (1, 1)")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO custom_columns (num, name, label, datatype, is_multiple) VALUES (1, 'Notes', 'notes', 'text', 0)")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO custom_column_1 (book, val) VALUES (1, 'v')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+        }
+        let dry = calibre_import(&db, &data_dir, "main", &calibre, true)
+            .await
+            .unwrap();
+        assert_eq!(dry.books_matched, 1);
+        assert_eq!(db.get_book(book.id).await.unwrap().title, "");
+        let real = calibre_import(&db, &data_dir, "main", &calibre, false)
+            .await
+            .unwrap();
+        assert_eq!(real.books_matched, 1);
+        assert_eq!(db.get_book(book.id).await.unwrap().title, "T");
+        assert!(
+            calibre_import(&db, &data_dir, "nope", &calibre, false)
+                .await
+                .is_err()
+        );
     }
 }
