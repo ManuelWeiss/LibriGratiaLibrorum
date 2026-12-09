@@ -43,6 +43,14 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros", "migr
 tempfile = "3"
 proptest = "1"
 
+argon2 = "0.6"
+password-hash = "0.6"
+rand = "0.10"
+sha2 = "0.11"
+subtle = "2"
+notify = "9"
+notify-debouncer-mini = "0.8"
+
 libris-core = { path = "crates/core" }
 libris-collfs = { path = "crates/collfs" }
 libris-formats = { path = "crates/formats" }
