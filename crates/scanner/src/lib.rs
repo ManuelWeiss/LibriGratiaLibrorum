@@ -5,11 +5,11 @@
 //! so a re-run converges without losing book identity.
 
 use blake3::Hasher;
-use libris_collfs::{open_collection, FsError, RelativePath, SecureCollectionFs};
+use libris_collfs::{FsError, RelativePath, SecureCollectionFs, open_collection};
 use libris_core::FileFormat;
 use libris_formats::epub::EpubHandler;
 use libris_formats::mobi::MobiHandler;
-use libris_formats::{sort_key, FormatError, FormatHandler, ParseLimits, RawMetadata};
+use libris_formats::{FormatError, FormatHandler, ParseLimits, RawMetadata, sort_key};
 use libris_storage::{BookFileRow, Db, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -313,15 +313,15 @@ fn discover(
             continue;
         }
         let norm = norm_path(&raw);
-        if let Some(prev) = seen_norms.get(&norm) {
-            if prev != &raw {
-                rep.warnings.push(format!(
-                    "unicode collision, skipping {raw} (collides with {prev})"
-                ));
-                // Identity is ambiguous: fail closed, do not mark missing.
-                rep.outcome = ScanOutcome::CompletedWithWarnings;
-                continue;
-            }
+        if let Some(prev) = seen_norms.get(&norm)
+            && prev != &raw
+        {
+            rep.warnings.push(format!(
+                "unicode collision, skipping {raw} (collides with {prev})"
+            ));
+            // Identity is ambiguous: fail closed, do not mark missing.
+            rep.outcome = ScanOutcome::CompletedWithWarnings;
+            continue;
         }
         seen_norms.insert(norm.clone(), raw.clone());
         let relp = RelativePath {
@@ -524,21 +524,20 @@ async fn run_scan(
         // a stored hash match on the fingerprint alone; the fresh full
         // hash is stored below so the *next* move confirms against it.)
         let mut moved = false;
-        if let Some(cands) = vanished_by_fp.get_mut(&p.fingerprint) {
-            if let Some(pos) = cands
+        if let Some(cands) = vanished_by_fp.get_mut(&p.fingerprint)
+            && let Some(pos) = cands
                 .iter()
                 .position(|v| v.content_hash.as_ref().is_none_or(|h| h == &p.content_hash))
-            {
-                let v = cands.remove(pos);
-                db.update_file_paths(v.id, &p.raw, &p.norm).await?;
-                db.refresh_file(v.id, p.size as i64, p.mtime_ns, &p.fingerprint)
-                    .await?;
-                db.set_file_hash(v.id, &p.content_hash).await?;
-                rep.moved += 1;
-                moved_ids.insert(v.id);
-                seen.insert(p.raw.clone());
-                moved = true;
-            }
+        {
+            let v = cands.remove(pos);
+            db.update_file_paths(v.id, &p.raw, &p.norm).await?;
+            db.refresh_file(v.id, p.size as i64, p.mtime_ns, &p.fingerprint)
+                .await?;
+            db.set_file_hash(v.id, &p.content_hash).await?;
+            rep.moved += 1;
+            moved_ids.insert(v.id);
+            seen.insert(p.raw.clone());
+            moved = true;
         }
         if !moved {
             still_fresh.push(p);
@@ -1276,11 +1275,10 @@ mod tests {
                     // Same content lives in one book.
                     let mut by_hash: HashMap<String, i64> = HashMap::new();
                     for r in rows.iter().filter(|r| r.status == "present") {
-                        if let Some(h) = &r.content_hash {
-                            if let Some(prev) = by_hash.insert(h.clone(), r.book_id) {
+                        if let Some(h) = &r.content_hash
+                            && let Some(prev) = by_hash.insert(h.clone(), r.book_id) {
                                 assert_eq!(prev, r.book_id, "hash {h} split across books");
                             }
-                        }
                     }
                 });
             }
