@@ -37,7 +37,7 @@ pub fn new_uuid() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Db {
     pool: SqlitePool,
 }
