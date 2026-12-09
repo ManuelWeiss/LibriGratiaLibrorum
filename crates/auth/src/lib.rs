@@ -45,6 +45,11 @@ fn now_plus(d: Duration) -> String {
         .expect("fixed-width datetime always formats")
 }
 
+/// Expiry timestamp (SQLite datetime) `days` days from now.
+pub fn expiry_after_days(days: i64) -> String {
+    now_plus(Duration::days(days))
+}
+
 // ---- passwords ----
 
 /// Fill with operating-system entropy. Panics only if the OS RNG itself

@@ -1076,11 +1076,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libris-auth",
  "libris-core",
  "libris-formats",
+ "libris-jobs",
  "libris-scanner",
  "libris-storage",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing-subscriber",
 ]

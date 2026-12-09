@@ -58,6 +58,8 @@ libris-collfs = { path = "crates/collfs" }
 libris-formats = { path = "crates/formats" }
 libris-storage = { path = "crates/storage" }
 libris-scanner = { path = "crates/scanner" }
+libris-auth = { path = "crates/auth" }
+libris-jobs = { path = "crates/jobs" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
