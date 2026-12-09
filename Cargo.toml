@@ -10,6 +10,7 @@ members = [
     "crates/api",
     "crates/server",
     "crates/cli",
+    "crates/calibre",
 ]
 resolver = "2"
 
@@ -60,6 +61,7 @@ libris-storage = { path = "crates/storage" }
 libris-scanner = { path = "crates/scanner" }
 libris-auth = { path = "crates/auth" }
 libris-jobs = { path = "crates/jobs" }
+libris-calibre = { path = "crates/calibre" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
