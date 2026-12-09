@@ -10,7 +10,7 @@ use libris_core::FileFormat;
 use libris_formats::epub::EpubHandler;
 use libris_formats::mobi::MobiHandler;
 use libris_formats::{FormatError, FormatHandler, ParseLimits, RawMetadata, sort_key};
-use libris_storage::{BookFileRow, Db, StorageError};
+use libris_storage::{BookFileRow, Db, StorageError, Tx};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -434,6 +434,18 @@ async fn run_scan(
         existing.by_raw.insert(row.rel_path_raw.clone(), row);
     }
 
+    // Every persist below lands in one transaction together with its
+    // outbox events; a crash before commit leaves no partial state.
+    let mut tx = db.transaction().await?;
+    tx.outbox_emit(
+        "scan.started",
+        &format!(
+            "{{\"collection_id\":{},\"generation\":{generation}}}",
+            coll.id
+        ),
+    )
+    .await?;
+
     // (raw, row) for files whose content changed or which reappeared.
     let mut seen: HashSet<String> = HashSet::new();
     // New files needing books, with parsed metadata.
@@ -488,14 +500,14 @@ async fn run_scan(
                 seen.insert(cand.raw.clone());
                 if row.status == "missing" {
                     // Reappeared: treat as changed.
-                    refresh_changed(db, fs, row, cand, opts, &mut rep, true).await?;
+                    refresh_changed(&mut tx, fs, row, cand, opts, &mut rep, true).await?;
                 } else if opts.deep
                     || row.size != cand.size as i64
                     || row.mtime_ns != cand.mtime_ns as i64
                 {
-                    refresh_changed(db, fs, row, cand, opts, &mut rep, false).await?;
+                    refresh_changed(&mut tx, fs, row, cand, opts, &mut rep, false).await?;
                 } else {
-                    db.touch_file(row.id).await?;
+                    tx.touch_file(row.id).await?;
                 }
             }
         }
@@ -530,10 +542,18 @@ async fn run_scan(
                 .position(|v| v.content_hash.as_ref().is_none_or(|h| h == &p.content_hash))
         {
             let v = cands.remove(pos);
-            db.update_file_paths(v.id, &p.raw, &p.norm).await?;
-            db.refresh_file(v.id, p.size as i64, p.mtime_ns, &p.fingerprint)
+            tx.update_file_paths(v.id, &p.raw, &p.norm).await?;
+            tx.refresh_file(v.id, p.size as i64, p.mtime_ns, &p.fingerprint)
                 .await?;
-            db.set_file_hash(v.id, &p.content_hash).await?;
+            tx.set_file_hash(v.id, &p.content_hash).await?;
+            tx.outbox_emit(
+                "file.moved",
+                &format!(
+                    "{{\"file_id\":{},\"book_id\":{},\"from\":{:?},\"to\":{:?}}}",
+                    v.id, v.book_id, v.rel_path_raw, p.raw
+                ),
+            )
+            .await?;
             rep.moved += 1;
             moved_ids.insert(v.id);
             seen.insert(p.raw.clone());
@@ -551,41 +571,47 @@ async fn run_scan(
     let mut groups: HashMap<(String, String), Vec<ParsedFile>> = HashMap::new();
     for p in still_fresh {
         if let Some(&bid) = batch_books.get(&p.content_hash) {
-            db.insert_file(
-                bid,
-                coll.id,
-                &p.raw,
-                &p.norm,
-                p.format.as_str(),
-                p.size as i64,
-                p.mtime_ns,
-                &p.fingerprint,
-                Some(&p.content_hash),
-            )
-            .await?;
+            let row = tx
+                .insert_file(
+                    bid,
+                    coll.id,
+                    &p.raw,
+                    &p.norm,
+                    p.format.as_str(),
+                    p.size as i64,
+                    p.mtime_ns,
+                    &p.fingerprint,
+                    Some(&p.content_hash),
+                )
+                .await?;
             rep.added += 1;
+            tx.outbox_emit("file.added", &file_payload(row.id, bid))
+                .await?;
             continue;
         }
-        if let Some(d) = db
+        if let Some(d) = tx
             .find_present_by_hash(coll.id, &p.content_hash)
             .await?
             .first()
         {
             let bid = d.book_id;
-            db.insert_file(
-                bid,
-                coll.id,
-                &p.raw,
-                &p.norm,
-                p.format.as_str(),
-                p.size as i64,
-                p.mtime_ns,
-                &p.fingerprint,
-                Some(&p.content_hash),
-            )
-            .await?;
+            let row = tx
+                .insert_file(
+                    bid,
+                    coll.id,
+                    &p.raw,
+                    &p.norm,
+                    p.format.as_str(),
+                    p.size as i64,
+                    p.mtime_ns,
+                    &p.fingerprint,
+                    Some(&p.content_hash),
+                )
+                .await?;
             batch_books.insert(p.content_hash.clone(), bid);
             rep.added += 1;
+            tx.outbox_emit("file.added", &file_payload(row.id, bid))
+                .await?;
             continue;
         }
         let (parent, file) = split_parent_stem(&p.raw);
@@ -608,39 +634,45 @@ async fn run_scan(
         let mut new_files = Vec::new();
         for f in files {
             if let Some(&bid) = batch_books.get(&f.content_hash) {
-                db.insert_file(
-                    bid,
-                    coll.id,
-                    &f.raw,
-                    &f.norm,
-                    f.format.as_str(),
-                    f.size as i64,
-                    f.mtime_ns,
-                    &f.fingerprint,
-                    Some(&f.content_hash),
-                )
-                .await?;
+                let row = tx
+                    .insert_file(
+                        bid,
+                        coll.id,
+                        &f.raw,
+                        &f.norm,
+                        f.format.as_str(),
+                        f.size as i64,
+                        f.mtime_ns,
+                        &f.fingerprint,
+                        Some(&f.content_hash),
+                    )
+                    .await?;
                 rep.added += 1;
-            } else if let Some(d) = db
+                tx.outbox_emit("file.added", &file_payload(row.id, bid))
+                    .await?;
+            } else if let Some(d) = tx
                 .find_present_by_hash(coll.id, &f.content_hash)
                 .await?
                 .first()
             {
                 let bid = d.book_id;
-                db.insert_file(
-                    bid,
-                    coll.id,
-                    &f.raw,
-                    &f.norm,
-                    f.format.as_str(),
-                    f.size as i64,
-                    f.mtime_ns,
-                    &f.fingerprint,
-                    Some(&f.content_hash),
-                )
-                .await?;
+                let row = tx
+                    .insert_file(
+                        bid,
+                        coll.id,
+                        &f.raw,
+                        &f.norm,
+                        f.format.as_str(),
+                        f.size as i64,
+                        f.mtime_ns,
+                        &f.fingerprint,
+                        Some(&f.content_hash),
+                    )
+                    .await?;
                 batch_books.insert(f.content_hash.clone(), bid);
                 rep.added += 1;
+                tx.outbox_emit("file.added", &file_payload(row.id, bid))
+                    .await?;
             } else {
                 new_files.push(f);
             }
@@ -648,7 +680,7 @@ async fn run_scan(
         if new_files.is_empty() {
             continue;
         }
-        let book_id = create_book_with_files(db, coll.id, &new_files, opts, &mut rep).await?;
+        let book_id = create_book_with_files(&mut tx, coll.id, &new_files, opts, &mut rep).await?;
         for f in &new_files {
             batch_books.insert(f.content_hash.clone(), book_id);
         }
@@ -663,8 +695,28 @@ async fn run_scan(
             .filter(|r| !moved_ids.contains(&r.id))
             .map(|r| r.id)
             .collect();
-        rep.missing = db.mark_missing(&missing_ids).await? as usize;
+        rep.missing = tx.mark_missing(&missing_ids).await? as usize;
+        for id in &missing_ids {
+            let book_id = existing
+                .by_raw
+                .values()
+                .find(|r| r.id == *id)
+                .map(|r| r.book_id)
+                .unwrap_or(0);
+            tx.outbox_emit("file.missing", &file_payload(*id, book_id))
+                .await?;
+        }
     }
+
+    tx.outbox_emit(
+        "scan.finished",
+        &format!(
+            "{{\"collection_id\":{},\"generation\":{},\"outcome\":{:?},\"added\":{},\"updated\":{},\"moved\":{},\"missing\":{},\"restored\":{}}}",
+            coll.id, generation, rep.outcome.as_str(), rep.added, rep.updated, rep.moved, rep.missing, rep.restored
+        ),
+    )
+    .await?;
+    tx.commit().await?;
 
     Ok(rep)
 }
@@ -744,10 +796,16 @@ async fn parse_new(
     }))
 }
 
+/// Minimal event payload: globally unique file id plus its book.
+/// Subscribers resolve collections through the file row.
+fn file_payload(file_id: i64, book_id: i64) -> String {
+    format!("{{\"file_id\":{file_id},\"book_id\":{book_id}}}")
+}
+
 /// Re-parse a changed or reappeared file and update its book.
 #[allow(clippy::too_many_arguments)]
 async fn refresh_changed(
-    db: &Db,
+    tx: &mut Tx<'_>,
     fs: &dyn SecureCollectionFs,
     row: &BookFileRow,
     cand: &Candidate,
@@ -797,12 +855,12 @@ async fn refresh_changed(
         })
         .map_err(ScanError::from)?;
     let hash = full_hash(&mut opened)?;
-    let book = db.get_book(row.book_id).await?;
+    let book = tx.get_book(row.book_id).await?;
     let title = parsed
         .title
         .clone()
         .unwrap_or_else(|| stem_of(&cand.raw).to_string());
-    db.update_book_metadata(
+    tx.update_book_metadata(
         book.id,
         &title,
         &sort_key(&title),
@@ -813,36 +871,40 @@ async fn refresh_changed(
         parsed.description.as_deref(),
     )
     .await?;
-    link_metadata(db, book.id, &parsed).await?;
-    db.refresh_file(row.id, cand.size as i64, cand.mtime_ns as i64, &fp)
+    link_metadata(&mut *tx, book.id, &parsed).await?;
+    tx.refresh_file(row.id, cand.size as i64, cand.mtime_ns as i64, &fp)
         .await?;
     if row.format != format.as_str() {
-        db.update_file_format(row.id, format.as_str()).await?;
+        tx.update_file_format(row.id, format.as_str()).await?;
     }
-    db.set_file_hash(row.id, &hash).await?;
+    tx.set_file_hash(row.id, &hash).await?;
     if restored {
-        db.set_file_present(row.id).await?;
+        tx.set_file_present(row.id).await?;
+        tx.outbox_emit("file.restored", &file_payload(row.id, book.id))
+            .await?;
         rep.restored += 1;
     } else {
+        tx.outbox_emit("file.changed", &file_payload(row.id, book.id))
+            .await?;
         rep.updated += 1;
     }
     if let Ok(Some(cover)) = handler.extract_cover(&mut opened) {
-        let _ = store_cover(db, &opts.cache_dir, book.id, row.id, &cover, rep).await;
+        let _ = store_cover(&mut *tx, &opts.cache_dir, book.id, row.id, &cover, rep).await;
     }
     Ok(())
 }
 
-async fn link_metadata(db: &Db, book_id: i64, md: &RawMetadata) -> Result<(), ScanError> {
+async fn link_metadata(tx: &mut Tx<'_>, book_id: i64, md: &RawMetadata) -> Result<(), ScanError> {
     for (pos, creator) in md.creators.iter().enumerate() {
         if creator.trim().is_empty() {
             continue;
         }
-        let aid = db.ensure_author(creator.trim()).await?;
-        db.link_author(book_id, aid, pos as i64).await?;
+        let aid = tx.ensure_author(creator.trim()).await?;
+        tx.link_author(book_id, aid, pos as i64).await?;
     }
     for (scheme, value) in &md.identifiers {
         if !value.trim().is_empty() {
-            db.insert_identifier(book_id, scheme.trim(), value.trim())
+            tx.insert_identifier(book_id, scheme.trim(), value.trim())
                 .await?;
         }
     }
@@ -850,14 +912,14 @@ async fn link_metadata(db: &Db, book_id: i64, md: &RawMetadata) -> Result<(), Sc
         if tag.trim().is_empty() {
             continue;
         }
-        let tid = db.ensure_tag(tag.trim()).await?;
-        db.link_tag(book_id, tid).await?;
+        let tid = tx.ensure_tag(tag.trim()).await?;
+        tx.link_tag(book_id, tid).await?;
     }
     Ok(())
 }
 
 async fn store_cover(
-    db: &Db,
+    tx: &mut Tx<'_>,
     cache_dir: &Path,
     book_id: i64,
     file_id: i64,
@@ -875,13 +937,13 @@ async fn store_cover(
         rep.warnings.push(format!("cover write failed: {e}"));
         return Ok(());
     }
-    db.upsert_asset(book_id, "cover", "orig", &name, Some(file_id))
+    tx.upsert_asset(book_id, "cover", "orig", &name, Some(file_id))
         .await?;
     Ok(())
 }
 
 async fn create_book_with_files(
-    db: &Db,
+    tx: &mut Tx<'_>,
     collection_id: i64,
     files: &[ParsedFile],
     opts: &ScanOptions,
@@ -893,7 +955,7 @@ async fn create_book_with_files(
         .title
         .clone()
         .unwrap_or_else(|| stem_of(&best.raw).to_string());
-    let book = db
+    let book = tx
         .insert_book(
             &title,
             &sort_key(&title),
@@ -904,9 +966,11 @@ async fn create_book_with_files(
             best.metadata.description.as_deref(),
         )
         .await?;
-    link_metadata(db, book.id, &best.metadata).await?;
+    link_metadata(&mut *tx, book.id, &best.metadata).await?;
+    tx.outbox_emit("book.created", &format!("{{\"book_id\":{}}}", book.id))
+        .await?;
     for f in files {
-        let row = db
+        let row = tx
             .insert_file(
                 book.id,
                 collection_id,
@@ -919,10 +983,12 @@ async fn create_book_with_files(
                 Some(&f.content_hash),
             )
             .await?;
+        tx.outbox_emit("file.added", &file_payload(row.id, book.id))
+            .await?;
         if let Some(cover) = &f.cover {
-            let _ = store_cover(db, &opts.cache_dir, book.id, row.id, cover, rep).await;
+            let _ = store_cover(&mut *tx, &opts.cache_dir, book.id, row.id, cover, rep).await;
         }
-        link_metadata(db, book.id, &f.metadata).await?;
+        link_metadata(&mut *tx, book.id, &f.metadata).await?;
         rep.added += 1;
     }
     Ok(book.id)
@@ -1056,6 +1122,29 @@ mod tests {
     async fn only_completed_marks_missing() {
         assert!(ScanOutcome::Completed.may_mark_missing());
         assert!(!ScanOutcome::CompletedWithWarnings.may_mark_missing());
+    }
+
+    #[tokio::test]
+    async fn scan_emits_outbox_events_atomically() {
+        let (_d, db, root, cache) = test_setup().await;
+        write(&root, "a.epub", &sample_epub("A", "Auth", "one"));
+        let r1 = scan(&db, &cache).await;
+        assert_eq!(r1.outcome, ScanOutcome::Completed);
+        let events = db.outbox_claim(100, 60, "test").await.unwrap();
+        let topics: Vec<&str> = events.iter().map(|e| e.topic.as_str()).collect();
+        assert!(topics.contains(&"scan.started"), "{topics:?}");
+        assert!(topics.contains(&"scan.finished"), "{topics:?}");
+        assert!(topics.contains(&"book.created"), "{topics:?}");
+        assert!(topics.contains(&"file.added"), "{topics:?}");
+        for e in &events {
+            db.outbox_ack(e.id).await.unwrap();
+        }
+        // Second scan: no changes, but lifecycle events still bracket it.
+        let r2 = scan(&db, &cache).await;
+        assert_eq!((r2.added, r2.updated, r2.moved, r2.missing), (0, 0, 0, 0));
+        let events = db.outbox_claim(100, 60, "test").await.unwrap();
+        let topics: Vec<&str> = events.iter().map(|e| e.topic.as_str()).collect();
+        assert_eq!(topics, vec!["scan.started", "scan.finished"]);
     }
 
     #[tokio::test]
