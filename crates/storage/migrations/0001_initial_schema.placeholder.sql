@@ -1,6 +1,0 @@
--- Phase 1 owns this file. The implementation plan requires:
--- full FKs + ON DELETE behaviour on every join table (book_authors, book_tags,
--- identifiers, book_assets, field_values, collection_access, user_book_state,
--- shelf_books, sessions, api_tokens), books.source_rating (not rating),
--- book_files.rel_path_raw + rel_path_norm, owner_user_id on collections,
--- granted_by/granted_at on collection_access, versioned JSON blobs, FTS5 table.
