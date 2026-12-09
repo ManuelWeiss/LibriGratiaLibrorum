@@ -470,6 +470,16 @@ impl Db {
         Ok(())
     }
 
+    pub async fn update_file_format(&self, id: i64, format: &str) -> Result<(), StorageError> {
+        sqlx::query("UPDATE book_files SET format = ? WHERE id = ?")
+            .bind(format)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     pub async fn set_file_present(&self, id: i64) -> Result<(), StorageError> {
         sqlx::query(
             "UPDATE book_files SET status = 'present', missing_since = NULL,

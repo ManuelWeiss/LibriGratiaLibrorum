@@ -27,6 +27,7 @@ pub struct RawMetadata {
     pub publisher: Option<String>,
     pub description: Option<String>,
     pub identifiers: Vec<(String, String)>,
+    pub subjects: Vec<String>,
     pub series: Option<String>,
     pub series_index: Option<f64>,
 }
@@ -299,6 +300,7 @@ pub mod epub {
     const COVER_MAX_BYTES: u64 = 16 << 20;
     const MAX_TOC_ENTRIES: usize = 2000;
 
+    #[derive(Debug, Clone)]
     pub struct EpubHandler {
         limits: ParseLimits,
     }
@@ -352,6 +354,7 @@ pub mod epub {
         publisher: Option<String>,
         description: Option<String>,
         identifiers: Vec<(String, String)>,
+        subjects: Vec<String>,
         series: Option<String>,
         series_index: Option<f64>,
         manifest: Vec<ManifestItem>,
@@ -392,6 +395,12 @@ pub mod epub {
                             truncate_field(v, limits.max_field_len),
                         )
                     })
+                    .collect(),
+                subjects: self
+                    .subjects
+                    .iter()
+                    .take(100)
+                    .map(|s| truncate_field(s, 128))
                     .collect(),
                 series: self
                     .series
@@ -556,6 +565,7 @@ pub mod epub {
                 publisher: None,
                 description: None,
                 identifiers: Vec::new(),
+                subjects: Vec::new(),
                 series: None,
                 series_index: None,
                 manifest: Vec::new(),
@@ -614,7 +624,14 @@ pub mod epub {
     fn is_text_element(name: &str) -> bool {
         matches!(
             name,
-            "title" | "creator" | "language" | "publisher" | "description" | "identifier" | "meta"
+            "title"
+                | "creator"
+                | "language"
+                | "publisher"
+                | "description"
+                | "identifier"
+                | "subject"
+                | "meta"
         )
     }
 
@@ -640,6 +657,7 @@ pub mod epub {
             publisher: None,
             description: None,
             identifiers: Vec::new(),
+            subjects: Vec::new(),
             series: None,
             series_index: None,
             manifest: Vec::new(),
@@ -740,6 +758,11 @@ pub mod epub {
                             };
                             if data.identifiers.len() < 100 {
                                 data.identifiers.push((scheme, t));
+                            }
+                        }
+                        "subject" if !t.is_empty() => {
+                            if data.subjects.len() < 100 {
+                                data.subjects.push(t);
                             }
                         }
                         "meta" => {
@@ -1135,6 +1158,7 @@ pub mod epub {
 pub mod mobi {
     use super::*;
 
+    #[derive(Debug, Clone)]
     pub struct MobiHandler {
         limits: ParseLimits,
     }
@@ -1434,6 +1458,7 @@ pub mod mobi {
             language,
             description,
             identifiers,
+            subjects: Vec::new(),
             series: None,
             series_index: None,
             publisher,
