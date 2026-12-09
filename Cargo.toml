@@ -17,7 +17,7 @@ resolver = "2"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "TBD"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/ManuelWeiss/LibrisGratiaLibris"
 
 [workspace.dependencies]
@@ -54,14 +54,14 @@ subtle = "2"
 notify = "9"
 notify-debouncer-mini = "0.8"
 
-libris-core = { path = "crates/core" }
-libris-collfs = { path = "crates/collfs" }
-libris-formats = { path = "crates/formats" }
-libris-storage = { path = "crates/storage" }
-libris-scanner = { path = "crates/scanner" }
-libris-auth = { path = "crates/auth" }
-libris-jobs = { path = "crates/jobs" }
-libris-calibre = { path = "crates/calibre" }
+libris-core = { version = "0.1.0", path = "crates/core" }
+libris-collfs = { version = "0.1.0", path = "crates/collfs" }
+libris-formats = { version = "0.1.0", path = "crates/formats" }
+libris-storage = { version = "0.1.0", path = "crates/storage" }
+libris-scanner = { version = "0.1.0", path = "crates/scanner" }
+libris-auth = { version = "0.1.0", path = "crates/auth" }
+libris-jobs = { version = "0.1.0", path = "crates/jobs" }
+libris-calibre = { version = "0.1.0", path = "crates/calibre" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
