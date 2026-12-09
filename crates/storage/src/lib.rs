@@ -1336,6 +1336,429 @@ impl Db {
     }
 }
 
+/// A single SQLite transaction: every scan commit lands books, files and
+/// outbox events atomically. `&mut *tx` is the sqlx executor; the SQL
+/// mirrors the `Db` methods above statement for statement.
+pub struct Tx<'c> {
+    tx: sqlx::Transaction<'c, sqlx::Sqlite>,
+}
+
+impl Db {
+    pub async fn transaction(&self) -> Result<Tx<'_>, StorageError> {
+        Ok(Tx {
+            tx: self.pool.begin().await.map_err(db_err)?,
+        })
+    }
+}
+
+impl<'c> Tx<'c> {
+    pub async fn commit(self) -> Result<(), StorageError> {
+        self.tx.commit().await.map_err(db_err)
+    }
+
+    pub async fn outbox_emit(
+        &mut self,
+        topic: &str,
+        payload_json: &str,
+    ) -> Result<(), StorageError> {
+        sqlx::query("INSERT INTO outbox (topic, payload_json) VALUES (?, ?)")
+            .bind(topic)
+            .bind(payload_json)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn ensure_named(
+        &mut self,
+        insert_sql: &'static str,
+        select_sql: &'static str,
+        name: &str,
+        sort: &str,
+    ) -> Result<i64, StorageError> {
+        sqlx::query(insert_sql)
+            .bind(name)
+            .bind(sort)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query_scalar::<_, i64>(select_sql)
+            .bind(name)
+            .fetch_one(&mut *self.tx)
+            .await
+            .map_err(db_err)
+    }
+
+    pub async fn ensure_author(&mut self, name: &str) -> Result<i64, StorageError> {
+        self.ensure_named(
+            "INSERT OR IGNORE INTO authors (name, sort) VALUES (?, ?)",
+            "SELECT id FROM authors WHERE name = ?",
+            name,
+            name,
+        )
+        .await
+    }
+
+    pub async fn ensure_series(&mut self, name: &str) -> Result<i64, StorageError> {
+        self.ensure_named(
+            "INSERT OR IGNORE INTO series (name, sort) VALUES (?, ?)",
+            "SELECT id FROM series WHERE name = ?",
+            name,
+            name,
+        )
+        .await
+    }
+
+    pub async fn ensure_tag(&mut self, name: &str) -> Result<i64, StorageError> {
+        sqlx::query("INSERT OR IGNORE INTO tags (name) VALUES (?)")
+            .bind(name)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query_scalar::<_, i64>("SELECT id FROM tags WHERE name = ?")
+            .bind(name)
+            .fetch_one(&mut *self.tx)
+            .await
+            .map_err(db_err)
+    }
+
+    pub async fn ensure_publisher(&mut self, name: &str) -> Result<i64, StorageError> {
+        sqlx::query("INSERT OR IGNORE INTO publishers (name) VALUES (?)")
+            .bind(name)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query_scalar::<_, i64>("SELECT id FROM publishers WHERE name = ?")
+            .bind(name)
+            .fetch_one(&mut *self.tx)
+            .await
+            .map_err(db_err)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_book(
+        &mut self,
+        title: &str,
+        title_sort: &str,
+        series: Option<&str>,
+        series_index: Option<f64>,
+        publisher: Option<&str>,
+        language: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<BookRow, StorageError> {
+        let series_id = match series {
+            Some(s) if !s.is_empty() => Some(self.ensure_series(s).await?),
+            _ => None,
+        };
+        let publisher_id = match publisher {
+            Some(p) if !p.is_empty() => Some(self.ensure_publisher(p).await?),
+            _ => None,
+        };
+        let uuid = new_uuid();
+        let id = sqlx::query(
+            "INSERT INTO books (uuid, title, title_sort, series_id, series_index,
+                                publisher_id, language, description)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&uuid)
+        .bind(title)
+        .bind(title_sort)
+        .bind(series_id)
+        .bind(series_index)
+        .bind(publisher_id)
+        .bind(language)
+        .bind(description)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?
+        .last_insert_rowid();
+        self.get_book(id).await
+    }
+
+    pub async fn get_book(&mut self, id: i64) -> Result<BookRow, StorageError> {
+        sqlx::query_as::<_, BookRow>("SELECT * FROM books WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *self.tx)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| StorageError::NotFound(format!("book id {id}")))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_book_metadata(
+        &mut self,
+        id: i64,
+        title: &str,
+        title_sort: &str,
+        series: Option<&str>,
+        series_index: Option<f64>,
+        publisher: Option<&str>,
+        language: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let series_id = match series {
+            Some(s) if !s.is_empty() => Some(self.ensure_series(s).await?),
+            _ => None,
+        };
+        let publisher_id = match publisher {
+            Some(p) if !p.is_empty() => Some(self.ensure_publisher(p).await?),
+            _ => None,
+        };
+        sqlx::query(
+            "UPDATE books SET title = ?, title_sort = ?, series_id = ?,
+                              series_index = ?, publisher_id = ?, language = ?,
+                              description = ?, updated_at = datetime('now')
+             WHERE id = ?",
+        )
+        .bind(title)
+        .bind(title_sort)
+        .bind(series_id)
+        .bind(series_index)
+        .bind(publisher_id)
+        .bind(language)
+        .bind(description)
+        .bind(id)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn link_author(
+        &mut self,
+        book_id: i64,
+        author_id: i64,
+        position: i64,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO book_authors (book_id, author_id, position) VALUES (?, ?, ?)",
+        )
+        .bind(book_id)
+        .bind(author_id)
+        .bind(position)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn link_tag(&mut self, book_id: i64, tag_id: i64) -> Result<(), StorageError> {
+        sqlx::query("INSERT OR IGNORE INTO book_tags (book_id, tag_id) VALUES (?, ?)")
+            .bind(book_id)
+            .bind(tag_id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn insert_identifier(
+        &mut self,
+        book_id: i64,
+        scheme: &str,
+        value: &str,
+    ) -> Result<(), StorageError> {
+        sqlx::query("INSERT OR IGNORE INTO identifiers (book_id, scheme, value) VALUES (?, ?, ?)")
+            .bind(book_id)
+            .bind(scheme)
+            .bind(value)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn upsert_asset(
+        &mut self,
+        book_id: i64,
+        kind: &str,
+        variant: &str,
+        path: &str,
+        source_file_id: Option<i64>,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO book_assets (book_id, kind, variant, path, source_file_id)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (book_id, kind, variant)
+             DO UPDATE SET path = excluded.path, source_file_id = excluded.source_file_id",
+        )
+        .bind(book_id)
+        .bind(kind)
+        .bind(variant)
+        .bind(path)
+        .bind(source_file_id)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_file(
+        &mut self,
+        book_id: i64,
+        collection_id: i64,
+        raw: &str,
+        norm: &str,
+        format: &str,
+        size: i64,
+        mtime_ns: i64,
+        fingerprint: &str,
+        content_hash: Option<&str>,
+    ) -> Result<BookFileRow, StorageError> {
+        let uuid = new_uuid();
+        let id = sqlx::query(
+            "INSERT INTO book_files (uuid, book_id, collection_id, rel_path_raw,
+                                     rel_path_norm, format, size, mtime_ns,
+                                     fingerprint, content_hash)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&uuid)
+        .bind(book_id)
+        .bind(collection_id)
+        .bind(raw)
+        .bind(norm)
+        .bind(format)
+        .bind(size)
+        .bind(mtime_ns)
+        .bind(fingerprint)
+        .bind(content_hash)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?
+        .last_insert_rowid();
+        self.get_file(id).await
+    }
+
+    pub async fn get_file(&mut self, id: i64) -> Result<BookFileRow, StorageError> {
+        sqlx::query_as::<_, BookFileRow>("SELECT * FROM book_files WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *self.tx)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| StorageError::NotFound(format!("file id {id}")))
+    }
+
+    pub async fn touch_file(&mut self, id: i64) -> Result<(), StorageError> {
+        sqlx::query("UPDATE book_files SET last_seen_at = datetime('now') WHERE id = ?")
+            .bind(id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn refresh_file(
+        &mut self,
+        id: i64,
+        size: i64,
+        mtime_ns: i64,
+        fingerprint: &str,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "UPDATE book_files SET size = ?, mtime_ns = ?, fingerprint = ?,
+                                   status = 'present', missing_since = NULL,
+                                   last_seen_at = datetime('now')
+             WHERE id = ?",
+        )
+        .bind(size)
+        .bind(mtime_ns)
+        .bind(fingerprint)
+        .bind(id)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn set_file_hash(&mut self, id: i64, hash: &str) -> Result<(), StorageError> {
+        sqlx::query("UPDATE book_files SET content_hash = ? WHERE id = ?")
+            .bind(hash)
+            .bind(id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn update_file_format(&mut self, id: i64, format: &str) -> Result<(), StorageError> {
+        sqlx::query("UPDATE book_files SET format = ? WHERE id = ?")
+            .bind(format)
+            .bind(id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn set_file_present(&mut self, id: i64) -> Result<(), StorageError> {
+        sqlx::query(
+            "UPDATE book_files SET status = 'present', missing_since = NULL,
+                                   last_seen_at = datetime('now')
+             WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn update_file_paths(
+        &mut self,
+        id: i64,
+        raw: &str,
+        norm: &str,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "UPDATE book_files SET rel_path_raw = ?, rel_path_norm = ?,
+                                   status = 'present', missing_since = NULL,
+                                   last_seen_at = datetime('now')
+             WHERE id = ?",
+        )
+        .bind(raw)
+        .bind(norm)
+        .bind(id)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn mark_missing(&mut self, ids: &[i64]) -> Result<u64, StorageError> {
+        let mut n = 0;
+        for id in ids {
+            let r = sqlx::query(
+                "UPDATE book_files SET status = 'missing', missing_since = datetime('now')
+                 WHERE id = ? AND status = 'present'",
+            )
+            .bind(id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+            n += r.rows_affected();
+        }
+        Ok(n)
+    }
+
+    pub async fn find_present_by_hash(
+        &mut self,
+        collection_id: i64,
+        hash: &str,
+    ) -> Result<Vec<BookFileRow>, StorageError> {
+        sqlx::query_as::<_, BookFileRow>(
+            "SELECT * FROM book_files
+             WHERE collection_id = ? AND content_hash = ? AND status = 'present'",
+        )
+        .bind(collection_id)
+        .bind(hash)
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(db_err)
+    }
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct OutboxRow {
     pub id: i64,
@@ -1668,5 +2091,30 @@ mod tests {
         assert_eq!(n, 1);
         let hits = db.search_books(&[c.id], "messiah", 10).await.unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tx_commit_and_rollback() {
+        let (_d, db) = test_db().await;
+        let mut tx = db.transaction().await.unwrap();
+        let b = tx
+            .insert_book("Tx Book", "tx book", None, None, None, None, None)
+            .await
+            .unwrap();
+        tx.outbox_emit("BookCreated", "{}").await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(db.get_book(b.id).await.is_ok());
+        assert_eq!(db.outbox_claim(10, 60, "w").await.unwrap().len(), 1);
+        // Uncommitted work vanishes with the transaction.
+        let mut tx2 = db.transaction().await.unwrap();
+        let b2 = tx2
+            .insert_book("Lost Book", "lost book", None, None, None, None, None)
+            .await
+            .unwrap();
+        drop(tx2);
+        assert!(matches!(
+            db.get_book(b2.id).await,
+            Err(StorageError::NotFound(_))
+        ));
     }
 }
