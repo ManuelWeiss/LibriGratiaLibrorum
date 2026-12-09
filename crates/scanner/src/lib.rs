@@ -16,8 +16,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ScanOutcome {
+    #[default]
     Completed,
     CompletedWithWarnings,
     Incomplete,
@@ -90,12 +91,6 @@ pub struct ScanReport {
     pub restored: usize,
     pub missing: usize,
     pub warnings: Vec<String>,
-}
-
-impl Default for ScanOutcome {
-    fn default() -> Self {
-        ScanOutcome::Completed
-    }
 }
 
 const HEAD_TAIL_PROBE: u64 = 65536;
