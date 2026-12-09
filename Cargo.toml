@@ -21,6 +21,8 @@ repository = "https://github.com/ManuelWeiss/LibrisGratiaLibris"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
+hex = "0.4"
+time = { version = "0.3", features = ["macros", "formatting"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }

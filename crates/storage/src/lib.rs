@@ -1343,6 +1343,12 @@ pub struct Tx<'c> {
     tx: sqlx::Transaction<'c, sqlx::Sqlite>,
 }
 
+impl<'c> std::fmt::Debug for Tx<'c> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tx").finish_non_exhaustive()
+    }
+}
+
 impl Db {
     pub async fn transaction(&self) -> Result<Tx<'_>, StorageError> {
         Ok(Tx {
