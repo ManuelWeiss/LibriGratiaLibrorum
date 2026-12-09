@@ -1,0 +1,23 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Runtime data (never commit a real library/DB)
+/data/
+*.sqlite
+*.sqlite3
+db.sqlite-wal
+db.sqlite-shm
+
+# Local config & secrets
+.env
+*.toml.local
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
