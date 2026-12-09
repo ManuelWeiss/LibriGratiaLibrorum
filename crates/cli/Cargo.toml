@@ -22,9 +22,11 @@ libris-storage.workspace = true
 libris-scanner.workspace = true
 libris-auth.workspace = true
 libris-jobs.workspace = true
+libris-calibre.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+sqlx.workspace = true
 
 [lints]
 workspace = true
