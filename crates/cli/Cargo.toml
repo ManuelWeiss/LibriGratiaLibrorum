@@ -13,7 +13,13 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
 tracing-subscriber.workspace = true
+libris-core.workspace = true
+libris-formats.workspace = true
+libris-storage.workspace = true
+libris-scanner.workspace = true
 
 [lints]
 workspace = true

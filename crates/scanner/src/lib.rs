@@ -521,6 +521,7 @@ async fn run_scan(
             .push(row);
     }
     let mut still_fresh = Vec::new();
+    let mut moved_ids: HashSet<i64> = HashSet::new();
     for p in fresh {
         // A vanished row with the same fingerprint is a move candidate.
         // parse_new already hashed the new bytes, so confirmation against
@@ -539,6 +540,7 @@ async fn run_scan(
                     .await?;
                 db.set_file_hash(v.id, &p.content_hash).await?;
                 rep.moved += 1;
+                moved_ids.insert(v.id);
                 seen.insert(p.raw.clone());
                 moved = true;
             }
@@ -664,6 +666,7 @@ async fn run_scan(
             .by_raw
             .values()
             .filter(|r| r.status == "present" && !seen.contains(&r.rel_path_raw))
+            .filter(|r| !moved_ids.contains(&r.id))
             .map(|r| r.id)
             .collect();
         rep.missing = db.mark_missing(&missing_ids).await? as usize;
@@ -1089,6 +1092,8 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].book_id, book_id);
         assert_eq!(after[0].rel_path_raw, "renamed.epub");
+        // The moved row must not be marked missing in the same scan.
+        assert_eq!(after[0].status, "present");
     }
 
     #[tokio::test]
