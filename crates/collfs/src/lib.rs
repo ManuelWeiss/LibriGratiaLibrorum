@@ -47,6 +47,10 @@ pub enum FsError {
     NotRegularFile,
     #[error("not found")]
     NotFound,
+    #[error("already exists")]
+    AlreadyExists,
+    #[error("cross-device move: copy + delete instead")]
+    CrossDevice,
     #[error("size limit exceeded")]
     LimitExceeded,
     #[error("I/O error: {0}")]
@@ -125,6 +129,21 @@ impl std::io::Seek for OpenedFile {
 pub trait SecureCollectionFs: Send + Sync {
     fn open_read(&self, relative: &RelativePath) -> Result<OpenedFile, FsError>;
     fn stat(&self, relative: &RelativePath) -> Result<FileMetadata, FsError>;
+    /// Create a directory and all parents. Symlinked ancestors are rejected.
+    fn create_dir_all(&self, dir: &RelativePath) -> Result<(), FsError>;
+    /// Stream content into a temp file plus an atomic no-clobber rename.
+    /// Temp files use a `.libris-tmp-*.part` name the scanner ignores.
+    /// Returns bytes written.
+    fn write_stream(
+        &self,
+        relative: &RelativePath,
+        src: &mut dyn std::io::Read,
+    ) -> Result<u64, FsError>;
+    /// Delete a file. Symlinks are refused unless following is enabled.
+    fn remove_file(&self, relative: &RelativePath) -> Result<(), FsError>;
+    /// Atomic rename within the collection (no-clobber). Cross-device
+    /// links fail with `CrossDevice`; callers fall back to copy + delete.
+    fn rename_within(&self, from: &RelativePath, to: &RelativePath) -> Result<(), FsError>;
 }
 
 fn mtime_ns_of(md: &std::fs::Metadata) -> i128 {
@@ -141,8 +160,23 @@ fn mtime_ns_of(md: &std::fs::Metadata) -> i128 {
 mod backend {
     use super::*;
     use rustix::fd::OwnedFd;
-    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat, openat2};
+    use rustix::fs::{
+        AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, ResolveFlags, mkdirat, openat, openat2,
+        renameat_with, statat, unlinkat,
+    };
+    use rustix::io::Errno;
     use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn tmp_name() -> String {
+        format!(
+            ".libris-tmp-{}-{}.part",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        )
+    }
 
     /// Production backend: every open is one `openat2` syscall against the
     /// root fd with `RESOLVE_BENEATH` (plus `NO_SYMLINKS` unless following is
@@ -192,6 +226,29 @@ mod backend {
                 self.resolve_flags(),
             )
             .map_err(map_err)
+        }
+
+        /// Resolve all but the last component to a directory fd, never
+        /// following symlinks. The final name may not contain `/`.
+        fn open_parent(&self, raw: &str) -> Result<(OwnedFd, String), FsError> {
+            let comps = check_components(raw)?;
+            let mut dir = openat(
+                &self.root_fd,
+                ".",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+            .map_err(map_err)?;
+            for comp in &comps[..comps.len().saturating_sub(1)] {
+                dir = openat(
+                    &dir,
+                    *comp,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )
+                .map_err(map_err)?;
+            }
+            Ok((dir, comps[comps.len() - 1].to_string()))
         }
     }
 
@@ -260,6 +317,124 @@ mod backend {
                 ino,
             })
         }
+
+        fn create_dir_all(&self, dir: &RelativePath) -> Result<(), FsError> {
+            let comps = check_components(&dir.raw)?;
+            let mut parent = openat(
+                &self.root_fd,
+                ".",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+            .map_err(map_err)?;
+            for comp in &comps {
+                match mkdirat(&parent, *comp, Mode::from_bits_truncate(0o755)) {
+                    Ok(()) => {}
+                    Err(Errno::EXIST) => {}
+                    Err(e) => return Err(map_err(e)),
+                }
+                parent = openat(
+                    &parent,
+                    *comp,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )
+                .map_err(map_err)?;
+            }
+            Ok(())
+        }
+
+        fn write_stream(
+            &self,
+            relative: &RelativePath,
+            src: &mut dyn std::io::Read,
+        ) -> Result<u64, FsError> {
+            let (parent, name) = self.open_parent(&relative.raw)?;
+            let tmp = tmp_name();
+            let fd = openat2(
+                &parent,
+                Path::new(&tmp),
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                Mode::from_bits_truncate(0o644),
+                self.resolve_flags(),
+            )
+            .map_err(map_err)?;
+            let mut file = std::fs::File::from(fd);
+            let mut buf = [0u8; 65536];
+            let mut total: u64 = 0;
+            loop {
+                match src.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        use std::io::Write as _;
+                        if let Err(e) = file.write_all(&buf[..n]) {
+                            let _ = unlinkat(&parent, tmp.as_str(), AtFlags::empty());
+                            return Err(FsError::Io(e.to_string()));
+                        }
+                        total = total.saturating_add(n as u64);
+                    }
+                    Err(e) => {
+                        let _ = unlinkat(&parent, tmp.as_str(), AtFlags::empty());
+                        return Err(FsError::Io(e.to_string()));
+                    }
+                }
+            }
+            if let Err(e) = file.sync_all() {
+                let _ = unlinkat(&parent, tmp.as_str(), AtFlags::empty());
+                return Err(FsError::Io(e.to_string()));
+            }
+            drop(file);
+            match renameat_with(
+                &parent,
+                tmp.as_str(),
+                &parent,
+                name.as_str(),
+                RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => Ok(total),
+                Err(e) => {
+                    let _ = unlinkat(&parent, tmp.as_str(), AtFlags::empty());
+                    Err(match e {
+                        Errno::EXIST => FsError::AlreadyExists,
+                        _ => map_err(e),
+                    })
+                }
+            }
+        }
+
+        fn remove_file(&self, relative: &RelativePath) -> Result<(), FsError> {
+            let (parent, name) = self.open_parent(&relative.raw)?;
+            if !self.follow_symlinks {
+                let st =
+                    statat(&parent, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(map_err)?;
+                if FileType::from_raw_mode(st.st_mode) == FileType::Symlink {
+                    return Err(FsError::UnsafePath);
+                }
+            }
+            unlinkat(&parent, name.as_str(), AtFlags::empty()).map_err(|e| match e {
+                Errno::NOENT => FsError::NotFound,
+                _ => map_err(e),
+            })
+        }
+
+        fn rename_within(&self, from: &RelativePath, to: &RelativePath) -> Result<(), FsError> {
+            let (old_parent, old_name) = self.open_parent(&from.raw)?;
+            let (new_parent, new_name) = self.open_parent(&to.raw)?;
+            renameat_with(
+                &old_parent,
+                old_name.as_str(),
+                &new_parent,
+                new_name.as_str(),
+                RenameFlags::NOREPLACE,
+            )
+            .map_err(|e| match e {
+                Errno::NOENT | Errno::NOTDIR => FsError::NotFound,
+                Errno::EXIST => FsError::AlreadyExists,
+                Errno::XDEV => FsError::CrossDevice,
+                Errno::LOOP | Errno::NAMETOOLONG => FsError::UnsafePath,
+                _ => map_err(e),
+            })
+        }
     }
 }
 
@@ -303,6 +478,22 @@ mod backend {
                 follow_symlinks,
                 lock: std::sync::Mutex::new(()),
             })
+        }
+
+        /// Join components under the canonical root, refusing symlinked
+        /// intermediate components. Callers hold the lock.
+        fn resolve_locked(&self, raw: &str) -> Result<PathBuf, FsError> {
+            let comps = check_components(raw)?;
+            let mut cur = self.canonical_root.clone();
+            for comp in &comps[..comps.len().saturating_sub(1)] {
+                cur.push(comp);
+                let md = std::fs::symlink_metadata(&cur).map_err(|_| FsError::NotFound)?;
+                if md.file_type().is_symlink() || !md.file_type().is_dir() {
+                    return Err(FsError::UnsafePath);
+                }
+            }
+            cur.push(comps[comps.len() - 1]);
+            Ok(cur)
         }
     }
 
@@ -360,6 +551,107 @@ mod backend {
                 is_regular_file: true,
                 dev: 0,
                 ino: 0,
+            })
+        }
+
+        fn create_dir_all(&self, dir: &RelativePath) -> Result<(), FsError> {
+            let _guard = self.lock.lock().map_err(|e| FsError::Io(e.to_string()))?;
+            let cur = self.resolve_locked(&dir.raw)?;
+            match std::fs::symlink_metadata(&cur) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(md) if md.file_type().is_dir() => return Ok(()),
+                _ => return Err(FsError::UnsafePath),
+            }
+            std::fs::create_dir_all(&cur).map_err(|e| FsError::Io(e.to_string()))?;
+            // Re-verify: no symlink was swapped in along the created path.
+            let check = self.resolve_locked(&dir.raw)?;
+            if std::fs::symlink_metadata(&check)
+                .map(|m| m.file_type().is_dir())
+                .unwrap_or(false)
+            {
+                Ok(())
+            } else {
+                Err(FsError::UnsafePath)
+            }
+        }
+
+        fn tmp_path_locked(&self, parent: &std::path::Path) -> std::path::PathBuf {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static C: AtomicU64 = AtomicU64::new(0);
+            parent.join(format!(
+                ".libris-tmp-{}-{}.part",
+                std::process::id(),
+                C.fetch_add(1, Ordering::Relaxed)
+            ))
+        }
+
+        fn write_stream(
+            &self,
+            relative: &RelativePath,
+            src: &mut dyn std::io::Read,
+        ) -> Result<u64, FsError> {
+            use std::io::Write as _;
+            let _guard = self.lock.lock().map_err(|e| FsError::Io(e.to_string()))?;
+            let dest = self.resolve_locked(&relative.raw)?;
+            if std::fs::symlink_metadata(&dest).is_ok() {
+                return Err(FsError::AlreadyExists);
+            }
+            let parent = dest.parent().ok_or(FsError::UnsafePath)?.to_path_buf();
+            std::fs::create_dir_all(&parent).map_err(|e| FsError::Io(e.to_string()))?;
+            let tmp = self.tmp_path_locked(&parent);
+            let mut total: u64 = 0;
+            let result = (|| -> Result<u64, FsError> {
+                let mut f = std::fs::File::create(&tmp).map_err(|e| FsError::Io(e.to_string()))?;
+                let mut buf = [0u8; 65536];
+                loop {
+                    match src.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            f.write_all(&buf[..n])
+                                .map_err(|e| FsError::Io(e.to_string()))?;
+                            total = total.saturating_add(n as u64);
+                        }
+                        Err(e) => return Err(FsError::Io(e.to_string())),
+                    }
+                }
+                f.sync_all().map_err(|e| FsError::Io(e.to_string()))?;
+                drop(f);
+                std::fs::rename(&tmp, &dest).map_err(|e| FsError::Io(e.to_string()))?;
+                Ok(total)
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            result
+        }
+
+        fn remove_file(&self, relative: &RelativePath) -> Result<(), FsError> {
+            let _guard = self.lock.lock().map_err(|e| FsError::Io(e.to_string()))?;
+            let cur = self.resolve_locked(&relative.raw)?;
+            let md = std::fs::symlink_metadata(&cur).map_err(|_| FsError::NotFound)?;
+            if md.file_type().is_symlink() && !self.follow_symlinks {
+                return Err(FsError::UnsafePath);
+            }
+            if !md.file_type().is_file() && !md.file_type().is_symlink() {
+                return Err(FsError::NotRegularFile);
+            }
+            std::fs::remove_file(&cur).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => FsError::NotFound,
+                _ => FsError::Io(e.to_string()),
+            })
+        }
+
+        fn rename_within(&self, from: &RelativePath, to: &RelativePath) -> Result<(), FsError> {
+            let _guard = self.lock.lock().map_err(|e| FsError::Io(e.to_string()))?;
+            let src = self.resolve_locked(&from.raw)?;
+            let dst = self.resolve_locked(&to.raw)?;
+            if std::fs::symlink_metadata(&dst).is_ok() {
+                return Err(FsError::AlreadyExists);
+            }
+            std::fs::rename(&src, &dst).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => FsError::NotFound,
+                std::io::ErrorKind::AlreadyExists => FsError::AlreadyExists,
+                _ => FsError::Io(e.to_string()),
             })
         }
     }
@@ -510,5 +802,88 @@ mod tests {
             fs.open_read(&rel("pipe.epub")),
             Err(FsError::NotRegularFile)
         ));
+    }
+
+    fn write(fs: &dyn SecureCollectionFs, raw: &str, content: &[u8]) -> u64 {
+        fs.write_stream(&rel(raw), &mut &content[..]).unwrap()
+    }
+
+    #[test]
+    fn write_roundtrip_and_stat() {
+        let dir = testdir();
+        let fs = open_collection(dir.path(), false).unwrap();
+        fs.create_dir_all(&rel("sub/dir")).unwrap();
+        let n = write(&*fs, "sub/dir/book.epub", b"content-here");
+        assert_eq!(n, 12);
+        let st = fs.stat(&rel("sub/dir/book.epub")).unwrap();
+        assert_eq!(st.len, 12);
+        let mut opened = fs.open_read(&rel("sub/dir/book.epub")).unwrap();
+        assert_eq!(opened.read_all_limited(1024).unwrap(), b"content-here");
+    }
+
+    #[test]
+    fn write_is_no_clobber() {
+        let dir = testdir();
+        let fs = open_collection(dir.path(), false).unwrap();
+        write(&*fs, "a.epub", b"first");
+        let err = fs.write_stream(&rel("a.epub"), &mut &b"second"[..]);
+        assert!(matches!(err, Err(FsError::AlreadyExists)));
+        let mut opened = fs.open_read(&rel("a.epub")).unwrap();
+        assert_eq!(opened.read_all_limited(1024).unwrap(), b"first");
+    }
+
+    struct FailRead;
+    impl std::io::Read for FailRead {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::Other, "boom"))
+        }
+    }
+
+    #[test]
+    fn write_failure_leaves_no_temp() {
+        let dir = testdir();
+        let fs = open_collection(dir.path(), false).unwrap();
+        let err = fs.write_stream(&rel("x.epub"), &mut FailRead);
+        assert!(err.is_err());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+    }
+
+    #[test]
+    fn remove_and_rename() {
+        let dir = testdir();
+        let fs = open_collection(dir.path(), false).unwrap();
+        write(&*fs, "gone.epub", b"bye");
+        fs.remove_file(&rel("gone.epub")).unwrap();
+        assert!(matches!(fs.stat(&rel("gone.epub")), Err(FsError::NotFound)));
+        assert!(matches!(
+            fs.remove_file(&rel("gone.epub")),
+            Err(FsError::NotFound)
+        ));
+        write(&*fs, "a.epub", b"data");
+        write(&*fs, "b.epub", b"other");
+        assert!(matches!(
+            fs.rename_within(&rel("a.epub"), &rel("b.epub")),
+            Err(FsError::AlreadyExists)
+        ));
+        fs.rename_within(&rel("a.epub"), &rel("c.epub")).unwrap();
+        assert!(matches!(fs.stat(&rel("a.epub")), Err(FsError::NotFound)));
+        let mut opened = fs.open_read(&rel("c.epub")).unwrap();
+        assert_eq!(opened.read_all_limited(1024).unwrap(), b"data");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_rejects_symlinked_ancestor() {
+        use std::os::unix::fs::symlink;
+        let dir = testdir();
+        std::fs::create_dir_all(dir.path().join("real")).unwrap();
+        symlink("real", dir.path().join("link")).unwrap();
+        let fs = open_collection(dir.path(), false).unwrap();
+        assert!(fs.create_dir_all(&rel("link/sub")).is_err());
     }
 }
