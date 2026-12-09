@@ -1,0 +1,43 @@
+mod config;
+
+use clap::Parser;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "libris-server",
+    about = "LibrisGratiaLibris server (Phase 0: config check only)"
+)]
+struct Args {
+    /// Path to TOML config file.
+    #[arg(long)]
+    config: Option<String>,
+    /// Validate config and exit (used by CI / Docker entrypoint).
+    #[arg(long, default_value_t = false)]
+    check_config: bool,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .init();
+    let args = Args::parse();
+    let cfg = config::AppConfig::from_file(args.config.as_deref())?;
+    cfg.validate()?;
+    tracing::info!(bind = %cfg.bind_addr, data_dir = %cfg.data_dir.display(), "config ok");
+    if args.check_config {
+        println!(
+            "config ok: bind={} data_dir={}",
+            cfg.bind_addr,
+            cfg.data_dir.display()
+        );
+        return Ok(());
+    }
+    // Phase 1+ binds axum here. Phase 0 proves config + wiring compile.
+    println!(
+        "libris-server {} (Phase 0 skeleton — HTTP binds in Phase 1+)",
+        env!("CARGO_PKG_VERSION")
+    );
+    Ok(())
+}

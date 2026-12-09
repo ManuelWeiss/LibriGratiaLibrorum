@@ -1,0 +1,22 @@
+# LibrisGratiaLibris example config. Copy to config.toml and adjust.
+# Env overrides: LIBRIS_BIND_ADDR, LIBRIS_DATA_DIR, LIBRIS_BASE_URL, LIBRIS_READER_BASE_URL.
+
+# Loopback by default. Expose via reverse proxy or explicit Docker -p.
+bind_addr = "127.0.0.1:8080"
+data_dir = "./data"
+
+# Public URL when behind a reverse proxy (OPDS links, redirects).
+# base_url = "https://books.example.com"
+
+# Isolated reader origin (Phase 4). No app cookies there, ever.
+# reader_base_url = "https://reader-content.example.com"
+
+# Roots under which non-admin users may create private collections.
+allowed_roots = []
+
+# CIDRs whose X-Forwarded-*/identity headers are trusted. Empty = trust nobody.
+trusted_proxies = []
+
+https_enforced = true
+# DANGER (LAN dev only): allow HTTP Basic over plain HTTP.
+allow_basic_over_http_lan = false

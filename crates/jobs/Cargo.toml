@@ -1,0 +1,14 @@
+[package]
+name = "libris-jobs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Persistent job queue with leases (Phase 2+). Phase 0: job types."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

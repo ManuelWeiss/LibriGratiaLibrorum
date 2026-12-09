@@ -1,0 +1,13 @@
+[package]
+name = "libris-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "REST API routers and DTOs (Phase 3+). Phase 0: shared error/DTO types."
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

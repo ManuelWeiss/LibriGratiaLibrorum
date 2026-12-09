@@ -1,0 +1,42 @@
+[workspace]
+members = [
+    "crates/core",
+    "crates/collfs",
+    "crates/formats",
+    "crates/storage",
+    "crates/scanner",
+    "crates/jobs",
+    "crates/auth",
+    "crates/api",
+    "crates/server",
+    "crates/cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "TBD"
+repository = "https://github.com/ManuelWeiss/LibrisGratiaLibris"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+toml = { version = "0.8", features = ["display"] }
+
+libris-core = { path = "crates/core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
