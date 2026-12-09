@@ -141,7 +141,7 @@ fn mtime_ns_of(md: &std::fs::Metadata) -> i128 {
 mod backend {
     use super::*;
     use rustix::fd::OwnedFd;
-    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat, openat2};
+    use rustix::fs::{openat, openat2, Mode, OFlags, ResolveFlags, CWD};
     use std::path::Path;
 
     /// Production backend: every open is one `openat2` syscall against the
@@ -161,10 +161,7 @@ mod backend {
     }
 
     impl RustixCollectionFs {
-        pub fn open(
-            collection_root: &Path,
-            follow_symlinks: bool,
-        ) -> std::io::Result<Self> {
+        pub fn open(collection_root: &Path, follow_symlinks: bool) -> std::io::Result<Self> {
             let root_fd = openat(
                 CWD,
                 collection_root,
@@ -293,10 +290,7 @@ mod backend {
     }
 
     impl FallbackCollectionFs {
-        pub fn open(
-            collection_root: &Path,
-            follow_symlinks: bool,
-        ) -> std::io::Result<Self> {
+        pub fn open(collection_root: &Path, follow_symlinks: bool) -> std::io::Result<Self> {
             let canonical_root = collection_root.canonicalize()?;
             if !canonical_root.is_dir() {
                 return Err(std::io::Error::new(
@@ -343,8 +337,7 @@ mod backend {
                 // a FIFO for read would block. (Symlinks are handled above.)
                 return Err(FsError::NotRegularFile);
             }
-            let file =
-                std::fs::File::open(&cur).map_err(|e| FsError::Io(e.to_string()))?;
+            let file = std::fs::File::open(&cur).map_err(|e| FsError::Io(e.to_string()))?;
             let md = file.metadata().map_err(|e| FsError::Io(e.to_string()))?;
             if !md.file_type().is_file() {
                 return Err(FsError::NotRegularFile);
@@ -372,10 +365,10 @@ mod backend {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub use backend::RustixCollectionFs;
 #[cfg(not(target_os = "linux"))]
 pub use backend::FallbackCollectionFs;
+#[cfg(target_os = "linux")]
+pub use backend::RustixCollectionFs;
 
 /// Open a collection root. The root itself must be a real directory
 /// (never a symlink).
@@ -424,7 +417,9 @@ mod tests {
     fn traversal_is_rejected() {
         let dir = testdir();
         let fs = open_collection(dir.path(), false).unwrap();
-        for bad in ["", "/", "/abs", "..", "../x", "a/../b", "a//b", ".", "a/./b", "a\0b"] {
+        for bad in [
+            "", "/", "/abs", "..", "../x", "a/../b", "a//b", ".", "a/./b", "a\0b",
+        ] {
             assert!(fs.open_read(&rel(bad)).is_err(), "accepted {bad:?}");
             assert!(fs.stat(&rel(bad)).is_err(), "stat accepted {bad:?}");
         }
