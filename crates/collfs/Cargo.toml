@@ -9,6 +9,10 @@ description = "SecureCollectionFs port: descriptor-relative collection filesyste
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
