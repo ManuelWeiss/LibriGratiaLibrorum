@@ -9,6 +9,11 @@ description = "FormatHandler port plus hostile-file parse limits."
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+image.workspace = true
+ammonia.workspace = true
+infer.workspace = true
 
 [lints]
 workspace = true
