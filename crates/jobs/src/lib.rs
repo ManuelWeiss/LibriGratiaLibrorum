@@ -39,7 +39,6 @@ pub fn idempotency_key(kind: JobKind, target: &str) -> String {
 
 use libris_storage::{Db, JobRow, StorageError};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use tokio::sync::Notify;
 
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +87,11 @@ impl HandlerError {
 /// Domain work plugged into the worker. Implementations must be idempotent:
 /// a crash between handling and `complete_job` requeues the job after the
 /// lease expires.
+///
+/// Native `async fn` is deliberate: all handlers live in this workspace and
+/// their futures are `Send` (DB-backed). The lint is suppressed with that
+/// justification rather than pulling in `async-trait`.
+#[allow(async_fn_in_trait)]
 pub trait JobHandler: Send + Sync {
     async fn handle(&self, job: &JobRow) -> Result<JobOutcome, HandlerError>;
 }
@@ -101,6 +105,16 @@ pub struct Worker<H> {
     claim: String,
     lease_secs: i64,
     handler: H,
+}
+
+impl<H> std::fmt::Debug for Worker<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worker")
+            .field("kinds", &self.kinds)
+            .field("claim", &self.claim)
+            .field("lease_secs", &self.lease_secs)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<H: JobHandler> Worker<H> {
@@ -189,7 +203,7 @@ impl<H: JobHandler> Worker<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct DoneHandler {
         calls: AtomicUsize,
@@ -283,7 +297,6 @@ mod tests {
         assert_eq!(db.get_job(1).await.unwrap().state, "dead");
         assert!(!w.run_once().await.unwrap());
     }
-    use super::*;
     #[test]
     fn idempotency_key_stable() {
         assert_eq!(

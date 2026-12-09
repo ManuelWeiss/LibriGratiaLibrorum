@@ -1122,8 +1122,12 @@ dependencies = [
 name = "libris-jobs"
 version = "0.1.0"
 dependencies = [
+ "libris-storage",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
