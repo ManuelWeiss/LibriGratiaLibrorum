@@ -17,6 +17,8 @@ pub enum StorageError {
     NotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
     #[error("corrupt row: {0}")]
     Corrupt(String),
 }
@@ -140,6 +142,306 @@ impl Db {
             .fetch_all(&self.pool)
             .await
             .map_err(db_err)
+    }
+
+    pub async fn user_collection_ids(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<(i64, String)>, StorageError> {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT collection_id, level FROM collection_access WHERE user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)
+    }
+
+    // ---- users ----
+
+    pub async fn create_user(
+        &self,
+        username: &str,
+        display_name: Option<&str>,
+        password_hash: &str,
+        role: &str,
+    ) -> Result<UserRow, StorageError> {
+        if role != "admin" && role != "user" {
+            return Err(StorageError::InvalidInput(format!("bad role {role}")));
+        }
+        let uuid = new_uuid();
+        sqlx::query(
+            "INSERT INTO users (uuid, username, display_name, password_hash, role)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&uuid)
+        .bind(username)
+        .bind(display_name)
+        .bind(password_hash)
+        .bind(role)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        self.get_user_by_name(username).await
+    }
+
+    pub async fn get_user_by_name(&self, username: &str) -> Result<UserRow, StorageError> {
+        sqlx::query_as::<_, UserRow>("SELECT * FROM users WHERE username = ?")
+            .bind(username)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| StorageError::NotFound(format!("user {username}")))
+    }
+
+    pub async fn get_user(&self, id: i64) -> Result<UserRow, StorageError> {
+        sqlx::query_as::<_, UserRow>("SELECT * FROM users WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| StorageError::NotFound(format!("user id {id}")))
+    }
+
+    pub async fn set_password_hash(&self, id: i64, hash: &str) -> Result<(), StorageError> {
+        sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+            .bind(hash)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        self.delete_user_sessions(id).await
+    }
+
+    pub async fn disable_user(&self, id: i64, disabled: bool) -> Result<(), StorageError> {
+        sqlx::query("UPDATE users SET disabled = ? WHERE id = ?")
+            .bind(disabled)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        if disabled {
+            self.delete_user_sessions(id).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn list_users(&self) -> Result<Vec<UserRow>, StorageError> {
+        sqlx::query_as::<_, UserRow>("SELECT * FROM users ORDER BY username")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
+    // ---- sessions (opaque, server-side; secrets stored hashed) ----
+
+    pub async fn create_session(
+        &self,
+        id_hash: &str,
+        prefix: &str,
+        user_id: i64,
+        expires_at: &str,
+        user_agent: Option<&str>,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO sessions (id, prefix, user_id, expires_at, user_agent)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id_hash)
+        .bind(prefix)
+        .bind(user_id)
+        .bind(expires_at)
+        .bind(user_agent)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn get_session(&self, id_hash: &str) -> Result<Option<SessionRow>, StorageError> {
+        sqlx::query_as::<_, SessionRow>(
+            "SELECT * FROM sessions WHERE id = ? AND expires_at > datetime('now')",
+        )
+        .bind(id_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)
+    }
+
+    pub async fn touch_session(&self, id_hash: &str, expires_at: &str) -> Result<(), StorageError> {
+        sqlx::query("UPDATE sessions SET expires_at = ? WHERE id = ?")
+            .bind(expires_at)
+            .bind(id_hash)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn delete_session(&self, id_hash: &str) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM sessions WHERE id = ?")
+            .bind(id_hash)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn delete_user_sessions(&self, user_id: i64) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn list_user_sessions(&self, user_id: i64) -> Result<Vec<SessionRow>, StorageError> {
+        sqlx::query_as::<_, SessionRow>(
+            "SELECT * FROM sessions WHERE user_id = ? ORDER BY expires_at DESC",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)
+    }
+
+    // ---- API tokens (secret shown once; only prefix + hash stored) ----
+
+    pub async fn create_token(
+        &self,
+        user_id: i64,
+        name: &str,
+        prefix: &str,
+        token_hash: &str,
+        scopes: &str,
+        expires_at: Option<&str>,
+    ) -> Result<TokenRow, StorageError> {
+        sqlx::query(
+            "INSERT INTO api_tokens (user_id, name, prefix, token_hash, scopes, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(user_id)
+        .bind(name)
+        .bind(prefix)
+        .bind(token_hash)
+        .bind(scopes)
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        self.get_token_by_prefix(prefix)
+            .await?
+            .ok_or_else(|| StorageError::Corrupt("token vanished after insert".to_string()))
+    }
+
+    pub async fn get_token_by_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<Option<TokenRow>, StorageError> {
+        sqlx::query_as::<_, TokenRow>(
+            "SELECT * FROM api_tokens WHERE prefix = ? AND (expires_at IS NULL OR expires_at > datetime('now'))",
+        )
+        .bind(prefix)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)
+    }
+
+    pub async fn touch_token(&self, id: i64) -> Result<(), StorageError> {
+        sqlx::query("UPDATE api_tokens SET last_used_at = datetime('now') WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn revoke_token(&self, id: i64) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM api_tokens WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn list_user_tokens(&self, user_id: i64) -> Result<Vec<TokenRow>, StorageError> {
+        sqlx::query_as::<_, TokenRow>("SELECT * FROM api_tokens WHERE user_id = ? ORDER BY id")
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
+    // ---- collection sharing ----
+
+    pub async fn grant_access(
+        &self,
+        collection_id: i64,
+        user_id: i64,
+        level: &str,
+        granted_by: Option<&str>,
+    ) -> Result<(), StorageError> {
+        if level != "read" && level != "write" {
+            return Err(StorageError::InvalidInput(format!("bad level {level}")));
+        }
+        sqlx::query(
+            "INSERT INTO collection_access (collection_id, user_id, level, granted_by)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (collection_id, user_id)
+             DO UPDATE SET level = excluded.level, granted_by = excluded.granted_by, granted_at = datetime('now')",
+        )
+        .bind(collection_id)
+        .bind(user_id)
+        .bind(level)
+        .bind(granted_by)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn revoke_access(
+        &self,
+        collection_id: i64,
+        user_id: i64,
+    ) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM collection_access WHERE collection_id = ? AND user_id = ?")
+            .bind(collection_id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn list_members(&self, collection_id: i64) -> Result<Vec<MemberRow>, StorageError> {
+        sqlx::query_as::<_, MemberRow>(
+            "SELECT ca.user_id, u.username, ca.level, ca.granted_at
+             FROM collection_access ca JOIN users u ON u.id = ca.user_id
+             WHERE ca.collection_id = ?
+             ORDER BY u.username",
+        )
+        .bind(collection_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)
+    }
+
+    pub async fn get_access(
+        &self,
+        collection_id: i64,
+        user_id: i64,
+    ) -> Result<Option<String>, StorageError> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT level FROM collection_access WHERE collection_id = ? AND user_id = ?",
+        )
+        .bind(collection_id)
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)
     }
 
     // ---- controlled vocabularies ----
@@ -755,6 +1057,379 @@ impl BookFileRow {
     }
 }
 
+impl Db {
+    // ---- outbox (durable events; dispatcher delivers + acks) ----
+
+    pub async fn outbox_claim(
+        &self,
+        limit: i64,
+        lease_secs: i64,
+        claim: &str,
+    ) -> Result<Vec<OutboxRow>, StorageError> {
+        sqlx::query(
+            "UPDATE outbox
+             SET claim = ?, claimed_until = datetime('now', '+' || ? || ' seconds'), attempts = attempts + 1
+             WHERE id IN (
+               SELECT id FROM outbox
+               WHERE delivered_at IS NULL
+                 AND (claimed_until IS NULL OR claimed_until < datetime('now'))
+               ORDER BY created_at
+               LIMIT ?
+             )",
+        )
+        .bind(claim)
+        .bind(lease_secs)
+        .bind(limit)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        sqlx::query_as::<_, OutboxRow>("SELECT * FROM outbox WHERE claim = ?")
+            .bind(claim)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
+    pub async fn outbox_ack(&self, id: i64) -> Result<(), StorageError> {
+        sqlx::query("UPDATE outbox SET delivered_at = datetime('now'), claim = NULL WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    // ---- jobs (persistent queue with leases) ----
+
+    pub async fn enqueue_job(
+        &self,
+        kind: &str,
+        idempotency_key: &str,
+        payload_json: &str,
+        priority: i64,
+        max_attempts: i64,
+        delay_secs: i64,
+    ) -> Result<JobRow, StorageError> {
+        sqlx::query(
+            "INSERT INTO jobs (kind, idempotency_key, payload_json, priority, max_attempts, run_after)
+             VALUES (?, ?, ?, ?, ?, datetime('now', '+' || ? || ' seconds'))
+             ON CONFLICT (idempotency_key) DO NOTHING",
+        )
+        .bind(kind)
+        .bind(idempotency_key)
+        .bind(payload_json)
+        .bind(priority)
+        .bind(max_attempts)
+        .bind(delay_secs)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        sqlx::query_as::<_, JobRow>("SELECT * FROM jobs WHERE idempotency_key = ?")
+            .bind(idempotency_key)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
+    pub async fn get_job(&self, id: i64) -> Result<JobRow, StorageError> {
+        sqlx::query_as::<_, JobRow>("SELECT * FROM jobs WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| StorageError::NotFound(format!("job id {id}")))
+    }
+
+    /// Atomically claim the highest-priority due job of the given kinds.
+    pub async fn claim_job(
+        &self,
+        kinds: &[&str],
+        lease_secs: i64,
+        claim: &str,
+    ) -> Result<Option<JobRow>, StorageError> {
+        use sqlx::QueryBuilder;
+        let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
+            "UPDATE jobs SET state = 'running',
+                 lease_until = datetime('now', '+' || ",
+        );
+        qb.push_bind(lease_secs);
+        qb.push(" || ' seconds'), worker_claim = ");
+        qb.push_bind(claim);
+        qb.push(", started_at = COALESCE(started_at, datetime('now')) WHERE id = (SELECT id FROM jobs WHERE state = 'queued' AND run_after <= datetime('now') AND (lease_until IS NULL OR lease_until < datetime('now')) AND kind IN (");
+        let mut sep = qb.separated(", ");
+        for k in kinds {
+            sep.push_bind(*k);
+        }
+        sep.push_unseparated(") ORDER BY priority DESC, id LIMIT 1) RETURNING *");
+        qb.build_query_as::<JobRow>()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
+    pub async fn heartbeat_job(&self, id: i64, lease_secs: i64) -> Result<(), StorageError> {
+        sqlx::query(
+            "UPDATE jobs SET lease_until = datetime('now', '+' || ? || ' seconds')
+             WHERE id = ? AND state = 'running'",
+        )
+        .bind(lease_secs)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub async fn complete_job(&self, id: i64) -> Result<(), StorageError> {
+        sqlx::query(
+            "UPDATE jobs SET state = 'done', finished_at = datetime('now'),
+                             lease_until = NULL, worker_claim = NULL
+             WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Record a failure. Retryable errors requeue with backoff until the
+    /// attempt budget is spent; then the job goes to the dead-letter state.
+    pub async fn fail_job(
+        &self,
+        id: i64,
+        error: &str,
+        retryable: bool,
+        backoff_secs: i64,
+    ) -> Result<(), StorageError> {
+        let job = self.get_job(id).await?;
+        if retryable && job.attempts + 1 < job.max_attempts {
+            sqlx::query(
+                "UPDATE jobs SET state = 'queued', attempts = attempts + 1, error = ?,
+                                 run_after = datetime('now', '+' || ? || ' seconds'),
+                                 lease_until = NULL, worker_claim = NULL
+                 WHERE id = ?",
+            )
+            .bind(error)
+            .bind(backoff_secs)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        } else {
+            sqlx::query(
+                "UPDATE jobs SET state = 'dead', error = ?, finished_at = datetime('now'),
+                                 lease_until = NULL, worker_claim = NULL
+                 WHERE id = ?",
+            )
+            .bind(error)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    pub async fn cancel_job(&self, id: i64) -> Result<(), StorageError> {
+        sqlx::query("UPDATE jobs SET state = 'cancelled', finished_at = datetime('now') WHERE id = ? AND state = 'queued'")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Startup recovery: jobs whose worker died (lease expired) go back to queued.
+    pub async fn recover_crashed(&self) -> Result<u64, StorageError> {
+        let r = sqlx::query(
+            "UPDATE jobs SET state = 'queued', lease_until = NULL, worker_claim = NULL
+             WHERE state = 'running' AND (lease_until IS NULL OR lease_until < datetime('now'))",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(r.rows_affected())
+    }
+
+    pub async fn list_jobs(
+        &self,
+        state: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<JobRow>, StorageError> {
+        match state {
+            Some(s) => sqlx::query_as::<_, JobRow>(
+                "SELECT * FROM jobs WHERE state = ? ORDER BY priority DESC, id LIMIT ?",
+            )
+            .bind(s)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err),
+            None => {
+                sqlx::query_as::<_, JobRow>("SELECT * FROM jobs ORDER BY priority DESC, id LIMIT ?")
+                    .bind(limit)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(db_err)
+            }
+        }
+    }
+
+    // ---- full-text search (derived index; relational tables are truth) ----
+
+    pub async fn reindex_fts(&self) -> Result<u64, StorageError> {
+        sqlx::query("DELETE FROM books_fts")
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        let r = sqlx::query(
+            "INSERT INTO books_fts (rowid, title, authors, series, tags, description)
+             SELECT b.id,
+                    b.title,
+                    COALESCE((SELECT group_concat(a.name, ' ') FROM book_authors ba JOIN authors a ON a.id = ba.author_id WHERE ba.book_id = b.id), ''),
+                    COALESCE((SELECT s.name FROM series s WHERE s.id = b.series_id), ''),
+                    COALESCE((SELECT group_concat(t.name, ' ') FROM book_tags bt JOIN tags t ON t.id = bt.tag_id WHERE bt.book_id = b.id), ''),
+                    COALESCE(b.description, '')
+             FROM books b",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(r.rows_affected())
+    }
+
+    /// Search visible books. Callers pass collection ids the actor may read;
+    /// an empty list matches nothing (never default to all).
+    pub async fn search_books(
+        &self,
+        collection_ids: &[i64],
+        query: &str,
+        limit: i64,
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        use sqlx::QueryBuilder;
+        if collection_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(fts) = fts_escape(query) else {
+            return Ok(Vec::new());
+        };
+        let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT b.id AS book_id, b.title AS title, bm25(books_fts) AS rank,
+                    snippet(books_fts, 4, '', '', ' … ', 24) AS snippet
+             FROM books_fts
+             JOIN books b ON b.id = books_fts.rowid
+             WHERE books_fts MATCH ",
+        );
+        qb.push_bind(fts);
+        qb.push(" AND EXISTS (SELECT 1 FROM book_files bf WHERE bf.book_id = b.id AND bf.status = 'present' AND bf.collection_id IN (");
+        let mut sep = qb.separated(", ");
+        for cid in collection_ids {
+            sep.push_bind(*cid);
+        }
+        sep.push_unseparated(")) ORDER BY rank LIMIT ");
+        qb.push_bind(limit);
+        qb.build_query_as::<SearchHit>()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct OutboxRow {
+    pub id: i64,
+    pub topic: String,
+    pub payload_json: String,
+    pub claim: Option<String>,
+    pub claimed_until: Option<String>,
+    pub attempts: i64,
+    pub delivered_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct JobRow {
+    pub id: i64,
+    pub kind: String,
+    pub idempotency_key: String,
+    pub payload_json: String,
+    pub state: String,
+    pub priority: i64,
+    pub attempts: i64,
+    pub max_attempts: i64,
+    pub error: Option<String>,
+    pub run_after: String,
+    pub lease_until: Option<String>,
+    pub worker_claim: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct SearchHit {
+    pub book_id: i64,
+    pub title: String,
+    pub rank: f64,
+    pub snippet: String,
+}
+
+/// Quote each term so user input can never break FTS5 syntax.
+/// Returns None for empty queries (match nothing rather than everything).
+pub fn fts_escape(query: &str) -> Option<String> {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" AND "))
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct UserRow {
+    pub id: i64,
+    pub uuid: String,
+    pub username: String,
+    pub display_name: Option<String>,
+    pub password_hash: Option<String>,
+    pub role: String,
+    pub disabled: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct SessionRow {
+    pub id: String,
+    pub prefix: Option<String>,
+    pub user_id: i64,
+    pub expires_at: String,
+    pub user_agent: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct TokenRow {
+    pub id: i64,
+    pub user_id: i64,
+    pub name: String,
+    pub prefix: Option<String>,
+    pub token_hash: String,
+    pub scopes: String,
+    pub last_used_at: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct MemberRow {
+    pub user_id: i64,
+    pub username: String,
+    pub level: String,
+    pub granted_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,5 +1499,174 @@ mod tests {
         assert!(check_json_blob(r#"{"v":1}"#, 64).is_ok());
         assert!(check_json_blob("nope", 64).is_err());
         assert!(check_json_blob(r#"{"v":1}"#, 3).is_err());
+    }
+
+    #[tokio::test]
+    async fn users_sessions_tokens() {
+        let (_d, db) = test_db().await;
+        let u = db
+            .create_user("alice", Some("Alice"), "phc-hash", "admin")
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.create_user("alice", None, "x", "user").await,
+            Err(StorageError::Conflict(_)) | Err(StorageError::Db(_))
+        ));
+        db.create_session("hash1", "abc123", u.id, "2099-01-01", None)
+            .await
+            .unwrap();
+        assert!(db.get_session("hash1").await.unwrap().is_some());
+        db.create_session("hash-old", "def456", u.id, "2000-01-01", None)
+            .await
+            .unwrap();
+        assert!(db.get_session("hash-old").await.unwrap().is_none());
+        let t = db
+            .create_token(u.id, "opds", "libris01", "tokhash", "[\"read\"]", None)
+            .await
+            .unwrap();
+        assert!(db.get_token_by_prefix("libris01").await.unwrap().is_some());
+        assert!(db.get_token_by_prefix("nope").await.unwrap().is_none());
+        db.revoke_token(t.id).await.unwrap();
+        assert!(db.get_token_by_prefix("libris01").await.unwrap().is_none());
+        // Password change and disable revoke sessions.
+        db.set_password_hash(u.id, "new-hash").await.unwrap();
+        assert!(db.get_session("hash1").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn sharing_grant_revoke() {
+        let (_d, db) = test_db().await;
+        let c = db
+            .create_collection("fam", "/tmp", CollectionMode::Readonly, false, None)
+            .await
+            .unwrap();
+        let u = db.create_user("bob", None, "h", "user").await.unwrap();
+        assert!(db.get_access(c.id, u.id).await.unwrap().is_none());
+        db.grant_access(c.id, u.id, "read", None).await.unwrap();
+        assert_eq!(
+            db.get_access(c.id, u.id).await.unwrap().as_deref(),
+            Some("read")
+        );
+        db.grant_access(c.id, u.id, "write", None).await.unwrap();
+        assert_eq!(
+            db.get_access(c.id, u.id).await.unwrap().as_deref(),
+            Some("write")
+        );
+        let members = db.list_members(c.id).await.unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].username, "bob");
+        db.revoke_access(c.id, u.id).await.unwrap();
+        assert!(db.get_access(c.id, u.id).await.unwrap().is_none());
+        assert!(db.list_members(c.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn outbox_claim_ack() {
+        let (_d, db) = test_db().await;
+        sqlx::query("INSERT INTO outbox (topic, payload_json) VALUES ('t', '{}'), ('t', '{}')")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let got = db.outbox_claim(10, 60, "w1").await.unwrap();
+        assert_eq!(got.len(), 2);
+        let more = db.outbox_claim(10, 60, "w2").await.unwrap();
+        assert!(more.is_empty());
+        for row in &got {
+            db.outbox_ack(row.id).await.unwrap();
+        }
+        let again = db.outbox_claim(10, 60, "w3").await.unwrap();
+        assert!(again.is_empty());
+    }
+
+    #[tokio::test]
+    async fn job_lifecycle() {
+        let (_d, db) = test_db().await;
+        let j1 = db.enqueue_job("scan", "k1", "{}", 0, 3, 0).await.unwrap();
+        // Idempotent: same key returns the same job.
+        let j1b = db.enqueue_job("scan", "k1", "{}", 0, 3, 0).await.unwrap();
+        assert_eq!(j1.id, j1b.id);
+        let c = db.claim_job(&["scan"], 60, "w1").await.unwrap();
+        assert!(c.is_some());
+        assert!(db.claim_job(&["scan"], 60, "w2").await.unwrap().is_none());
+        db.complete_job(j1.id).await.unwrap();
+        assert_eq!(db.get_job(j1.id).await.unwrap().state, "done");
+        // Retryable failure requeues until the budget is spent.
+        let j2 = db.enqueue_job("hash", "k2", "{}", 0, 2, 0).await.unwrap();
+        let _ = db.claim_job(&["hash"], 60, "w1").await.unwrap().unwrap();
+        db.fail_job(j2.id, "boom", true, 0).await.unwrap();
+        assert_eq!(db.get_job(j2.id).await.unwrap().state, "queued");
+        let _ = db.claim_job(&["hash"], 60, "w1").await.unwrap().unwrap();
+        db.fail_job(j2.id, "boom", true, 0).await.unwrap();
+        assert_eq!(db.get_job(j2.id).await.unwrap().state, "dead");
+        // Crashed worker recovery.
+        let j3 = db.enqueue_job("x", "k3", "{}", 0, 3, 0).await.unwrap();
+        let _ = db.claim_job(&["x"], 60, "w1").await.unwrap().unwrap();
+        sqlx::query("UPDATE jobs SET lease_until = '2000-01-01' WHERE id = ?")
+            .bind(j3.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert_eq!(db.recover_crashed().await.unwrap(), 1);
+        assert_eq!(db.get_job(j3.id).await.unwrap().state, "queued");
+    }
+
+    #[tokio::test]
+    async fn fts_search_and_reindex() {
+        let (_d, db) = test_db().await;
+        let c = db
+            .create_collection("fam", "/tmp", CollectionMode::Readonly, false, None)
+            .await
+            .unwrap();
+        let b = db
+            .insert_book(
+                "Dune Messiah",
+                "dune messiah",
+                None,
+                None,
+                None,
+                Some("en"),
+                Some("desert sequel"),
+            )
+            .await
+            .unwrap();
+        let aid = db.ensure_author("Frank Herbert").await.unwrap();
+        db.link_author(b.id, aid, 0).await.unwrap();
+        db.insert_file(
+            b.id,
+            c.id,
+            "d.epub",
+            "d.epub",
+            "epub",
+            10,
+            1,
+            "fp",
+            Some("h"),
+        )
+        .await
+        .unwrap();
+        let hits = db.search_books(&[c.id], "desert", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].book_id, b.id);
+        let hits = db.search_books(&[c.id], "herbert", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        // No access -> no results, never everything.
+        assert!(db.search_books(&[], "desert", 10).await.unwrap().is_empty());
+        assert!(
+            db.search_books(&[c.id + 999], "desert", 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // Syntax-hostile input cannot break the query.
+        let hits = db
+            .search_books(&[c.id], "desert\" OR \"1\"=\"1", 10)
+            .await
+            .unwrap();
+        assert!(hits.is_empty());
+        // Rebuild from relational truth.
+        let n = db.reindex_fts().await.unwrap();
+        assert_eq!(n, 1);
+        let hits = db.search_books(&[c.id], "messiah", 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
     }
 }
