@@ -5,6 +5,11 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod domain;
+pub use domain::{
+    Book, BookFile, Collection, CollectionMode, FileFormat, FileStatus, User,
+};
+
 /// Stable public identifiers. Internal integer rowids exist in storage but are
 /// never exposed over the API; these UUIDs (v7, time-ordered) are the external refs.
 pub type PublicId = Uuid;
