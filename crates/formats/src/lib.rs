@@ -574,14 +574,14 @@ pub mod epub {
             opf_dir: String::new(),
         };
         let container = pkg.read_named("META-INF/container.xml", limits.max_xml_bytes)?;
-        let opf_path = parse_container(&check_xml_bytes(&container)?)?;
+        let opf_path = parse_container(check_xml_bytes(&container)?)?;
         let opf_bytes = pkg.read_named(&opf_path, limits.max_xml_bytes)?;
         let opf_dir = opf_path
             .rfind('/')
             .map(|i| opf_path[..i].to_string())
             .unwrap_or_default();
         pkg.opf_dir = opf_dir;
-        pkg.opf = parse_opf(&check_xml_bytes(&opf_bytes)?, limits, &pkg.deadline)?;
+        pkg.opf = parse_opf(check_xml_bytes(&opf_bytes)?, limits, &pkg.deadline)?;
         Ok(pkg)
     }
 
@@ -793,7 +793,7 @@ pub mod epub {
             }
             buf.clear();
             events += 1;
-            if events % 512 == 0 {
+            if events.is_multiple_of(512) {
                 deadline.check()?;
             }
         }
@@ -866,17 +866,16 @@ pub mod epub {
                 }
             }
             "item" => {
-                if stack.iter().any(|s| s == "manifest") {
-                    if let Some(href) = attr("href") {
-                        if !href.is_empty() {
-                            data.manifest.push(ManifestItem {
-                                id: attr("id").unwrap_or_default(),
-                                href,
-                                media_type: attr("media-type").unwrap_or_default(),
-                                properties: attr("properties").unwrap_or_default(),
-                            });
-                        }
-                    }
+                if !stack.iter().any(|s| s == "manifest") {
+                    return;
+                }
+                if let Some(href) = attr("href").filter(|h| !h.is_empty()) {
+                    data.manifest.push(ManifestItem {
+                        id: attr("id").unwrap_or_default(),
+                        href,
+                        media_type: attr("media-type").unwrap_or_default(),
+                        properties: attr("properties").unwrap_or_default(),
+                    });
                 }
             }
             _ => {}
@@ -955,11 +954,7 @@ pub mod epub {
         let mut capturing: Option<String> = None;
         let mut label = String::new();
         let mut depth: u32 = 0;
-        loop {
-            let ev = match reader.read_event_into(&mut buf) {
-                Ok(e) => e,
-                Err(_) => break,
-            };
+        while let Ok(ev) = reader.read_event_into(&mut buf) {
             match ev {
                 Event::Start(ref e) | Event::Empty(ref e) => {
                     depth += 1;
@@ -1057,11 +1052,7 @@ pub mod epub {
         let mut out = Vec::new();
         let mut stack: Vec<Point> = Vec::new();
         let mut depth: u32 = 0;
-        loop {
-            let ev = match reader.read_event_into(&mut buf) {
-                Ok(e) => e,
-                Err(_) => break,
-            };
+        while let Ok(ev) = reader.read_event_into(&mut buf) {
             match ev {
                 Event::Start(ref e) | Event::Empty(ref e) => {
                     depth += 1;
@@ -1340,7 +1331,7 @@ pub mod mobi {
             None
         } else {
             Some(truncate_field(
-                &decode_text(&pdb_name, encoding).trim().to_string(),
+                decode_text(&pdb_name, encoding).trim(),
                 limits.max_field_len,
             ))
         };
@@ -1402,13 +1393,13 @@ pub mod mobi {
                 match rtype {
                     100 => {
                         author = Some(truncate_field(
-                            &decode_text(data, encoding).trim().to_string(),
+                            decode_text(data, encoding).trim(),
                             limits.max_field_len,
                         ));
                     }
                     101 => {
                         publisher = Some(truncate_field(
-                            &decode_text(data, encoding).trim().to_string(),
+                            decode_text(data, encoding).trim(),
                             limits.max_field_len,
                         ));
                     }
@@ -1419,14 +1410,11 @@ pub mod mobi {
                         ));
                     }
                     104 => {
-                        isbn = Some(truncate_field(
-                            &decode_text(data, encoding).trim().to_string(),
-                            128,
-                        ));
+                        isbn = Some(truncate_field(decode_text(data, encoding).trim(), 128));
                     }
                     503 => {
                         exth_title = Some(truncate_field(
-                            &decode_text(data, encoding).trim().to_string(),
+                            decode_text(data, encoding).trim(),
                             limits.max_field_len,
                         ));
                     }

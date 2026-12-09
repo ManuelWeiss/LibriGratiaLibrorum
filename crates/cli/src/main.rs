@@ -116,9 +116,11 @@ fn main() -> anyhow::Result<()> {
         }
         Cmd::Scan { collection, deep } => {
             let db = open_db(&dir)?;
-            let mut opts = libris_scanner::ScanOptions::default();
-            opts.deep = deep;
-            opts.cache_dir = dir.join("cache");
+            let opts = libris_scanner::ScanOptions {
+                deep,
+                cache_dir: dir.join("cache"),
+                ..Default::default()
+            };
             let rep = rt().block_on(libris_scanner::scan_collection(&db, &collection, &opts))?;
             println!(
                 "scan {collection}: {:?} gen={} added={} updated={} moved={} restored={} missing={}",
