@@ -64,10 +64,10 @@ fn rt() -> tokio::runtime::Runtime {
 }
 
 fn open_db(dir: &PathBuf) -> anyhow::Result<libris_storage::Db> {
-    if let Some(parent) = dir.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = dir.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     std::fs::create_dir_all(dir)?;
     Ok(rt().block_on(libris_storage::Db::open(&dir.join("db.sqlite")))?)
@@ -124,7 +124,12 @@ fn main() -> anyhow::Result<()> {
             let rep = rt().block_on(libris_scanner::scan_collection(&db, &collection, &opts))?;
             println!(
                 "scan {collection}: {:?} gen={} added={} updated={} moved={} restored={} missing={}",
-                rep.outcome, rep.generation, rep.added, rep.updated, rep.moved, rep.restored,
+                rep.outcome,
+                rep.generation,
+                rep.added,
+                rep.updated,
+                rep.moved,
+                rep.restored,
                 rep.missing
             );
             for w in &rep.warnings {

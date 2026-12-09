@@ -141,7 +141,7 @@ fn mtime_ns_of(md: &std::fs::Metadata) -> i128 {
 mod backend {
     use super::*;
     use rustix::fd::OwnedFd;
-    use rustix::fs::{openat, openat2, Mode, OFlags, ResolveFlags, CWD};
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat, openat2};
     use std::path::Path;
 
     /// Production backend: every open is one `openat2` syscall against the

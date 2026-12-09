@@ -124,10 +124,10 @@ pub trait FormatHandler: Send + Sync {
 pub fn sort_key(title: &str) -> String {
     let t = title.trim().to_lowercase();
     for art in ["the ", "an ", "a "] {
-        if let Some(rest) = t.strip_prefix(art) {
-            if !rest.trim().is_empty() {
-                return format!("{}, {}", rest.trim(), art.trim_end());
-            }
+        if let Some(rest) = t.strip_prefix(art)
+            && !rest.trim().is_empty()
+        {
+            return format!("{}, {}", rest.trim(), art.trim_end());
         }
     }
     t
@@ -292,7 +292,7 @@ fn check_xml_bytes(bytes: &[u8]) -> Result<&[u8], FormatError> {
 
 pub mod epub {
     use super::*;
-    use quick_xml::{events::Event, Reader};
+    use quick_xml::{Reader, events::Event};
     use std::io::Cursor;
 
     /// Covers are decoded then checked; cap the compressed bytes we will
@@ -449,10 +449,10 @@ pub mod epub {
             {
                 return Some(item.href.clone());
             }
-            if let Some(idref) = &self.opf.cover_idref {
-                if let Some(item) = self.opf.manifest.iter().find(|i| &i.id == idref) {
-                    return Some(item.href.clone());
-                }
+            if let Some(idref) = &self.opf.cover_idref
+                && let Some(item) = self.opf.manifest.iter().find(|i| &i.id == idref)
+            {
+                return Some(item.href.clone());
             }
             self.opf
                 .manifest
@@ -470,14 +470,12 @@ pub mod epub {
                 .iter()
                 .find(|i| i.properties.split_whitespace().any(|p| p == "nav"))
                 .map(|i| i.href.clone())
+                && let Some(path) = join_posix(&self.opf_dir, &href)
+                && let Ok(bytes) = self.read_named(&path, self.limits.max_xml_bytes)
             {
-                if let Some(path) = join_posix(&self.opf_dir, &href) {
-                    if let Ok(bytes) = self.read_named(&path, self.limits.max_xml_bytes) {
-                        let entries = parse_nav(&bytes, &path, &self.limits, &self.deadline);
-                        if !entries.is_empty() {
-                            return entries;
-                        }
-                    }
+                let entries = parse_nav(&bytes, &path, &self.limits, &self.deadline);
+                if !entries.is_empty() {
+                    return entries;
                 }
             }
             if let Some(href) = self
@@ -486,12 +484,10 @@ pub mod epub {
                 .iter()
                 .find(|i| i.media_type == "application/x-dtbncx+xml")
                 .map(|i| i.href.clone())
+                && let Some(path) = join_posix(&self.opf_dir, &href)
+                && let Ok(bytes) = self.read_named(&path, self.limits.max_xml_bytes)
             {
-                if let Some(path) = join_posix(&self.opf_dir, &href) {
-                    if let Ok(bytes) = self.read_named(&path, self.limits.max_xml_bytes) {
-                        return parse_ncx(&bytes, &path, &self.limits, &self.deadline);
-                    }
-                }
+                return parse_ncx(&bytes, &path, &self.limits, &self.deadline);
             }
             Vec::new()
         }
@@ -774,10 +770,10 @@ pub mod epub {
                                         data.series = Some(t);
                                     }
                                     "group-position" if data.series_index.is_none() => {
-                                        if let Ok(v) = t.parse::<f64>() {
-                                            if v.is_finite() {
-                                                data.series_index = Some(v);
-                                            }
+                                        if let Ok(v) = t.parse::<f64>()
+                                            && v.is_finite()
+                                        {
+                                            data.series_index = Some(v);
                                         }
                                     }
                                     _ => {}
@@ -834,28 +830,28 @@ pub mod epub {
                 if let Some(n) = attr("name") {
                     match n.as_str() {
                         "calibre:series" => {
-                            if let Some(c) = attr("content") {
-                                if !c.is_empty() && data.series.is_none() {
-                                    data.series = Some(c);
-                                }
+                            if let Some(c) = attr("content")
+                                && !c.is_empty()
+                                && data.series.is_none()
+                            {
+                                data.series = Some(c);
                             }
                         }
                         "calibre:series_index" => {
-                            if let Some(c) = attr("content") {
-                                if data.series_index.is_none() {
-                                    if let Ok(v) = c.parse::<f64>() {
-                                        if v.is_finite() {
-                                            data.series_index = Some(v);
-                                        }
-                                    }
-                                }
+                            if let Some(c) = attr("content")
+                                && data.series_index.is_none()
+                                && let Ok(v) = c.parse::<f64>()
+                                && v.is_finite()
+                            {
+                                data.series_index = Some(v);
                             }
                         }
                         "cover" => {
-                            if let Some(c) = attr("content") {
-                                if !c.is_empty() && data.cover_idref.is_none() {
-                                    data.cover_idref = Some(c);
-                                }
+                            if let Some(c) = attr("content")
+                                && !c.is_empty()
+                                && data.cover_idref.is_none()
+                            {
+                                data.cover_idref = Some(c);
                             }
                         }
                         _ => {}
@@ -969,16 +965,15 @@ pub mod epub {
                                 href = Some(unescape_xml(&a.value));
                             }
                         }
-                        if let Some(h) = href {
-                            if !h.is_empty() && !h.starts_with('#') {
-                                capturing = Some(h);
-                                label.clear();
-                            }
+                        if let Some(h) = href
+                            && !h.is_empty()
+                            && !h.starts_with('#')
+                        {
+                            capturing = Some(h);
+                            label.clear();
                         }
-                        if is_empty {
-                            if let Some(h) = capturing.take() {
-                                push_toc(&mut out, String::new(), &h, limits);
-                            }
+                        if is_empty && let Some(h) = capturing.take() {
+                            push_toc(&mut out, String::new(), &h, limits);
                         }
                     }
                     if is_empty {
@@ -998,11 +993,11 @@ pub mod epub {
                 }
                 Event::End(ref e) => {
                     depth = depth.saturating_sub(1);
-                    if local(e.name().into_inner()) == "a" {
-                        if let Some(h) = capturing.take() {
-                            push_toc(&mut out, label.clone(), &h, limits);
-                            label.clear();
-                        }
+                    if local(e.name().into_inner()) == "a"
+                        && let Some(h) = capturing.take()
+                    {
+                        push_toc(&mut out, label.clone(), &h, limits);
+                        label.clear();
                     }
                 }
                 Event::Eof => break,
@@ -1071,10 +1066,10 @@ pub mod epub {
                         "text" => {}
                         "content" => {
                             for a in e.attributes().flatten() {
-                                if local(a.key.into_inner()) == "src" {
-                                    if let Some(p) = stack.last_mut() {
-                                        p.src = Some(unescape_xml(&a.value));
-                                    }
+                                if local(a.key.into_inner()) == "src"
+                                    && let Some(p) = stack.last_mut()
+                                {
+                                    p.src = Some(unescape_xml(&a.value));
                                 }
                             }
                             if is_empty {
@@ -1085,26 +1080,26 @@ pub mod epub {
                     }
                     if is_empty {
                         depth -= 1;
-                        if name == "navLabel" {
-                            if let Some(p) = stack.last_mut() {
-                                p.in_label = false;
-                            }
+                        if name == "navLabel"
+                            && let Some(p) = stack.last_mut()
+                        {
+                            p.in_label = false;
                         }
                     }
                 }
                 Event::Text(ref e) => {
-                    if let Some(p) = stack.last_mut() {
-                        if p.in_label {
-                            p.label.push_str(&e.xml10_content());
-                        }
+                    if let Some(p) = stack.last_mut()
+                        && p.in_label
+                    {
+                        p.label.push_str(&e.xml10_content());
                     }
                 }
                 Event::CData(ref e) => {
-                    if let Some(p) = stack.last_mut() {
-                        if p.in_label {
-                            let s: &str = e;
-                            p.label.push_str(s);
-                        }
+                    if let Some(p) = stack.last_mut()
+                        && p.in_label
+                    {
+                        let s: &str = e;
+                        p.label.push_str(s);
                     }
                 }
                 Event::End(ref e) => {
@@ -1116,12 +1111,11 @@ pub mod epub {
                             }
                         }
                         "navPoint" => {
-                            if let Some(p) = stack.pop() {
-                                if let Some(src) = p.src {
-                                    if !src.is_empty() {
-                                        push_toc(&mut out, p.label, &src, limits);
-                                    }
-                                }
+                            if let Some(p) = stack.pop()
+                                && let Some(src) = p.src
+                                && !src.is_empty()
+                            {
+                                push_toc(&mut out, p.label, &src, limits);
                             }
                         }
                         _ => {}
@@ -1427,17 +1421,17 @@ pub mod mobi {
             }
         }
 
-        if let Some(t) = exth_title {
-            if !t.is_empty() {
-                title = Some(t);
-            }
+        if let Some(t) = exth_title
+            && !t.is_empty()
+        {
+            title = Some(t);
         }
 
         let mut identifiers = Vec::new();
-        if let Some(v) = isbn {
-            if !v.is_empty() {
-                identifiers.push(("isbn".to_string(), v));
-            }
+        if let Some(v) = isbn
+            && !v.is_empty()
+        {
+            identifiers.push(("isbn".to_string(), v));
         }
 
         Ok(RawMetadata {
@@ -1538,10 +1532,11 @@ mod tests {
         assert_eq!(md.language.as_deref(), Some("en"));
         assert_eq!(md.series.as_deref(), Some("Test Series"));
         assert_eq!(md.series_index, Some(2.0));
-        assert!(md
-            .identifiers
-            .iter()
-            .any(|(k, v)| k == "isbn" && v == "978-0-00-000000-0"));
+        assert!(
+            md.identifiers
+                .iter()
+                .any(|(k, v)| k == "isbn" && v == "978-0-00-000000-0")
+        );
     }
 
     #[test]
