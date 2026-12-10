@@ -7,6 +7,17 @@
 //! - `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`,
 //!   `GET /api/v1/auth/me`: opaque cookie sessions (see `libris-auth`).
 //! - `GET /api/v1/collections`, `GET /api/v1/books`: authz-filtered reads.
+//! - `GET /api/v1/books/{uuid}`, `.../files/{file_id}/download`,
+//!   `GET /api/v1/books/{uuid}/cover`: per-object reads behind the same
+//!   SQL policy as the list views (invisible and nonexistent ids are an
+//!   identical 404; downloads are per-file and IDOR-safe; a cover is
+//!   served only when its source file is readable by the caller).
+//!
+//! Authentication on protected routes is either the session cookie or an
+//! `Authorization: Bearer libris_...` API token (see
+//! [`authenticated_user`]); a presented `Authorization` header always
+//! takes precedence over the cookie, and any non-Bearer/malformed value
+//! fails closed as 401 (never a silent cookie fallback).
 //!
 //! Security headers (plan section 8.2) are applied to every response via
 //! `SetResponseHeaderLayer`. HSTS is sent when `https_enforced` is on.
@@ -20,7 +31,8 @@
 
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, Query, State},
+    body::Body,
+    extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -245,13 +257,41 @@ pub struct BookListQuery {
     pub offset: Option<i64>,
 }
 
+/// One readable file of a book (download target). `filename` is the
+/// stored file name only (never a server path); the full relative path
+/// and collection root are never exposed.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BookFileDto {
+    pub id: i64,
+    pub filename: String,
+    pub format: String,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BookDetailDto {
+    pub uuid: String,
+    pub title: String,
+    pub title_sort: String,
+    pub series: Option<String>,
+    pub series_index: Option<f64>,
+    pub publisher: Option<String>,
+    pub pubdate: Option<String>,
+    pub language: Option<String>,
+    pub source_rating: Option<i64>,
+    pub authors: Option<String>,
+    /// Only files the caller may read (present + readable collection).
+    pub files: Vec<BookFileDto>,
+}
+
 #[derive(Debug, Clone, OpenApi)]
 #[openapi(
-    info(title = "LibrisGratiaLibris API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads)"),
+    info(title = "LibrisGratiaLibris API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens)"),
     paths(
         healthz, readyz,
         login, logout, me,
-        list_collections, list_books
+        list_collections, list_books,
+        book_detail, download_book_file, book_cover
     ),
     components(schemas(
         Health,
@@ -260,7 +300,9 @@ pub struct BookListQuery {
         CurrentUser,
         CollectionDto,
         BookDto,
-        BookListResponse
+        BookListResponse,
+        BookFileDto,
+        BookDetailDto
     ))
 )]
 pub struct ApiDoc;
@@ -285,6 +327,25 @@ fn unauthenticated() -> Response {
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
         "authentication required",
+    )
+}
+
+/// The one 404 every invisible-or-nonexistent object answers with:
+/// book detail, download, and cover are byte-identical, so probing an
+/// id cannot tell "exists but not yours" from "does not exist".
+fn not_found_response() -> Response {
+    problem(StatusCode::NOT_FOUND, "not_found", "resource not found")
+}
+
+/// Authorized, but the bytes are not there (missing on disk / unreadable
+/// collection root / corrupt cache entry). 503 (not 404): the database
+/// authoritatively says the object is present, so its absence is a
+/// server-side inconsistency, never a caller-visible "not found".
+fn file_unavailable() -> Response {
+    problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "file_unavailable",
+        "file is temporarily unavailable",
     )
 }
 
@@ -395,25 +456,86 @@ fn client_ip(connect: &ConnectInfo<SocketAddr>) -> String {
     connect.0.ip().to_string()
 }
 
+/// Which credential a request presented. An `Authorization` header, when
+/// present at all, is the request's credential: it is never silently
+/// downgraded to the cookie (precedence is bearer-over-cookie, fail
+/// closed on anything that is not a well-formed `Bearer <token>`).
+enum PresentedCredential {
+    None,
+    Malformed,
+    Session(String),
+    Bearer(String),
+}
+
+fn presented_credential(headers: &HeaderMap) -> PresentedCredential {
+    if let Some(value) = headers.get(header::AUTHORIZATION) {
+        let Ok(value) = value.to_str() else {
+            return PresentedCredential::Malformed;
+        };
+        let Some((scheme, token)) = value.split_once(char::is_whitespace) else {
+            return PresentedCredential::Malformed;
+        };
+        if !scheme.eq_ignore_ascii_case("bearer") {
+            return PresentedCredential::Malformed;
+        }
+        let token = token.trim();
+        if token.is_empty() || token.chars().any(char::is_whitespace) {
+            return PresentedCredential::Malformed;
+        }
+        return PresentedCredential::Bearer(token.to_string());
+    }
+    match session_secret(headers) {
+        Some(secret) => PresentedCredential::Session(secret),
+        None => PresentedCredential::None,
+    }
+}
+
+/// Authenticate a protected route: session cookie **or**
+/// `Authorization: Bearer libris_...` (verified by `libris-auth`:
+/// prefix+hash at rest, expiry, immediate-revoke, throttled
+/// `last_used_at`). Bearer scope may only narrow the owner's rights:
+/// a token without the `read` scope is out of scope here and fails as
+/// the identical 401, as do invalid/expired/revoked tokens and
+/// disabled owners. Collection rights are re-checked in SQL per
+/// request, so revoking a grant or disabling a user takes effect on
+/// the very next request for tokens exactly as for sessions.
 async fn authenticated_user(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<libris_auth::AuthnContext, Response> {
-    let secret = session_secret(headers).ok_or_else(unauthenticated)?;
+    let presented = match presented_credential(headers) {
+        PresentedCredential::None | PresentedCredential::Malformed => {
+            return Err(unauthenticated());
+        }
+        PresentedCredential::Session(secret) => libris_auth::Presented::SessionCookie(secret),
+        PresentedCredential::Bearer(token) => libris_auth::Presented::BearerToken(token),
+    };
+    let is_bearer = matches!(presented, libris_auth::Presented::BearerToken(_));
     let db = state.db.as_ref().ok_or_else(db_unavailable)?;
     let authz = libris_auth::DbAuthz::new(db.clone());
-    match authz
-        .authenticate(libris_auth::Presented::SessionCookie(secret))
-        .await
-    {
-        Ok(ctx) => Ok(ctx),
-        // Disabled and invalid/expired sessions are indistinguishable over
-        // HTTP: no account-state enumeration.
+    match authz.authenticate(presented).await {
+        Ok(ctx) => {
+            let in_scope = match &ctx.token_scopes {
+                // Sessions and (non-HTTP) Basic auth carry full user rights.
+                None => true,
+                Some(scopes) => scopes.iter().any(|s| s == "read"),
+            };
+            if in_scope {
+                Ok(ctx)
+            } else {
+                Err(unauthenticated())
+            }
+        }
+        // Disabled and invalid/expired/revoked credentials are
+        // indistinguishable over HTTP: no account-state enumeration.
+        // A token row with corrupt scopes (`InvalidInput`) is an
+        // invalid token, not a server error: fail closed as 401.
         Err(libris_auth::AuthError::InvalidCredentials | libris_auth::AuthError::Disabled) => {
             Err(unauthenticated())
         }
+        Err(libris_auth::AuthError::InvalidInput(_)) if is_bearer => Err(unauthenticated()),
         Err(e) => {
-            tracing::warn!(error = %e, "session authentication failed");
+            tracing::warn!(error = %e, "authentication failed");
             Err(internal_error())
         }
     }
@@ -556,34 +678,27 @@ async fn login(
     )
 )]
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    // Logout is a protected route: it requires a valid session.
-    let secret = match session_secret(&headers) {
-        Some(s) => s,
-        None => return unauthenticated(),
-    };
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
-    };
-    // Validate first so expired/unknown cookies are still 401; delete is
-    // idempotent either way.
-    let authz = libris_auth::DbAuthz::new(db.clone());
-    match authz
-        .authenticate(libris_auth::Presented::SessionCookie(secret.clone()))
-        .await
+    // Logout is a protected route: any valid credential authenticates it.
+    // A session cookie is destroyed server-side; a bearer token has no
+    // session to destroy, so logout is a no-op for it and the token
+    // stays valid (revocation is owned by `libris token`, CLI).
+    if let Err(resp) = authenticated_user(&state, &headers).await {
+        return resp;
+    }
+    // Bearer precedence (see `presented_credential`): when an
+    // Authorization header was presented, the cookie is ignored, so
+    // only destroy a session when no Authorization header was sent.
+    if headers.get(header::AUTHORIZATION).is_none()
+        && let Some(secret) = session_secret(&headers)
     {
-        Ok(_) => {}
-        Err(libris_auth::AuthError::InvalidCredentials | libris_auth::AuthError::Disabled) => {
-            return unauthenticated();
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "logout authentication failed");
+        let db = match state.db.as_ref() {
+            Some(db) => db,
+            None => return db_unavailable(),
+        };
+        if let Err(e) = libris_auth::delete_session_by_secret(db, &secret).await {
+            tracing::warn!(error = %e, "session deletion failed");
             return internal_error();
         }
-    }
-    if let Err(e) = libris_auth::delete_session_by_secret(db, &secret).await {
-        tracing::warn!(error = %e, "session deletion failed");
-        return internal_error();
     }
     let mut resp = StatusCode::NO_CONTENT.into_response();
     resp.headers_mut().insert(
@@ -731,6 +846,361 @@ async fn list_books(
     .into_response()
 }
 
+fn book_dto(r: libris_storage::VisibleBookRow) -> BookDto {
+    BookDto {
+        uuid: r.uuid,
+        title: r.title,
+        title_sort: r.title_sort,
+        series: r.series_name,
+        series_index: r.series_index,
+        publisher: r.publisher_name,
+        pubdate: r.pubdate,
+        language: r.language,
+        source_rating: r.source_rating,
+        authors: r.authors,
+    }
+}
+
+/// File name component of a stored relative path (the path itself is
+/// never exposed or used as a filesystem path by the server: I/O goes
+/// through `SecureCollectionFs` with the stored raw/norm pair).
+fn file_basename(rel_path_raw: &str) -> &str {
+    rel_path_raw.rsplit('/').next().unwrap_or(rel_path_raw)
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/books/{uuid}",
+    tag = "books",
+    description = "One book visible to the caller (same rule as the list: ≥1 present file in a readable collection; hidden excluded). Invisible and nonexistent uuids are an identical 404. `files` lists only files the caller may read.",
+    params(("uuid" = String, Path, description = "Book uuid")),
+    responses(
+        (status = 200, description = "Visible book with its readable files", body = BookDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 404, description = "Book not found or not visible (identical either way)", body = ProblemDetails)
+    )
+)]
+async fn book_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(uuid): Path<String>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let is_admin = ctx.is_admin();
+    let row = match db.visible_book_detail(ctx.user_id, is_admin, &uuid).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "book detail failed");
+            return internal_error();
+        }
+    };
+    let files = match db.visible_book_files(ctx.user_id, is_admin, row.id).await {
+        Ok(files) => files,
+        Err(e) => {
+            tracing::warn!(error = %e, "book detail files failed");
+            return internal_error();
+        }
+    };
+    let base = book_dto(row);
+    Json(BookDetailDto {
+        uuid: base.uuid,
+        title: base.title,
+        title_sort: base.title_sort,
+        series: base.series,
+        series_index: base.series_index,
+        publisher: base.publisher,
+        pubdate: base.pubdate,
+        language: base.language,
+        source_rating: base.source_rating,
+        authors: base.authors,
+        files: files
+            .into_iter()
+            .map(|f| BookFileDto {
+                id: f.id,
+                filename: file_basename(&f.rel_path_raw).to_string(),
+                format: f.format,
+                size: f.size,
+            })
+            .collect(),
+    })
+    .into_response()
+}
+
+/// MIME sniffed from the file's own bytes via `libris-formats` handler
+/// probes (never the extension, never stored metadata). Unknown content
+/// is served as `application/octet-stream` (with `nosniff` + attachment
+/// the client cannot be tricked into rendering it as anything else).
+fn sniff_download_mime(head: &[u8]) -> &'static str {
+    use libris_formats::FormatHandler as _;
+    let limits = libris_formats::ParseLimits::default();
+    if libris_formats::epub::EpubHandler::new(limits.clone()).probe(head) {
+        "application/epub+zip"
+    } else if libris_formats::mobi::MobiHandler::new(limits).probe(head) {
+        "application/x-mobipocket-ebook"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Server-derived `Content-Disposition` file name: ASCII-safe rendering
+/// of the stored file name (alphanumerics plus `.`, `-`, `_`; anything
+/// else becomes `_`), so no raw path, quote, or control byte can reach
+/// the header. Falls back to `download` when nothing survives.
+fn download_filename(rel_path_raw: &str) -> String {
+    let sanitized: String = file_basename(rel_path_raw)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let name = sanitized.trim_matches(|c| c == '.' || c == '_' || c == '-');
+    let name = if name.is_empty() { "download" } else { name };
+    name.chars().take(100).collect()
+}
+
+/// Chunk stream over the single fd opened for a download. A producer
+/// thread reads the fd (never the path again), so bytes come from the
+/// opened snapshot: a later rename/replace/truncate of the path cannot
+/// change what is served (plan section 11). Reading stops at the length
+/// the fd reported when it was opened.
+#[derive(Debug)]
+struct FdChunkStream {
+    rx: tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+}
+
+impl FdChunkStream {
+    fn spawn(mut file: libris_collfs::OpenedFile, total: u64) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut remaining = total;
+            let mut buf = vec![0u8; 65536];
+            while remaining > 0 {
+                let want = remaining.min(buf.len() as u64) as usize;
+                match file.read(&mut buf[..want]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        remaining -= n as u64;
+                        if tx.blocking_send(Ok(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.blocking_send(Err(e));
+                        break;
+                    }
+                }
+            }
+        });
+        Self { rx }
+    }
+}
+
+impl futures_core::Stream for FdChunkStream {
+    type Item = Result<Vec<u8>, std::io::Error>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/books/{uuid}/files/{file_id}/download",
+    tag = "books",
+    description = "Download one exact `book_files` row. The file must belong to the book AND sit in a collection the caller can read, else the identical 404 as book detail (IDOR-safe). MIME is sniffed from content, the file name is server-derived, and bytes stream from the single opened fd. A file that is authorized but missing on disk is 503 `file_unavailable`.",
+    params(("uuid" = String, Path, description = "Book uuid"), ("file_id" = i64, Path, description = "book_files row id")),
+    responses(
+        (status = 200, description = "File bytes (sniffed content type, attachment)", body = Vec<u8>),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 404, description = "Book/file not found or not readable (identical either way)", body = ProblemDetails),
+        (status = 503, description = "File authorized but unavailable on disk", body = ProblemDetails)
+    )
+)]
+async fn download_book_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((uuid, file_id_raw)): Path<(String, String)>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    // A non-numeric file_id is simply a nonexistent file: identical 404.
+    let Ok(file_id) = file_id_raw.parse::<i64>() else {
+        return not_found_response();
+    };
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let row = match db
+        .visible_book_file(ctx.user_id, ctx.is_admin(), &uuid, file_id)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "download lookup failed");
+            return internal_error();
+        }
+    };
+    // One open, descriptor-relative to the collection root. Everything
+    // below reads this fd; the path is never re-resolved.
+    let fs = match libris_collfs::open_collection(
+        std::path::Path::new(&row.root_path),
+        row.follow_symlinks,
+    ) {
+        Ok(fs) => fs,
+        Err(e) => {
+            tracing::warn!(error = %e, book_id = row.book_id, "collection root unavailable");
+            return file_unavailable();
+        }
+    };
+    let mut opened = match fs.open_read(&libris_collfs::RelativePath {
+        raw: row.rel_path_raw.clone(),
+        norm: row.rel_path_norm.clone(),
+    }) {
+        Ok(opened) => opened,
+        Err(e) => {
+            tracing::warn!(error = %e, book_id = row.book_id, "download open failed");
+            return file_unavailable();
+        }
+    };
+    // Sniff the head from the same fd, then rewind it for the stream.
+    let total = opened.len();
+    let mut head = vec![0u8; total.min(4096) as usize];
+    {
+        use std::io::Read as _;
+        let mut filled = 0;
+        while filled < head.len() {
+            match opened.read(&mut head[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) => {
+                    tracing::warn!(error = %e, "download sniff failed");
+                    return file_unavailable();
+                }
+            }
+        }
+        head.truncate(filled);
+        use std::io::{Seek as _, SeekFrom};
+        if let Err(e) = opened.seek(SeekFrom::Start(0)) {
+            tracing::warn!(error = %e, "download rewind failed");
+            return file_unavailable();
+        }
+    }
+    let mime = sniff_download_mime(&head);
+    let disposition = format!(
+        "attachment; filename=\"{}\"",
+        download_filename(&row.rel_path_raw)
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition).expect("filename is ASCII-sanitized"),
+    );
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&total.to_string()).expect("content-length is numeric"),
+    );
+    (
+        StatusCode::OK,
+        headers,
+        Body::from_stream(FdChunkStream::spawn(opened, total)),
+    )
+        .into_response()
+}
+
+/// Content-addressed cover cache names produced by the scanner:
+/// `{64 lowercase hex}.png`. Anything else in the assets table is not
+/// a cache name and is never joined onto a path.
+fn is_cover_cache_name(name: &str) -> bool {
+    name.len() == 68
+        && name.ends_with(".png")
+        && name[..64]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/books/{uuid}/cover",
+    tag = "books",
+    description = "Cover image for a visible book, served from the content-addressed cache (`<data_dir>/cache`). Served only when the cover's source file is readable by the caller; otherwise (and for invisible/nonexistent books) the identical 404 as book detail. A readable cover whose cache file is missing is 503 `file_unavailable`.",
+    params(("uuid" = String, Path, description = "Book uuid")),
+    responses(
+        (status = 200, description = "Cover PNG bytes", body = Vec<u8>),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 404, description = "Book/cover not found or cover source not readable (identical either way)", body = ProblemDetails),
+        (status = 503, description = "Cover authorized but cache file unavailable", body = ProblemDetails)
+    )
+)]
+async fn book_cover(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(uuid): Path<String>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let row = match db
+        .visible_book_cover(ctx.user_id, ctx.is_admin(), &uuid)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "cover lookup failed");
+            return internal_error();
+        }
+    };
+    if !is_cover_cache_name(&row.asset_path) {
+        tracing::warn!(book_id = row.book_id, "cover asset is not a cache name");
+        return not_found_response();
+    }
+    // Read-only: the cache path is built from the validated file name
+    // under `<data_dir>/cache`; nothing is ever written here.
+    let cache_path = state.data_dir.join("cache").join(&row.asset_path);
+    let bytes = match tokio::fs::read(&cache_path).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            tracing::warn!(error = %e, book_id = row.book_id, "cover cache read failed");
+            return file_unavailable();
+        }
+    };
+    // Covers are stored re-encoded as PNG; refuse anything else rather
+    // than serving tampered cache bytes under an image content type.
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        tracing::warn!(book_id = row.book_id, "cover cache entry is not PNG");
+        return file_unavailable();
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    (StatusCode::OK, headers, bytes).into_response()
+}
+
 async fn openapi_json() -> Response {
     let json = ApiDoc::openapi()
         .to_json()
@@ -744,7 +1214,7 @@ async fn openapi_json() -> Response {
 }
 
 async fn not_found() -> Response {
-    problem(StatusCode::NOT_FOUND, "not_found", "resource not found")
+    not_found_response()
 }
 
 async fn method_not_allowed() -> Response {
@@ -780,6 +1250,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/books",
             get(list_books).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/{uuid}",
+            get(book_detail).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/{uuid}/files/{file_id}/download",
+            get(download_book_file).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/{uuid}/cover",
+            get(book_cover).fallback(method_not_allowed),
         )
         .fallback(not_found)
         .with_state(state)
@@ -848,6 +1330,32 @@ mod tests {
         let mut b = axum::http::Request::builder().uri(uri);
         if let Some(c) = cookie {
             b = b.header(header::COOKIE, c);
+        }
+        let res = app
+            .oneshot(b.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let body = to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, headers, body)
+    }
+
+    async fn get_with_auth(
+        app: Router,
+        uri: &str,
+        cookie: Option<&str>,
+        bearer: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut b = axum::http::Request::builder().uri(uri);
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(t) = bearer {
+            b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
         }
         let res = app
             .oneshot(b.body(axum::body::Body::empty()).unwrap())
@@ -1108,6 +1616,9 @@ mod tests {
             ("/api/v1/auth/me", "get"),
             ("/api/v1/collections", "get"),
             ("/api/v1/books", "get"),
+            ("/api/v1/books/{uuid}", "get"),
+            ("/api/v1/books/{uuid}/files/{file_id}/download", "get"),
+            ("/api/v1/books/{uuid}/cover", "get"),
         ] {
             assert!(
                 v["paths"][path][method].is_object(),
@@ -1623,5 +2134,862 @@ mod tests {
         );
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["status"], 400);
+    }
+
+    // ---- book detail / download / cover / bearer tokens ----
+
+    fn epub_bytes() -> Vec<u8> {
+        // ZIP local-file magic is all the EPUB probe needs; the download
+        // endpoint serves bytes and sniffs the head, it does not parse.
+        let mut v = vec![0x50, 0x4B, 0x03, 0x04];
+        v.extend_from_slice(b"epub-bytes-here");
+        v.resize(2048, 0xAB);
+        v
+    }
+
+    fn mobi_bytes() -> Vec<u8> {
+        let mut v = vec![0u8; 512];
+        v[60..64].copy_from_slice(b"BOOK");
+        v[64..68].copy_from_slice(b"MOBI");
+        v[100..112].copy_from_slice(b"mobi-bytes!!");
+        v
+    }
+
+    fn png_bytes() -> Vec<u8> {
+        let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+        v.extend_from_slice(b"fake-png-cover-data");
+        v
+    }
+
+    struct FileFixture {
+        _dir: tempfile::TempDir,
+        db: libris_storage::Db,
+        app: Router,
+        alice_cookie: String,
+        bob_cookie: String,
+        alice_book_uuid: String,
+        alice_file_id: i64,
+        bob_book_uuid: String,
+        bob_file_id: i64,
+        both_book_uuid: String,
+        both_alice_file_id: i64,
+        both_bob_file_id: i64,
+        lying_book_uuid: String,
+        lying_file_id: i64,
+        epub_lying_book_uuid: String,
+        epub_lying_file_id: i64,
+        ghost_book_uuid: String,
+        ghost_file_id: i64,
+        nocache_book_uuid: String,
+    }
+
+    async fn file_fixture() -> FileFixture {
+        let (dir, db, app) = db_app(true).await;
+        let alice = seed_user(&db, "alice", "alice-password-123", "user").await;
+        let bob = seed_user(&db, "bob", "bob-password-123", "user").await;
+        let alice_root = dir.path().join("lib-alice");
+        let bob_root = dir.path().join("lib-bob");
+        std::fs::create_dir_all(alice_root.join("sub")).unwrap();
+        std::fs::create_dir_all(bob_root.join("sub")).unwrap();
+        let alice_coll = db
+            .create_collection(
+                "alice-priv",
+                alice_root.to_str().unwrap(),
+                CollectionMode::Readonly,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        let bob_coll = db
+            .create_collection(
+                "bob-priv",
+                bob_root.to_str().unwrap(),
+                CollectionMode::Readonly,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        db.grant_access(alice_coll.id, alice.id, "read", Some("test"))
+            .await
+            .unwrap();
+        db.grant_access(bob_coll.id, bob.id, "read", Some("test"))
+            .await
+            .unwrap();
+
+        #[allow(clippy::too_many_arguments)]
+        async fn add_book(
+            db: &libris_storage::Db,
+            title: &str,
+            coll_id: i64,
+            rel: &str,
+            format: &str,
+            bytes: &[u8],
+            root: &std::path::Path,
+            write_disk: bool,
+        ) -> (libris_storage::BookRow, libris_storage::BookFileRow) {
+            let book = db
+                .insert_book(title, &title.to_lowercase(), None, None, None, None, None)
+                .await
+                .unwrap();
+            let file = db
+                .insert_file(
+                    book.id,
+                    coll_id,
+                    rel,
+                    rel,
+                    format,
+                    bytes.len() as i64,
+                    1,
+                    &format!("fp-{title}"),
+                    None,
+                )
+                .await
+                .unwrap();
+            if write_disk {
+                let path = root.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, bytes).unwrap();
+            }
+            (book, file)
+        }
+
+        let epub = epub_bytes();
+        let mobi = mobi_bytes();
+        let (alice_book, alice_file) = add_book(
+            &db,
+            "Alice Only",
+            alice_coll.id,
+            "alice.epub",
+            "epub",
+            &epub,
+            &alice_root,
+            true,
+        )
+        .await;
+        let (bob_book, bob_file) = add_book(
+            &db,
+            "Bob Only",
+            bob_coll.id,
+            "sub/bob.epub",
+            "epub",
+            &epub,
+            &bob_root,
+            true,
+        )
+        .await;
+        // One book, one file per private collection.
+        let both_book = db
+            .insert_book("Both Worlds", "both worlds", None, None, None, None, None)
+            .await
+            .unwrap();
+        let both_alice_file = db
+            .insert_file(
+                both_book.id,
+                alice_coll.id,
+                "both-a.epub",
+                "both-a.epub",
+                "epub",
+                epub.len() as i64,
+                1,
+                "fp-ba",
+                None,
+            )
+            .await
+            .unwrap();
+        std::fs::write(alice_root.join("both-a.epub"), &epub).unwrap();
+        let both_bob_file = db
+            .insert_file(
+                both_book.id,
+                bob_coll.id,
+                "both-b.epub",
+                "both-b.epub",
+                "epub",
+                epub.len() as i64,
+                1,
+                "fp-bb",
+                None,
+            )
+            .await
+            .unwrap();
+        std::fs::write(bob_root.join("both-b.epub"), &epub).unwrap();
+        // Extension lying about content: `.epub` name, MOBI bytes.
+        let (lying_book, lying_file) = add_book(
+            &db,
+            "Lying Epub",
+            bob_coll.id,
+            "lying.epub",
+            "mobi",
+            &mobi,
+            &bob_root,
+            true,
+        )
+        .await;
+        // And the reverse: `.mobi` name, EPUB (zip) bytes.
+        let (epub_lying_book, epub_lying_file) = add_book(
+            &db,
+            "Lying Mobi",
+            bob_coll.id,
+            "lying.mobi",
+            "epub",
+            &epub,
+            &bob_root,
+            true,
+        )
+        .await;
+        // Present in the DB, absent on disk.
+        let (ghost_book, ghost_file) = add_book(
+            &db,
+            "Ghost Book",
+            bob_coll.id,
+            "ghost.epub",
+            "epub",
+            &epub,
+            &bob_root,
+            false,
+        )
+        .await;
+        // Present file + cover asset, but no cache file written.
+        let (nocache_book, nocache_file) = add_book(
+            &db,
+            "No Cache Cover",
+            bob_coll.id,
+            "nocache.epub",
+            "epub",
+            &epub,
+            &bob_root,
+            true,
+        )
+        .await;
+        let nocache_cover_name = "c".repeat(64) + ".png";
+        db.upsert_asset(
+            nocache_book.id,
+            "cover",
+            "orig",
+            &nocache_cover_name,
+            Some(nocache_file.id),
+        )
+        .await
+        .unwrap();
+
+        // Covers: bob_book from bob's own file; both_book only from
+        // alice's file (bob sees the book via his own file, but must
+        // not get the cover).
+        let cache_dir = dir.path().join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let bob_cover_name = "b".repeat(64) + ".png";
+        std::fs::write(cache_dir.join(&bob_cover_name), png_bytes()).unwrap();
+        db.upsert_asset(
+            bob_book.id,
+            "cover",
+            "orig",
+            &bob_cover_name,
+            Some(bob_file.id),
+        )
+        .await
+        .unwrap();
+        let both_cover_name = "a".repeat(64) + ".png";
+        std::fs::write(cache_dir.join(&both_cover_name), png_bytes()).unwrap();
+        db.upsert_asset(
+            both_book.id,
+            "cover",
+            "orig",
+            &both_cover_name,
+            Some(both_alice_file.id),
+        )
+        .await
+        .unwrap();
+
+        let (ah, _) = login_ok(app.clone(), "alice", "alice-password-123").await;
+        let alice_cookie = cookie_from(&ah);
+        let (bh, _) = login_ok(app.clone(), "bob", "bob-password-123").await;
+        let bob_cookie = cookie_from(&bh);
+        seed_user(&db, "admin", "admin-password-123", "admin").await;
+
+        FileFixture {
+            _dir: dir,
+            db,
+            app,
+            alice_cookie,
+            bob_cookie,
+            alice_book_uuid: alice_book.uuid,
+            alice_file_id: alice_file.id,
+            bob_book_uuid: bob_book.uuid,
+            bob_file_id: bob_file.id,
+            both_book_uuid: both_book.uuid,
+            both_alice_file_id: both_alice_file.id,
+            both_bob_file_id: both_bob_file.id,
+            lying_book_uuid: lying_book.uuid,
+            lying_file_id: lying_file.id,
+            epub_lying_book_uuid: epub_lying_book.uuid,
+            epub_lying_file_id: epub_lying_file.id,
+            ghost_book_uuid: ghost_book.uuid,
+            ghost_file_id: ghost_file.id,
+            nocache_book_uuid: nocache_book.uuid,
+        }
+    }
+
+    async fn seed_token(
+        db: &libris_storage::Db,
+        user_id: i64,
+        scopes: &str,
+        expires_at: Option<&str>,
+    ) -> (libris_storage::TokenRow, String) {
+        let (presented, prefix, token_hash) = libris_auth::mint_token();
+        let row = db
+            .create_token(user_id, "test", &prefix, &token_hash, scopes, expires_at)
+            .await
+            .unwrap();
+        (row, presented)
+    }
+
+    const NONEXISTENT_UUID: &str = "00000000-0000-7000-8000-000000000000";
+
+    #[tokio::test]
+    async fn book_detail_visible_and_404_identical() {
+        let fx = file_fixture().await;
+        // Bob sees his own book, with only his own file listed.
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.bob_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["title"], "Bob Only");
+        assert_eq!(v["uuid"], fx.bob_book_uuid);
+        let files = v["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["id"], fx.bob_file_id);
+        assert_eq!(files[0]["filename"], "bob.epub");
+        // Shared book: each user sees only their own file.
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.both_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let files = v["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "bob must not see alice's file: {v}");
+        assert_eq!(files[0]["filename"], "both-b.epub");
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.both_book_uuid),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["files"].as_array().unwrap().len(), 1);
+        assert_eq!(v["files"][0]["filename"], "both-a.epub");
+
+        // Invisible (alice's book, as bob) and nonexistent are identical.
+        let (s1, h1, b1) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.alice_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        let (s2, h2, b2) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{NONEXISTENT_UUID}"),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::NOT_FOUND);
+        assert_eq!(s2, StatusCode::NOT_FOUND);
+        assert_eq!(b1, b2, "invisible and nonexistent must be byte-identical");
+        assert_eq!(
+            h1.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        assert_eq!(
+            h2.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        let v: serde_json::Value = serde_json::from_slice(&b1).unwrap();
+        assert_eq!(v["title"], "not_found");
+        assert_eq!(v["status"], 404);
+        // Unauthenticated is 401, never 404/403.
+        let (s, _, _) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.bob_book_uuid),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn book_detail_hidden_is_404_identical() {
+        let fx = file_fixture().await;
+        let bob_book = fx.db.get_book_by_uuid(&fx.bob_book_uuid).await.unwrap();
+        fx.db.set_book_hidden(bob_book.id, true).await.unwrap();
+        let (s1, _, b1) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.bob_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        let (s2, _, b2) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{NONEXISTENT_UUID}"),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::NOT_FOUND);
+        assert_eq!(s2, StatusCode::NOT_FOUND);
+        assert_eq!(b1, b2, "hidden and nonexistent must be identical");
+        // Even admins do not see hidden books in detail (list parity).
+        let (ah, _) = login_ok(fx.app.clone(), "admin", "admin-password-123").await;
+        let admin_cookie = cookie_from(&ah);
+        let (s, _, _) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.bob_book_uuid),
+            Some(&admin_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn download_happy_path_and_sniffed_mime() {
+        let fx = file_fixture().await;
+        let (s, h, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.bob_book_uuid, fx.bob_file_id
+            ),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, epub_bytes());
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/epub+zip")
+        );
+        assert_eq!(
+            h.get("content-disposition").and_then(|v| v.to_str().ok()),
+            Some("attachment; filename=\"bob.epub\"")
+        );
+        assert_eq!(
+            h.get("content-length").and_then(|v| v.to_str().ok()),
+            Some(epub_bytes().len().to_string().as_str())
+        );
+        assert_security_headers(&h);
+
+        // `.epub` name, MOBI content: sniffed MIME wins over extension.
+        let (s, h, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.lying_book_uuid, fx.lying_file_id
+            ),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, mobi_bytes());
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/x-mobipocket-ebook")
+        );
+        assert_eq!(
+            h.get("content-disposition").and_then(|v| v.to_str().ok()),
+            Some("attachment; filename=\"lying.epub\"")
+        );
+
+        // `.mobi` name, EPUB content: same, reversed.
+        let (s, h, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.epub_lying_book_uuid, fx.epub_lying_file_id
+            ),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, epub_bytes());
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/epub+zip")
+        );
+
+        // Bob downloads his own file of the shared book.
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.both_book_uuid, fx.both_bob_file_id
+            ),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, epub_bytes());
+        // Alice downloads her file of the shared book; admin his too.
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.both_book_uuid, fx.both_alice_file_id
+            ),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, epub_bytes());
+        let (ah, _) = login_ok(fx.app.clone(), "admin", "admin-password-123").await;
+        let admin_cookie = cookie_from(&ah);
+        let (s, _, _) = get_with_cookie(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.alice_book_uuid, fx.alice_file_id
+            ),
+            Some(&admin_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn download_idor_cross_book_and_wrong_collection_are_404_identical() {
+        let fx = file_fixture().await;
+        // Reference 404: detail of an invisible book.
+        let (_, _, detail_404) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.alice_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        let cases = [
+            // Cross-book swap: bob's file id under alice's uuid.
+            format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.alice_book_uuid, fx.bob_file_id
+            ),
+            // Right book, file in a collection bob cannot read.
+            format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.both_book_uuid, fx.both_alice_file_id
+            ),
+            // Nonexistent file id.
+            format!("/api/v1/books/{}/files/999999/download", fx.bob_book_uuid),
+            // Non-numeric file id.
+            format!("/api/v1/books/{}/files/abc/download", fx.bob_book_uuid),
+            // Invisible book, its own file id.
+            format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.alice_book_uuid, fx.alice_file_id
+            ),
+        ];
+        for uri in &cases {
+            let (s, h, b) = get_with_cookie(fx.app.clone(), uri, Some(&fx.bob_cookie)).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(
+                b, detail_404,
+                "{uri}: must be byte-identical to the detail 404"
+            );
+            assert_eq!(
+                h.get("content-type").and_then(|v| v.to_str().ok()),
+                Some("application/problem+json")
+            );
+            assert!(h.get("content-disposition").is_none(), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn download_missing_on_disk_is_503() {
+        let fx = file_fixture().await;
+        // The book is visible (row says present); the disk file is absent.
+        let (s, _, _) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.ghost_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, h, b) = get_with_cookie(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.ghost_book_uuid, fx.ghost_file_id
+            ),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "file_unavailable");
+        assert_eq!(v["status"], 503);
+    }
+
+    #[tokio::test]
+    async fn cover_requires_readable_source_file() {
+        let fx = file_fixture().await;
+        // Bob's own cover: served.
+        let (s, h, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}/cover", fx.bob_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, png_bytes());
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+        assert_security_headers(&h);
+        // Shared book: cover sourced only from alice's file. Bob sees
+        // the book via his own file but must not get the cover (404
+        // identical to detail), alice gets it.
+        let (_, _, detail_404) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.alice_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        let (s, _, b) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}/cover", fx.both_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(
+            b, detail_404,
+            "cover denial must be identical to detail 404"
+        );
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}/cover", fx.both_book_uuid),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, png_bytes());
+        // Admin may read any cover source.
+        let (ah, _) = login_ok(fx.app.clone(), "admin", "admin-password-123").await;
+        let admin_cookie = cookie_from(&ah);
+        let (s, _, _) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}/cover", fx.both_book_uuid),
+            Some(&admin_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // Invisible book and coverless book: same 404.
+        for uuid in [&fx.alice_book_uuid, &fx.lying_book_uuid] {
+            let (s, _, b) = get_with_cookie(
+                fx.app.clone(),
+                &format!("/api/v1/books/{uuid}/cover"),
+                Some(&fx.bob_cookie),
+            )
+            .await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uuid}");
+            assert_eq!(b, detail_404);
+        }
+    }
+
+    #[tokio::test]
+    async fn cover_missing_cache_file_is_503() {
+        let fx = file_fixture().await;
+        let (s, h, b) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}/cover", fx.nocache_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "file_unavailable");
+    }
+
+    #[tokio::test]
+    async fn bearer_token_happy_path_on_all_protected_routes() {
+        let fx = file_fixture().await;
+        let bob = fx.db.get_user_by_name("bob").await.unwrap();
+        let (_row, token) = seed_token(&fx.db, bob.id, r#"["read"]"#, None).await;
+        // /me
+        let (s, _, body) =
+            get_with_auth(fx.app.clone(), "/api/v1/auth/me", None, Some(&token)).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["username"], "bob");
+        // /books matches the cookie result exactly.
+        let (s, _, bearer_books) =
+            get_with_auth(fx.app.clone(), "/api/v1/books", None, Some(&token)).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, cookie_books) =
+            get_with_cookie(fx.app.clone(), "/api/v1/books", Some(&fx.bob_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(bearer_books, cookie_books);
+        // Detail, download, cover all accept the token.
+        let (s, _, _) = get_with_auth(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.bob_book_uuid),
+            None,
+            Some(&token),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, body) = get_with_auth(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.bob_book_uuid, fx.bob_file_id
+            ),
+            None,
+            Some(&token),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, epub_bytes());
+        let (s, _, body) = get_with_auth(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}/cover", fx.bob_book_uuid),
+            None,
+            Some(&token),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body, png_bytes());
+        // A token still cannot read another user's files.
+        let (s, _, _) = get_with_auth(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.alice_book_uuid),
+            None,
+            Some(&token),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        // Logout with a bearer token is a no-op 204; token stays valid.
+        let b = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/logout")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let res = fx
+            .app
+            .clone()
+            .oneshot(b.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        let (s, _, _) = get_with_auth(fx.app.clone(), "/api/v1/auth/me", None, Some(&token)).await;
+        assert_eq!(s, StatusCode::OK, "bearer logout must not revoke the token");
+    }
+
+    #[tokio::test]
+    async fn bearer_failures_are_identical_401() {
+        let fx = file_fixture().await;
+        let bob = fx.db.get_user_by_name("bob").await.unwrap();
+        let (_expired_row, expired) =
+            seed_token(&fx.db, bob.id, r#"["read"]"#, Some("2000-01-01 00:00:00")).await;
+        let (revoked_row, revoked) = seed_token(&fx.db, bob.id, r#"["read"]"#, None).await;
+        fx.db.revoke_token(revoked_row.id).await.unwrap();
+        let (_write_row, write_only) = seed_token(&fx.db, bob.id, r#"["write"]"#, None).await;
+        let garbage = format!("libris_{}", "0".repeat(64));
+
+        // Reference: the cookie failure shape.
+        let (s0, _, ref_body) = get_with_cookie(
+            fx.app.clone(),
+            "/api/v1/auth/me",
+            Some("libris_session=deadbeef"),
+        )
+        .await;
+        assert_eq!(s0, StatusCode::UNAUTHORIZED);
+        let cases: Vec<(&str, Option<String>)> = vec![
+            ("garbage token", Some(garbage)),
+            ("expired token", Some(expired)),
+            ("revoked token", Some(revoked)),
+            ("write-only (out of scope) token", Some(write_only)),
+            ("empty bearer value", Some(String::new())),
+        ];
+        for (label, token) in &cases {
+            for uri in [
+                "/api/v1/auth/me",
+                "/api/v1/books",
+                &format!("/api/v1/books/{}", fx.bob_book_uuid),
+                &format!(
+                    "/api/v1/books/{}/files/{}/download",
+                    fx.bob_book_uuid, fx.bob_file_id
+                ),
+                &format!("/api/v1/books/{}/cover", fx.bob_book_uuid),
+            ] {
+                let (s, h, b) = get_with_auth(fx.app.clone(), uri, None, token.as_deref()).await;
+                assert_eq!(s, StatusCode::UNAUTHORIZED, "{label} on {uri}");
+                assert_eq!(
+                    b, ref_body,
+                    "{label} on {uri} must match the cookie failure"
+                );
+                assert_eq!(
+                    h.get("content-type").and_then(|v| v.to_str().ok()),
+                    Some("application/problem+json")
+                );
+                let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+                assert_eq!(v["title"], "unauthenticated");
+                assert_eq!(v["status"], 401);
+            }
+        }
+        // Bearer precedence (stricter choice, fail closed): an invalid
+        // bearer token does not fall back to a valid session cookie.
+        let (s, _, _) = get_with_auth(
+            fx.app.clone(),
+            "/api/v1/auth/me",
+            Some(&fx.bob_cookie),
+            Some(&format!("libris_{}", "0".repeat(64))),
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::UNAUTHORIZED,
+            "bad bearer + good cookie must still be 401"
+        );
+        // A non-Bearer Authorization scheme is likewise a hard 401.
+        let res = fx
+            .app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/auth/me")
+                    .header(header::AUTHORIZATION, "Basic YWxpY2U6cHc=")
+                    .header(header::COOKIE, &fx.bob_cookie)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn bearer_token_of_disabled_user_is_401() {
+        let fx = file_fixture().await;
+        let bob = fx.db.get_user_by_name("bob").await.unwrap();
+        let (_row, token) = seed_token(&fx.db, bob.id, r#"["read"]"#, None).await;
+        let (s, _, _) = get_with_auth(fx.app.clone(), "/api/v1/auth/me", None, Some(&token)).await;
+        assert_eq!(s, StatusCode::OK);
+        fx.db.disable_user(bob.id, true).await.unwrap();
+        let (s, _, b) = get_with_auth(fx.app.clone(), "/api/v1/auth/me", None, Some(&token)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "unauthenticated");
     }
 }
