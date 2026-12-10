@@ -30,6 +30,7 @@ libris-formats.workspace = true
 libris-collfs.workspace = true
 libris-calibre.workspace = true
 futures-core.workspace = true
+rust-embed.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

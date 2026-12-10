@@ -547,7 +547,7 @@ fn unauthenticated() -> Response {
 /// The one 404 every invisible-or-nonexistent object answers with:
 /// book detail, download, and cover are byte-identical, so probing an
 /// id cannot tell "exists but not yours" from "does not exist".
-fn not_found_response() -> Response {
+pub(crate) fn not_found_response() -> Response {
     problem(StatusCode::NOT_FOUND, "not_found", "resource not found")
 }
 
@@ -2542,7 +2542,7 @@ async fn openapi_json() -> Response {
     (StatusCode::OK, headers, json).into_response()
 }
 
-async fn not_found() -> Response {
+pub(crate) async fn not_found() -> Response {
     not_found_response()
 }
 
@@ -2630,7 +2630,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/books/{uuid}/cover",
             get(book_cover).fallback(method_not_allowed),
         )
-        .fallback(not_found)
+        .fallback(crate::frontend::fallback)
         .with_state(state)
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("x-content-type-options"),
@@ -3040,7 +3040,9 @@ mod tests {
     #[tokio::test]
     async fn not_found_is_problem_json() {
         let (_dir, app) = temp_app();
-        let (status, headers, body) = get(app, "/nope").await;
+        // Unknown non-/api/* GET paths serve the SPA (index.html);
+        // API 404s stay problem+json (see frontend::fallback).
+        let (status, headers, body) = get(app, "/api/nope").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(
             headers.get("content-type").and_then(|v| v.to_str().ok()),
