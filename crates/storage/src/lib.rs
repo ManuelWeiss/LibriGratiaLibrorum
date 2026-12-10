@@ -68,6 +68,31 @@ impl Db {
         Ok(Self { pool })
     }
 
+    /// Open an existing database read-only (readiness probes).
+    ///
+    /// Never creates the file and never runs migrations. Fails when the
+    /// file is missing instead of creating it.
+    pub async fn open_read_only(path: &Path) -> Result<Self, StorageError> {
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false)
+            .read_only(true)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePool::connect_with(opts).await.map_err(db_err)?;
+        // Fail closed: no silent FK-less operation.
+        let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .map_err(db_err)?;
+        if fk != 1 {
+            return Err(StorageError::Db(
+                "foreign_keys pragma not enforced".to_string(),
+            ));
+        }
+        Ok(Self { pool })
+    }
+
     pub async fn checkpoint(&self) -> Result<(), StorageError> {
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&self.pool)
