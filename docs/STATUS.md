@@ -1,11 +1,12 @@
 # Implementation status
 
-Phases 0–1 are complete; the Phase 2 backend is substantially complete.
-All code is on `main`, clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 79 tests passing (verified 2026-12-10:
+Phases 0–1 are complete; the Phase 2 backend is substantially complete and
+the first Phase 3 slice (HTTP skeleton) is merged. All code is on `main`
+(local, push pending), clippy-clean under `-D warnings` (zero warnings),
+fmt-clean, with 89 tests passing (verified 2026-12-10:
 `cargo test --workspace`, `cargo clippy --workspace --all-targets --
--D warnings`, `cargo fmt --check`, plus a live `libris watch` end-to-end
-run: new file picked up, scan converged, SIGTERM exited cleanly).
+-D warnings`, `cargo fmt --check`, plus live end-to-end runs of both
+`libris watch` and the HTTP server, details below).
 
 ## Phase 0 — Foundations (done)
 
@@ -88,12 +89,44 @@ Delivered on `main` via `opencode/*` branches (reviewed and merged:
 - Exit gate (authz-matrix integration tests per endpoint, kill-9
   fault-injection) — blocked on the HTTP layer, moves to Phase 3.
 
+## Phase 3 — HTTP skeleton (landed, `opencode/http-skeleton` reviewed + merged)
+
+Axum server binds per validated `AppConfig` (loopback default, `--check-config`
+preserved). `crates/server/src/app.rs`:
+
+| Surface | Behaviour |
+|---|---|
+| `GET /healthz` | Liveness, no DB touch, `{"status":"ok","version"}` |
+| `GET /readyz` | Read-only `Db::open_read_only` + `integrity_check`; 200, else 503 `application/problem+json` with generic detail (real error in `tracing::warn!` only) |
+| `GET /openapi.json` | utoipa scaffold, `/healthz` + `/readyz` paths, `Health`/`ProblemDetails` schemas |
+| Unknown route / wrong method | 404 / 405 `problem+json` |
+| Every response | `nosniff`, `no-referrer`, `CSP default-src 'self'; frame-ancestors 'none'`, `X-Frame-Options: DENY`; no `CorsLayer` (deny-by-default, verified by test) |
+
+Supporting changes: `api` gained RFC 9457 `ProblemDetails` (`ApiError` shapes
+unchanged); `storage` gained fail-closed `Db::open_read_only` (no file creation,
+no migrations); new deps via workspace (`axum`, `tower-http`, `utoipa`, `tower`).
+
+### Verification
+
+- 89 tests passing (suite's own lines, 2026-12-10): auth 5, calibre 6, cli 8,
+  collfs 11, core 2, formats 13, jobs 4, scanner 19, server 9 (1 existing + 8
+  new), storage 10. Zero clippy warnings, fmt clean.
+- Review gate before merge: full `app.rs` read, gates re-run locally, plus a
+  live server run — `/healthz` 200, `/readyz` 503 without DB then 200 after
+  `libris user list` initialised it, `/openapi.json` valid with both paths,
+  404 is `problem+json`, no `access-control-allow-origin` on cross-origin
+  request. Security invariants hold: loopback bind, headers on all surfaces
+  incl. errors, generic 503 detail, read-only probe (per-request pool open is
+  a known inefficiency, fine for the skeleton).
+
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-First slice (dispatched to OpenCode): HTTP server skeleton — axum-based
-bind reusing the validated config, `GET /healthz` + `/readyz` (DB check),
-security headers per plan §8.2, problem+json errors, utoipa OpenAPI
-scaffold. Later slices: full API per matrix §7, frontend, Docker.
+Proposed next slice (OpenCode's suggestion, matches plan order): auth endpoints
+first since everything else hangs off them — `POST /api/v1/auth/login`
+(opaque session cookie, HttpOnly + SameSite + rotation), logout,
+`GET /auth/me`, then collection/book list endpoints behind SQL-filtered authz,
+each annotated onto the existing `ApiDoc`. Needs Manuel's go-ahead to dispatch.
+Later: full API per matrix §7, frontend, Docker.
 
 ## Deferred
 
