@@ -119,14 +119,44 @@ no migrations); new deps via workspace (`axum`, `tower-http`, `utoipa`, `tower`)
   incl. errors, generic 503 detail, read-only probe (per-request pool open is
   a known inefficiency, fine for the skeleton).
 
+## Phase 3 — Auth endpoints + first authorized reads (branch `opencode/auth-endpoints`)
+
+`crates/server/src/app.rs` extended (skeleton kept: `ApiDoc`,
+`problem+json`, header layers):
+
+| Surface | Behaviour |
+|---|---|
+| `POST /api/v1/auth/login` | argon2 via `libris-auth` Basic path (dummy verify for unknown users); opaque 256-bit session, hash-only at rest, `HttpOnly; SameSite=Lax; Path=/; Secure` when `https_enforced`, rotated on login; 401 `invalid_credentials` identical for unknown user vs wrong password vs disabled; 429 `rate_limited` after 5 failures/60s per-IP + per-account (bounded map, `Retry-After`) |
+| `POST /api/v1/auth/logout` | Valid session required (401 else); server session destroyed, cookie cleared (`Max-Age=0`) |
+| `GET /api/v1/auth/me` | Current user or 401 `unauthenticated` `problem+json` (never redirect) |
+| `GET /api/v1/collections` | Visible collections only (SQL `JOIN collection_access`; admin sees all as `write`); no `root_path` exposed; `book_count` post-filter |
+| `GET /api/v1/books` | `EXISTS` over present files + `collection_access` in SQL; `limit`/`offset` pagination (default 50, max 200, clamped; `total` counts after filtering); hidden books excluded |
+
+Supporting changes: `auth` session helpers (`hash_session_secret`,
+`session_prefix`, `session_expiries` 30d idle / 90d absolute,
+`create/delete_session_by_secret`, idle renewal capped at absolute);
+`storage` migration `0003_session_absolute` + `visible_collections` /
+`list_visible_books`. Headers: + `Cache-Control: private, no-store`
+(every response) + HSTS when `https_enforced`. No new external deps.
+
+### Verification
+
+- 103 tests passing (2026-12-10): auth 7, calibre 6, cli 8, collfs 11,
+  core 2, formats 13, jobs 4, scanner 19, server 21, storage 10; zero
+  clippy warnings, fmt clean. New tests cover cookie flags, identical
+  login failures, 429, logout kill, `/me` 401, two-user filtering with
+  post-filter totals, pagination, rotation, expired sessions, OpenAPI.
+- Live server run: healthz/readyz 200; `/me` 401 without cookie; login
+  401 identical for wrong vs unknown; bob login `Secure; HttpOnly;
+  SameSite=Lax` cookie; `/me`, `/collections` (only bob-priv),
+  `/books` (`total: 1`) 200; logout 204 clears cookie; `/me` 401 after;
+  6 rapid failures trip 429 `rate_limited` + `Retry-After`.
+
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-Proposed next slice (OpenCode's suggestion, matches plan order): auth endpoints
-first since everything else hangs off them — `POST /api/v1/auth/login`
-(opaque session cookie, HttpOnly + SameSite + rotation), logout,
-`GET /auth/me`, then collection/book list endpoints behind SQL-filtered authz,
-each annotated onto the existing `ApiDoc`. Needs Manuel's go-ahead to dispatch.
-Later: full API per matrix §7, frontend, Docker.
+Proposed next slice: book detail + per-file download/cover checks (matrix
+rows §7) and token auth behind the same SQL policy, then the rest of the
+matrix. Frontend + Docker after.
 
 ## Deferred
 

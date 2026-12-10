@@ -24,6 +24,8 @@ tower-http.workspace = true
 utoipa.workspace = true
 libris-api.workspace = true
 libris-storage.workspace = true
+libris-auth.workspace = true
+libris-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
