@@ -28,11 +28,13 @@ libris-auth.workspace = true
 libris-core.workspace = true
 libris-formats.workspace = true
 libris-collfs.workspace = true
+libris-calibre.workspace = true
 futures-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 tower.workspace = true
+sqlx.workspace = true
 
 [lints]
 workspace = true
