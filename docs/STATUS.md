@@ -391,13 +391,46 @@ here.
   Bearer still passes, bob's 25 s stream carries only a heartbeat
   while alice's edit lands (suppression verified live).
 
+## Phase 3 — Read-only embedded SPA (merged, reviewed)
+
+Vanilla TypeScript + Vite (zero runtime deps, History-API router):
+login (session cookie, 401 → re-login), library grid/list with
+search + facets + pagination, book detail (metadata, file downloads,
+cover, add-to-shelf), collections, shelves (list/create/detail/
+add/remove/delete), missing + duplicates views. All rendering via
+`textContent`, API responses validated by type guards at the boundary,
+no localStorage tokens, external assets only (CSP-compatible).
+
+Serving (`crates/server/src/frontend.rs`, new): `rust-embed` over
+`frontend/dist`, exact-match lookup (no path traversal possible),
+correct MIME + `nosniff`, SPA fallback to `index.html` for non-`/api`
+`GET`/`HEAD` (deep links survive refresh), `/api/*` keeps the
+identical `problem+json` 404. `build.rs` copies a committed
+placeholder page when `dist/` is absent so clean-checkout `cargo
+build` stays green without Node (with a warning + documented
+two-step); `frontend/dist/` is git-ignored.
+
+### Verification
+
+- 135 tests passing (2026-12-11): previous 127 + 8 new `frontend::tests`
+  (mime map, `/` serves app, SPA fallback byte-identical to index,
+  static asset MIME, HEAD empty-body, `/api/*` stays `problem+json`,
+  non-GET not-index, login round-trip). Zero clippy warnings, fmt clean.
+- Review gate before merge: full `frontend.rs` + `build.rs` read (embed
+  lookup exact-match only, API paths never HTML, placeholder fallback
+  honest); conflict resolution with the OPDS slice (`main.rs` modules,
+  router mounts, workspace deps — additive, no behavior change);
+  gates re-run locally on the merged tree (135/0); live run against a
+  real `npm run build` bundle — `/` 200 `text/html` with module
+  script, hashed asset `text/javascript`, deep link serves index,
+  `/api/nope` stays JSON 404, login → `/me` round-trip 200.
+
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-In flight (paused for the box RAM upgrade, resumed after — Docker
-daemon now available to the opencode user): `opencode/frontend-spa`
-(read-only SPA; uncommitted work in progress in its worktree) and
-`opencode/docker-image` (`354c7a2` pushed; image build + backup/restore
-drill). Follow-ups queued from finished slices: shelf sharing
+In flight: `opencode/docker-image` (`354c7a2` pushed; image build +
+backup/restore drill, unblocked by the Docker daemon — paused for the
+box RAM upgrade, resumed after).
+Follow-ups queued: shelf sharing
 (needs a `shelf_shares` table — currently own-only by design),
 relation edits (authors/tags/identifiers) in the metadata patch,
 merge/split execution (§11 lifecycle, separate slice), OPDS
