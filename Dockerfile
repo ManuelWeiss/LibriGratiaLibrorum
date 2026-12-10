@@ -44,12 +44,13 @@ RUN apt-get update \
 COPY --from=builder /src/target/release/libris /usr/local/bin/libris
 COPY --from=builder /src/target/release/libris-server /usr/local/bin/libris-server
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
- && libris-server --check-config
 
 ENV LIBRIS_DATA_DIR=/data \
     LIBRIS_BIND_ADDR=127.0.0.1:8080 \
     RUST_LOG=info
+
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+ && libris-server --check-config
 
 # /data: db.sqlite, cache/ (disposable), optional config.toml. Collections
 # are mounted separately (readonly: see docker-compose.example.yml).
