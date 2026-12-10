@@ -3,7 +3,7 @@
 Phases 0–1 are complete; the Phase 2 backend is substantially complete and
 the first Phase 3 slices (HTTP skeleton, auth endpoints, book detail +
 downloads/covers + token auth) are merged, with the rest of the §7 matrix
-slice on `opencode/matrix-rest` (pending merge). All code
+(search/shelves/missing/duplicates/edit/bulk) merged. All code
 is clippy-clean under `-D warnings` (zero warnings),
 fmt-clean, with 118 tests passing (verified 2026-12-10:
 `cargo test --workspace`, `cargo clippy --workspace --all-targets --
@@ -223,7 +223,7 @@ that no longer hides already-expired rows; `server` gained
   cover — allowed-path covered by the green unit tests, denied-path
   404 verified live).
 
-## Phase 3 — Rest of the §7 matrix over HTTP (`opencode/matrix-rest`, pending merge)
+## Phase 3 — Rest of the §7 matrix over HTTP (merged, reviewed)
 
 `crates/server/src/app.rs` extended again (same skeleton: `ApiDoc`,
 `problem+json`, header layers, `authenticated_user`), with the filtering
@@ -286,7 +286,10 @@ Audit uses the existing transactional outbox (`book.metadata_edited` /
   read (SQL static + parameterized, FTS query escaped by the existing
   `fts_escape`, shelf ownership in every query, locked check after
   authz in bulk, no secret/uuid-oracle logging); gates re-run locally
-  (118/0).
+  (118/0); live two-user run — search totals differ per user
+  (admin 3 / bob 1), strict duplicate rule holds live (bob sees 0
+  groups, admin sees the pair), shelf isolation + bulk 422 with zero
+  writes verified.
 
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
