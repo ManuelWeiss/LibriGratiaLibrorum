@@ -25,6 +25,10 @@
 //!   book; Calibre-locked fields are rejected 422 `locked_field`;
 //!   bulk edits are all-or-nothing (422 if any book is not editable) and
 //!   audited through the transactional outbox.
+//! - `GET /opds`, `GET /opds/collections/{uuid}`: OPDS 1.2 Atom feeds
+//!   (see `crate::opds`) on the same SQL policy as the REST list views.
+//! - `GET /api/v1/events`: SSE realtime (see `crate::events`) fed from
+//!   the transactional outbox, filtered per subscriber.
 //!
 //! State-changing routes additionally require the token `write` scope
 //! when a bearer token is presented (a read-scoped token fails with the
@@ -48,6 +52,8 @@
 //! (default limit 50, max 200; invalid values are clamped). `total` in the
 //! response is the count after authz filtering, never the global total.
 
+use crate::events::events_stream;
+use crate::opds::{opds_collection_acquisition, opds_navigation};
 use axum::{
     Json, Router,
     body::Body,
@@ -194,15 +200,21 @@ impl LoginGuard {
     }
 }
 
-fn account_key(username: &str) -> String {
+pub(crate) fn account_key(username: &str) -> String {
     username.to_ascii_lowercase()
 }
 
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub data_dir: PathBuf,
-    db: Option<libris_storage::Db>,
-    https_enforced: bool,
+    pub(crate) db: Option<libris_storage::Db>,
+    pub(crate) https_enforced: bool,
+    /// Explicit, loud opt-in for HTTP Basic over plain HTTP on a trusted
+    /// LAN (`allow_basic_over_http_lan` in config). OPDS Basic is allowed
+    /// when `https_enforced` (TLS terminated externally) or when this
+    /// LAN flag is set; otherwise Basic is refused with 401 (see
+    /// `crate::opds`).
+    pub(crate) allow_basic_over_http_lan: bool,
     login_guard: Arc<LoginGuard>,
 }
 
@@ -214,17 +226,45 @@ impl AppState {
             data_dir,
             db: None,
             https_enforced: true,
+            allow_basic_over_http_lan: false,
             login_guard: Arc::new(LoginGuard::default_guard()),
         }
     }
 
+    #[allow(dead_code)]
     pub fn with_db(data_dir: PathBuf, db: libris_storage::Db, https_enforced: bool) -> Self {
+        Self::with_db_and_basic(data_dir, db, https_enforced, false)
+    }
+
+    pub fn with_db_and_basic(
+        data_dir: PathBuf,
+        db: libris_storage::Db,
+        https_enforced: bool,
+        allow_basic_over_http_lan: bool,
+    ) -> Self {
         Self {
             data_dir,
             db: Some(db),
             https_enforced,
+            allow_basic_over_http_lan,
             login_guard: Arc::new(LoginGuard::default_guard()),
         }
+    }
+
+    /// OPDS HTTP Basic shares the login rate limiter (per-IP and
+    /// per-account, bounded map). Only Basic failures/successes go
+    /// through these; bearer-token and cookie requests never touch the
+    /// limiter.
+    pub(crate) fn login_guard_check(&self, ip: &str, account: &str) -> Option<u64> {
+        self.login_guard.check(ip, account)
+    }
+
+    pub(crate) fn login_guard_record_failure(&self, ip: &str, account: &str) {
+        self.login_guard.record_failure(ip, account);
+    }
+
+    pub(crate) fn login_guard_record_success(&self, account: &str) {
+        self.login_guard.record_success(account);
     }
 }
 
@@ -480,7 +520,7 @@ pub struct BulkEditResponse {
 
 #[derive(Debug, Clone, OpenApi)]
 #[openapi(
-    info(title = "LibrisGratiaLibris API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, scalar metadata edit + all-or-nothing bulk edit)"),
+    info(title = "LibrisGratiaLibris API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, scalar metadata edit + all-or-nothing bulk edit; OPDS 1.2 feeds + SSE realtime on the same SQL policy)"),
     paths(
         healthz, readyz,
         login, logout, me,
@@ -489,7 +529,10 @@ pub struct BulkEditResponse {
         search_books, list_missing, list_duplicates,
         list_shelves, create_shelf, get_shelf, delete_shelf,
         add_shelf_book, remove_shelf_book,
-        patch_book, bulk_edit_book
+        patch_book, bulk_edit_book,
+        crate::opds::opds_navigation,
+        crate::opds::opds_collection_acquisition,
+        crate::events::events_stream
     ),
     components(schemas(
         Health,
@@ -531,12 +574,12 @@ fn problem_response(status: StatusCode, problem: ProblemDetails) -> Response {
     (status, headers, body).into_response()
 }
 
-fn problem(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn problem(status: StatusCode, code: &str, message: &str) -> Response {
     let err = ApiError::new(code, message);
     problem_response(status, err.to_problem_details(status.as_u16()))
 }
 
-fn unauthenticated() -> Response {
+pub(crate) fn unauthenticated() -> Response {
     problem(
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
@@ -547,7 +590,7 @@ fn unauthenticated() -> Response {
 /// The one 404 every invisible-or-nonexistent object answers with:
 /// book detail, download, and cover are byte-identical, so probing an
 /// id cannot tell "exists but not yours" from "does not exist".
-fn not_found_response() -> Response {
+pub(crate) fn not_found_response() -> Response {
     problem(StatusCode::NOT_FOUND, "not_found", "resource not found")
 }
 
@@ -611,7 +654,7 @@ fn parse_pagination(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
     (limit, offset)
 }
 
-fn db_unavailable() -> Response {
+pub(crate) fn db_unavailable() -> Response {
     problem(
         StatusCode::SERVICE_UNAVAILABLE,
         "database_unavailable",
@@ -619,7 +662,7 @@ fn db_unavailable() -> Response {
     )
 }
 
-fn internal_error() -> Response {
+pub(crate) fn internal_error() -> Response {
     problem(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_error",
@@ -681,7 +724,7 @@ async fn readyz(State(state): State<AppState>) -> Response {
 
 // ---- session cookie helpers ----
 
-fn session_secret(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn session_secret(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     raw.split(';').find_map(|part| {
         let part = part.trim();
@@ -761,7 +804,7 @@ fn presented_credential(headers: &HeaderMap) -> PresentedCredential {
 /// disabled owners. Collection rights are re-checked in SQL per
 /// request, so revoking a grant or disabling a user takes effect on
 /// the very next request for tokens exactly as for sessions.
-async fn authenticated_user(
+pub(crate) async fn authenticated_user(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<libris_auth::AuthnContext, Response> {
@@ -1126,7 +1169,7 @@ fn book_dto(r: libris_storage::VisibleBookRow) -> BookDto {
 /// File name component of a stored relative path (the path itself is
 /// never exposed or used as a filesystem path by the server: I/O goes
 /// through `SecureCollectionFs` with the stored raw/norm pair).
-fn file_basename(rel_path_raw: &str) -> &str {
+pub(crate) fn file_basename(rel_path_raw: &str) -> &str {
     rel_path_raw.rsplit('/').next().unwrap_or(rel_path_raw)
 }
 
@@ -2629,6 +2672,15 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/books/{uuid}/cover",
             get(book_cover).fallback(method_not_allowed),
+        )
+        .route("/opds", get(opds_navigation).fallback(method_not_allowed))
+        .route(
+            "/opds/collections/{uuid}",
+            get(opds_collection_acquisition).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/events",
+            get(events_stream).fallback(method_not_allowed),
         )
         .fallback(not_found)
         .with_state(state)
@@ -5271,5 +5323,478 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    // ---- OPDS 1.2 + SSE realtime (same SQL policy) ----
+
+    async fn get_with_raw_auth(
+        app: Router,
+        uri: &str,
+        cookie: Option<&str>,
+        authorization: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut b = axum::http::Request::builder().uri(uri);
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(a) = authorization {
+            b = b.header(header::AUTHORIZATION, a);
+        }
+        let res = app
+            .oneshot(b.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let body = to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, headers, body)
+    }
+
+    async fn get_with_basic(
+        app: Router,
+        uri: &str,
+        username: &str,
+        password: &str,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        use base64::Engine as _;
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+        get_with_raw_auth(app, uri, None, Some(&format!("Basic {encoded}"))).await
+    }
+
+    async fn collection_uuid_via_api(app: Router, cookie: &str) -> String {
+        let (s, _, body) = get_with_cookie(app, "/api/v1/collections", Some(cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let cols: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        cols.as_array().unwrap()[0]["uuid"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn outbox_max(db: &libris_storage::Db) -> i64 {
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(id), 0) FROM outbox")
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn read_sse(
+        app: Router,
+        cookie: Option<&str>,
+        last_event_id: Option<i64>,
+        wait: std::time::Duration,
+    ) -> (StatusCode, HeaderMap, String) {
+        use http_body_util::BodyExt as _;
+        let mut b = axum::http::Request::builder().uri("/api/v1/events");
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(id) = last_event_id {
+            b = b.header("last-event-id", id.to_string());
+        }
+        let res = app
+            .oneshot(b.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let mut body = res.into_body();
+        let mut bytes = Vec::new();
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, body.frame()).await {
+                Ok(Some(Ok(frame))) => {
+                    if let Ok(data) = frame.into_data() {
+                        bytes.extend_from_slice(&data);
+                    }
+                }
+                Ok(Some(Err(_))) | Ok(None) => break,
+                Err(_) => break,
+            }
+        }
+        (
+            status,
+            headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn opds_navigation_filtered_per_user() {
+        let fx = file_fixture().await;
+        // Unauthenticated is 401 `problem+json` with a Basic challenge.
+        let (s, h, b) = get_with_cookie(fx.app.clone(), "/opds", None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        let www = h
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(www.contains("Basic"), "WWW-Authenticate: {www}");
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "unauthenticated");
+
+        let alice_coll = collection_uuid_via_api(fx.app.clone(), &fx.alice_cookie).await;
+        let bob_coll = collection_uuid_via_api(fx.app.clone(), &fx.bob_cookie).await;
+
+        let (s, h, body) = get_with_cookie(fx.app.clone(), "/opds", Some(&fx.alice_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/atom+xml; charset=utf-8")
+        );
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(text.contains("alice-priv"), "alice nav: {text}");
+        assert!(!text.contains("bob-priv"), "bob must not leak: {text}");
+        assert!(text.contains(&format!("/opds/collections/{alice_coll}")));
+        assert_security_headers(&h);
+
+        let (s, _, body) = get_with_cookie(fx.app.clone(), "/opds", Some(&fx.bob_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(text.contains("bob-priv"), "bob nav: {text}");
+        assert!(!text.contains("alice-priv"), "alice must not leak: {text}");
+        assert!(text.contains(&format!("/opds/collections/{bob_coll}")));
+    }
+
+    #[tokio::test]
+    async fn opds_acquisition_feed_filtered_and_links() {
+        let fx = file_fixture().await;
+        let alice_coll = collection_uuid_via_api(fx.app.clone(), &fx.alice_cookie).await;
+        let bob_coll = collection_uuid_via_api(fx.app.clone(), &fx.bob_cookie).await;
+
+        // Alice's feed: own + shared books only, download + own-source
+        // cover links, no bob-only titles and no bob download links.
+        let (s, h, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/opds/collections/{alice_coll}"),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/atom+xml; charset=utf-8")
+        );
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(text.contains("Alice Only"), "alice feed: {text}");
+        assert!(text.contains("Both Worlds"), "alice feed: {text}");
+        assert!(!text.contains("Bob Only"), "bob book must not leak: {text}");
+        assert!(
+            !text.contains("Lying Epub"),
+            "bob book must not leak: {text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.alice_book_uuid, fx.alice_file_id
+            )),
+            "alice download link: {text}"
+        );
+        assert!(
+            text.contains(&format!("/api/v1/books/{}/cover", fx.both_book_uuid)),
+            "cover sourced from alice file must be linked for alice: {text}"
+        );
+        assert!(
+            !text.contains(&format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.bob_book_uuid, fx.bob_file_id
+            )),
+            "bob download link must not appear: {text}"
+        );
+
+        // Bob's feed: no alice-only book; both-worlds entry links his
+        // own file but not alice's file, and not the alice-sourced cover.
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/opds/collections/{bob_coll}"),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(text.contains("Bob Only"), "bob feed: {text}");
+        assert!(text.contains("Both Worlds"), "bob feed: {text}");
+        assert!(
+            !text.contains("Alice Only"),
+            "alice book must not leak: {text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.both_book_uuid, fx.both_bob_file_id
+            )),
+            "bob own-file link: {text}"
+        );
+        assert!(
+            !text.contains(&format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.both_book_uuid, fx.both_alice_file_id
+            )),
+            "alice file of shared book must not be linked to bob: {text}"
+        );
+        assert!(
+            !text.contains(&format!("/api/v1/books/{}/cover", fx.both_book_uuid)),
+            "alice-sourced cover must not be linked to bob: {text}"
+        );
+        assert!(
+            text.contains(&format!("/api/v1/books/{}/cover", fx.bob_book_uuid)),
+            "bob own cover must be linked: {text}"
+        );
+
+        // Invisible collection is the identical 404 as a nonexistent uuid.
+        let (s1, _, b1) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/opds/collections/{alice_coll}"),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        let (s2, _, b2) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/opds/collections/{NONEXISTENT_UUID}"),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::NOT_FOUND);
+        assert_eq!(s2, StatusCode::NOT_FOUND);
+        assert_eq!(
+            b1, b2,
+            "invisible and nonexistent collection must be identical"
+        );
+
+        // Cross-user download through the OPDS link target is the
+        // identical 404 as book detail.
+        let (_, _, detail_404) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.alice_book_uuid),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        let (s, _, b) = get_with_cookie(
+            fx.app.clone(),
+            &format!(
+                "/api/v1/books/{}/files/{}/download",
+                fx.alice_book_uuid, fx.alice_file_id
+            ),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(b, detail_404);
+
+        // Hidden books drop out of the feed.
+        let bob_book = fx.db.get_book_by_uuid(&fx.bob_book_uuid).await.unwrap();
+        fx.db.set_book_hidden(bob_book.id, true).await.unwrap();
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/opds/collections/{bob_coll}"),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(
+            !text.contains("Bob Only"),
+            "hidden book must drop out: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn opds_basic_transport_policy_and_bearer() {
+        let fx = file_fixture().await;
+        let bob = fx.db.get_user_by_name("bob").await.unwrap();
+        let (_row, token) = seed_token(&fx.db, bob.id, r#"["read"]"#, None).await;
+        // Bearer works on both feeds over the HTTPS-enforced (default) app.
+        let (s, _, body) = get_with_auth(fx.app.clone(), "/opds", None, Some(&token)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("bob-priv"));
+        let bob_coll = collection_uuid_via_api(fx.app.clone(), &fx.bob_cookie).await;
+        let (s, _, _) = get_with_auth(
+            fx.app.clone(),
+            &format!("/opds/collections/{bob_coll}"),
+            None,
+            Some(&token),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // Write-only token is out of scope: identical 401.
+        let (_r, write_only) = seed_token(&fx.db, bob.id, r#"["write"]"#, None).await;
+        let (s, h, _) = get_with_auth(fx.app.clone(), "/opds", None, Some(&write_only)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert!(
+            h.get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .contains("Basic")
+        );
+
+        // Basic happy path (password in the fixture).
+        let (s, _, body) = get_with_basic(fx.app.clone(), "/opds", "bob", "bob-password-123").await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("bob-priv"));
+        let (s, _, body) = get_with_basic(
+            fx.app.clone(),
+            &format!("/opds/collections/{bob_coll}"),
+            "bob",
+            "bob-password-123",
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains("Bob Only"));
+        // Wrong password and garbage are the identical 401 shape.
+        let (s1, h1, b1) = get_with_basic(fx.app.clone(), "/opds", "bob", "wrong-password").await;
+        assert_eq!(s1, StatusCode::UNAUTHORIZED);
+        let (s2, _, b2) = get_with_raw_auth(fx.app.clone(), "/opds", None, Some("Basic !!!")).await;
+        assert_eq!(s2, StatusCode::UNAUTHORIZED);
+        assert_eq!(b1, b2, "wrong vs malformed Basic must be identical");
+        assert_eq!(
+            h1.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+
+        // Refused over plain HTTP by default: `https_enforced=false`
+        // without the LAN opt-in, even with the correct password.
+        let refused_app = {
+            let state = AppState::with_db_and_basic(
+                fx._dir.path().to_path_buf(),
+                fx.db.clone(),
+                false,
+                false,
+            );
+            build_router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))
+        };
+        let (s, _, b) = get_with_basic(refused_app, "/opds", "bob", "bob-password-123").await;
+        assert_eq!(
+            s,
+            StatusCode::UNAUTHORIZED,
+            "Basic over plain HTTP must be refused by default: {}",
+            String::from_utf8_lossy(&b)
+        );
+        // LAN-dev opt-in re-enables Basic over HTTP.
+        let lan_app = {
+            let state = AppState::with_db_and_basic(
+                fx._dir.path().to_path_buf(),
+                fx.db.clone(),
+                false,
+                true,
+            );
+            build_router(state).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))
+        };
+        let (s, _, body) = get_with_basic(lan_app, "/opds", "bob", "bob-password-123").await;
+        assert_eq!(s, StatusCode::OK, "LAN opt-in must allow Basic");
+        assert!(String::from_utf8_lossy(&body).contains("bob-priv"));
+
+        // REST keeps its contract: Basic on `/me` is still a hard 401
+        // (precedence over a good cookie), Basic lives on OPDS only.
+        let (s, _, _) =
+            get_with_basic(fx.app.clone(), "/api/v1/auth/me", "bob", "bob-password-123").await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn sse_delivers_own_and_suppresses_invisible() {
+        let fx = matrix_fixture().await;
+        let before = outbox_max(&fx.db).await;
+        // Trigger a real edit (commits `book.metadata_edited` atomically).
+        let body = serde_json::json!({"title": "Zebra After Edit"}).to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{}", fx.alice_zebra_uuid),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(outbox_max(&fx.db).await > before);
+
+        // The owner receives the event (replay from `before`).
+        let (s, h, text) = read_sse(
+            fx.app.clone(),
+            Some(&fx.alice_cookie),
+            Some(before),
+            std::time::Duration::from_millis(2000),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/event-stream")
+        );
+        assert!(text.contains("book.metadata_edited"), "own event: {text}");
+        assert!(text.contains(&fx.alice_zebra_uuid), "own uuid: {text}");
+
+        // The other user must NOT receive it (invisible book event).
+        let (s, _, text) = read_sse(
+            fx.app.clone(),
+            Some(&fx.bob_cookie),
+            Some(before),
+            std::time::Duration::from_millis(1500),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(
+            !text.contains(&fx.alice_zebra_uuid),
+            "invisible-book event must be suppressed: {text}"
+        );
+        assert!(
+            !text.contains("book.metadata_edited"),
+            "invisible-book event must be suppressed: {text}"
+        );
+
+        // Without `Last-Event-ID` only new events arrive: the prior edit
+        // is not replayed (client resyncs via REST on first connect).
+        let (s, _, text) = read_sse(
+            fx.app.clone(),
+            Some(&fx.alice_cookie),
+            None,
+            std::time::Duration::from_millis(1000),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(
+            !text.contains(&fx.alice_zebra_uuid),
+            "resync semantics: no history without Last-Event-ID: {text}"
+        );
+
+        // Unauthenticated is 401 `problem+json`.
+        let (s, h, b) = get_with_cookie(fx.app.clone(), "/api/v1/events", None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            h.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "unauthenticated");
+    }
+
+    #[tokio::test]
+    async fn openapi_lists_opds_and_events() {
+        let (_dir, app) = temp_app();
+        let (status, _, body) = get(app, "/openapi.json").await;
+        assert_eq!(status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        for (path, method) in [
+            ("/opds", "get"),
+            ("/opds/collections/{uuid}", "get"),
+            ("/api/v1/events", "get"),
+        ] {
+            assert!(
+                v["paths"][path][method].is_object(),
+                "{method} {path} in spec"
+            );
+        }
     }
 }

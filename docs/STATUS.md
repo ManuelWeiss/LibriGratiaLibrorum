@@ -3,14 +3,16 @@
 Phases 0–1 are complete; the Phase 2 backend is substantially complete and
 the first Phase 3 slices (HTTP skeleton, auth endpoints, book detail +
 downloads/covers + token auth) are merged, with the rest of the §7 matrix
-(search/shelves/missing/duplicates/edit/bulk) merged. All code
+(search/shelves/missing/duplicates/edit/bulk) merged, plus OPDS 1.2 + SSE
+realtime on the same policy layer. All code
 is clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 118 tests passing (verified 2026-12-10:
+fmt-clean, with 127 tests passing (verified 2026-12-10:
 `cargo test --workspace`, `cargo clippy --workspace --all-targets --
 -D warnings`, `cargo fmt --check`, plus live end-to-end runs of
 `libris watch`, the HTTP skeleton, the two-user auth flow, the
-book-detail/download/cover + bearer-token flow, and the §7-matrix slice
-(search/shelves/missing/duplicates/edit/bulk — details below).
+book-detail/download/cover + bearer-token flow, the §7-matrix slice
+(search/shelves/missing/duplicates/edit/bulk), and the OPDS+SSE slice
+— details below).
 
 ## Phase 0 — Foundations (done)
 
@@ -291,14 +293,111 @@ Audit uses the existing transactional outbox (`book.metadata_edited` /
   groups, admin sees the pair), shelf isolation + bulk 422 with zero
   writes verified.
 
+## Phase 3 — OPDS 1.2 + SSE realtime (this branch)
+
+New modules `crates/server/src/opds.rs` + `crates/server/src/events.rs`
+(touching `build_router` only to mount routes; `ApiDoc` gains the three
+paths with `String` bodies — feeds and the stream are non-JSON and carry
+no JSON schemas). Same skeleton throughout: `problem+json` errors,
+header layers, `authenticated_user` reused for SSE and for non-Basic
+OPDS requests:
+
+| Surface | Behaviour |
+|---|---|
+| `GET /opds` | OPDS 1.2 navigation feed (`application/atom+xml; charset=utf-8`): the caller's visible collections via the same `visible_collections` query as `GET /api/v1/collections` (basename-safe, XML-escaped; no `root_path`). Each entry links `rel="subsection"` to the acquisition feed for that collection |
+| `GET /opds/collections/{uuid}` | Acquisition feed: books with ≥1 `present` file *in that collection* (storage `list_visible_books_in_collection`, same hidden-excluded + readable-collection rule as the book list; capped at 1000 entries, no OPDS pagination yet). Invisible and nonexistent collection uuids are the identical 404 `problem+json` as book detail. Entry `<link>`s point at the existing handlers — `.../files/{file_id}/download` (only files in this collection the caller may read, via `visible_book_files_in_collection`) and `.../cover` (only when `visible_book_cover` returns a row, i.e. the cover's source file is readable) — so per-file and provenance enforcement stays in exactly one place |
+| OPDS auth | Session cookie, Bearer (`libris_...`, read scope, same as REST), or HTTP Basic (same `DbAuthz::Basic` verification path as login, sharing the login rate limiter per-IP + per-account). Any presented `Authorization` wins over the cookie and fails closed; all OPDS 401s are `problem+json` + `WWW-Authenticate: Basic realm="libris", Bearer`. Basic transport policy (same as login/config): allowed when `https_enforced` (TLS terminated externally) or when `allow_basic_over_http_lan` is set (which itself requires `https_enforced=false`) — plain-HTTP (`https_enforced=false`, `allow_basic_over_http_lan=false`) is refused with 401 before any password work. REST keeps its contract: Basic on e.g. `/me` is still a hard 401 |
+| `GET /api/v1/events` | SSE `text/event-stream` (cookie/Bearer via `authenticated_user`; Basic is OPDS-only) fed by polling the transactional outbox (read-only `outbox_since` — never claim/ack, so the stream stays replayable; the future dispatcher/webhooks slice owns delivery). `id:` is the outbox id, `event:` the topic, `data:` single-line JSON, `: heartbeat` comments every 15 s, 30-minute bounded lifetime, `Cache-Control: private, no-store`, `Connection: keep-alive` |
+
+Supporting changes: `storage` gained `list_visible_books_in_collection`,
+`visible_book_files_in_collection` (per-collection narrowings of the
+visible-book rules — same `EXISTS` policy, no fork), `outbox_since` /
+`outbox_max_id` (read-only poll), and the SSE predicates
+`is_collection_readable` / `is_book_visible_by_id` /
+`file_subject_visible` (status-agnostic per-file check so
+`file.missing` still reaches readers of that collection; hidden always
+suppresses). `server` gained `base64` (Basic decode) + `time` (RFC3339
+feed timestamps) deps and `http-body-util` (dev, SSE test framing);
+`AppState` now carries `allow_basic_over_http_lan` (wired from
+`AppConfig` in `main.rs`).
+
+SSE filtering (fail closed, plan §7): `book.metadata_edited` checks
+`visible_book_detail` for its uuid; `books.bulk_edited` narrows
+`book_uuids` to the uuids this subscriber may read (suppressed when none
+remain); `file.*` checks `file_subject_visible` and forwards ids only
+(`file.moved` `from`/`to` paths stripped); `book.created` checks
+`is_book_visible_by_id`; `scan.*`/`calibre.imported` checks
+`is_collection_readable`; unknown topics and unparsable payloads are
+suppressed for everyone. Payloads carry ids/uuids/counts only — never
+secret hashes, tokens, or paths. `Last-Event-ID` (resync): a parsable id
+with ≤1000 rows of backlog replays filtered events with `id > that`
+before going live; absent/unparsable/stale ids start from the head (no
+history), so SSE is a best-effort notification, not a reliable log —
+clients MUST resync via the REST list/detail reads on first connect and
+after any gap, and reconnect with the last seen id. Account disable
+closes live streams on the next poll; revocation is re-checked per
+event, so the next event after a revoke is already filtered. Webhooks
+are explicitly a later slice (HMAC, EgressGuard, retries) — not built
+here.
+
+### Verification
+
+- 127 tests passing (2026-12-10): auth 7, calibre 6, cli 8, collfs 11,
+  core 2, formats 13, jobs 4, scanner 19, server 45 (36 existing + 9
+  new: 5 in `app.rs` + 3 in `opds.rs` + 1 in `events.rs`), storage 10;
+  zero clippy warnings, fmt clean. New tests (server, two-user
+  fixtures): navigation filtered per user (bob's feed has only
+  `bob-priv`, 401 `problem+json` + `WWW-Authenticate`); acquisition
+  filtered per user with download/cover links only for readable files
+  in that collection (alice-sourced cover linked for alice, hidden from
+  bob; bob's shared-book entry links only his file), invisible
+  collection byte-identical to nonexistent, cross-user download via
+  the OPDS link target byte-identical to the detail 404, hidden books
+  drop out; Bearer happy path on both feeds, write-only token identical
+  401; Basic happy path, wrong-vs-malformed Basic identical 401, Basic
+  over plain HTTP refused by default (`https_enforced=false`,
+  `allow_basic_over_http_lan=false`) yet allowed with the LAN opt-in,
+  REST `/me` Basic stays a hard 401; SSE delivers a real PATCH edit to
+  its owner (`book.metadata_edited` + own uuid) and suppresses the same
+  event for the other user (no uuid, no topic), resync (no
+  `Last-Event-ID` replays nothing), SSE 401 unauthenticated; OpenAPI
+  lists `/opds`, `/opds/collections/{uuid}`, `/api/v1/events`; unit
+  tests for feed XML escaping/MIME hints/Basic parsing and
+  `Last-Event-ID` parsing.
+- Live server run (CLI users/collections/shares + scanned EPUBs, LAN
+  config `https_enforced=false`, `allow_basic_over_http_lan=true`):
+  bob `GET /opds` lists only `bob-priv`, alice only `alice-priv`;
+  acquisition shows `Bob Zebra`/`Alice Zebra` only to the owner with
+  `.../files/{id}/download` links; bob on alice's collection 404
+  identical `problem+json`; unauthenticated `/opds` 401 +
+  `WWW-Authenticate: Basic realm="libris", Bearer`; own download 200
+  `application/epub+zip` (valid zip bytes), cross-user download 404
+  `not_found`; Bearer `/opds` + download 200; SSE as alice with
+  `Last-Event-ID: 8` receives the triggered
+  `book.metadata_edited` (`id: 9`, own uuid) while bob with the same
+  cursor receives nothing; SSE without `Last-Event-ID` receives no
+  history; second instance with `allow_basic_over_http_lan=false`
+  refuses Basic 401 while Bearer still works; `/openapi.json` lists
+  all three paths. Cover link verified live after seeding a provenance
+  asset (feed shows `image`/`thumbnail` `.../cover`, cover 200
+  `image/png`).
+- Review gate before merge: full `opds.rs`/`events.rs`/`storage` diffs
+  read (SQL static + parameterized, no new authz path — links resolve
+  through the existing handlers, XML escaped, Basic never logged,
+  payloads ids-only with `from`/`to` stripped, SSE never claims/acks
+  the outbox); gates re-run locally (127/0); live two-user run as above
+  — isolation holds in both directions (bob sees no alice books,
+  alice's edit never reaches bob's stream).
+
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
 Proposed next slice: frontend + Docker (embedded SPA, Docker image,
-backup/restore drill), then OPDS + SSE on the same policy layer.
-Follow-ups from this slice: shelf sharing (needs a `shelf_shares`
-table — currently own-only by design), relation edits
-(authors/tags/identifiers) in the metadata patch, merge/split
-execution (§11 lifecycle, separate slice).
+backup/restore drill). Follow-ups from this slice: shell sharing
+(needs a `shelf_shares` table — currently own-only by design),
+relation edits (authors/tags/identifiers) in the metadata patch,
+merge/split execution (§11 lifecycle, separate slice), OPDS
+pagination/search descriptors, outbox retention + webhook delivery
+(HMAC, EgressGuard, retries).
 
 ## Deferred
 

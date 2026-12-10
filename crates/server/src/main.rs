@@ -1,5 +1,7 @@
 mod app;
 mod config;
+mod events;
+mod opds;
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
@@ -38,7 +40,12 @@ async fn main() -> anyhow::Result<()> {
 
     std::fs::create_dir_all(&cfg.data_dir)?;
     let db = libris_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
-    let state = app::AppState::with_db(cfg.data_dir.clone(), db, cfg.https_enforced);
+    let state = app::AppState::with_db_and_basic(
+        cfg.data_dir.clone(),
+        db,
+        cfg.https_enforced,
+        cfg.allow_basic_over_http_lan,
+    );
     let router = app::build_router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");

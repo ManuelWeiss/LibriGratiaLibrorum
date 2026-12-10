@@ -519,6 +519,255 @@ impl Db {
         }
     }
 
+    /// Visible books that hold ≥1 `present` file in one named collection
+    /// (OPDS acquisition feed). Same rule as [`Self::list_visible_books`]
+    /// (hidden excluded; non-admin requires `read`/`write` on that
+    /// collection), narrowed to `collection_id`. Callers must have already
+    /// established that the collection itself is visible; the query still
+    /// enforces readability so it cannot be used as a backdoor. Returns the
+    /// page plus the post-filter total for that collection.
+    pub async fn list_visible_books_in_collection(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        collection_id: i64,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<VisibleBookRow>, i64), StorageError> {
+        if is_admin {
+            let total: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM books b
+                 WHERE b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                        WHERE bf.book_id = b.id AND bf.collection_id = ?
+                          AND bf.status = 'present')",
+            )
+            .bind(collection_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<VisibleBookRow> = sqlx::query_as(
+                "SELECT b.id, b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors
+                 FROM books b
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 WHERE b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                        WHERE bf.book_id = b.id AND bf.collection_id = ?
+                          AND bf.status = 'present')
+                 ORDER BY b.title_sort, b.id LIMIT ? OFFSET ?",
+            )
+            .bind(collection_id)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok((rows, total))
+        } else {
+            let total: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM books b
+                 WHERE b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.collection_id = ?
+                          AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
+            )
+            .bind(collection_id)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<VisibleBookRow> = sqlx::query_as(
+                "SELECT b.id, b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors
+                 FROM books b
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 WHERE b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.collection_id = ?
+                          AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))
+                 ORDER BY b.title_sort, b.id LIMIT ? OFFSET ?",
+            )
+            .bind(collection_id)
+            .bind(user_id)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok((rows, total))
+        }
+    }
+
+    /// Present files of one book that the actor may read *within one
+    /// collection* (OPDS entry links). Same per-file rule as
+    /// [`Self::visible_book_files`], narrowed to `collection_id`, so an
+    /// acquisition entry links only files the download handler would
+    /// serve for this caller from this collection.
+    pub async fn visible_book_files_in_collection(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        book_id: i64,
+        collection_id: i64,
+    ) -> Result<Vec<VisibleBookFileRow>, StorageError> {
+        if is_admin {
+            sqlx::query_as::<_, VisibleBookFileRow>(
+                "SELECT bf.id, bf.format, bf.size, bf.rel_path_raw
+                 FROM book_files bf
+                 WHERE bf.book_id = ? AND bf.collection_id = ? AND bf.status = 'present'
+                 ORDER BY bf.id",
+            )
+            .bind(book_id)
+            .bind(collection_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+        } else {
+            sqlx::query_as::<_, VisibleBookFileRow>(
+                "SELECT bf.id, bf.format, bf.size, bf.rel_path_raw
+                 FROM book_files bf
+                 JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                 WHERE bf.book_id = ? AND bf.collection_id = ? AND bf.status = 'present'
+                   AND ca.user_id = ? AND ca.level IN ('read', 'write')
+                 ORDER BY bf.id",
+            )
+            .bind(book_id)
+            .bind(collection_id)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+        }
+    }
+
+    /// True when the actor may read the collection (SSE filter for
+    /// collection-scoped outbox topics). Admins: the collection exists.
+    /// Others: a `read`/`write` row in `collection_access`.
+    pub async fn is_collection_readable(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        collection_id: i64,
+    ) -> Result<bool, StorageError> {
+        if is_admin {
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM collections WHERE id = ?")
+                .bind(collection_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db_err)?;
+            Ok(n > 0)
+        } else {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM collection_access
+                  WHERE collection_id = ? AND user_id = ?
+                    AND level IN ('read', 'write')",
+            )
+            .bind(collection_id)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok(n > 0)
+        }
+    }
+
+    /// True when the book row named by `book_id` is visible to the actor
+    /// under the list rule (≥1 `present` file in a readable collection;
+    /// hidden excluded). SSE filter for `book.created`.
+    pub async fn is_book_visible_by_id(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        book_id: i64,
+    ) -> Result<bool, StorageError> {
+        if is_admin {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM books b
+                  WHERE b.id = ? AND b.hidden = 0 AND EXISTS (
+                        SELECT 1 FROM book_files bf
+                         WHERE bf.book_id = b.id AND bf.status = 'present')",
+            )
+            .bind(book_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok(n > 0)
+        } else {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM books b
+                  WHERE b.id = ? AND b.hidden = 0 AND EXISTS (
+                        SELECT 1 FROM book_files bf
+                          JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                         WHERE bf.book_id = b.id AND bf.status = 'present'
+                           AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
+            )
+            .bind(book_id)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok(n > 0)
+        }
+    }
+
+    /// True when a `file.*` outbox event about `file_id` may be delivered
+    /// to the actor: the book is not hidden and the file's own collection
+    /// is readable. Deliberately status-agnostic (unlike
+    /// [`Self::visible_book_file`]): a `file.missing` event must still
+    /// reach a reader of that collection even though the book may no
+    /// longer satisfy the present-file list rule.
+    pub async fn file_subject_visible(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        file_id: i64,
+    ) -> Result<bool, StorageError> {
+        if is_admin {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM book_files bf
+                  JOIN books b ON b.id = bf.book_id
+                  WHERE bf.id = ? AND b.hidden = 0",
+            )
+            .bind(file_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok(n > 0)
+        } else {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM book_files bf
+                  JOIN books b ON b.id = bf.book_id
+                  WHERE bf.id = ? AND b.hidden = 0 AND EXISTS (
+                        SELECT 1 FROM collection_access ca
+                         WHERE ca.collection_id = bf.collection_id
+                           AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
+            )
+            .bind(file_id)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok(n > 0)
+        }
+    }
+
     // ---- search / missing / duplicates (all filtered in SQL) ----
 
     /// Full-text search over visible books (FTS5, plan section 7): only
@@ -2543,6 +2792,34 @@ impl Db {
             .await
             .map_err(db_err)?;
         Ok(())
+    }
+
+    /// Read-only poll for SSE: the next `limit` rows with `id > after_id`,
+    /// ordered by `id`. Never claims or acks — the dispatcher/webhooks own
+    /// delivery state; SSE is a filtered fan-out that must remain
+    /// replayable via `Last-Event-ID` (see `crates/server/src/events.rs`).
+    pub async fn outbox_since(
+        &self,
+        after_id: i64,
+        limit: i64,
+    ) -> Result<Vec<OutboxRow>, StorageError> {
+        sqlx::query_as::<_, OutboxRow>("SELECT * FROM outbox WHERE id > ? ORDER BY id LIMIT ?")
+            .bind(after_id)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
+    /// Highest outbox id, or 0 when empty. Initial cursor for SSE
+    /// connections that present no (or an unusable) `Last-Event-ID`:
+    /// only events after connect are delivered and the client resyncs
+    /// via REST.
+    pub async fn outbox_max_id(&self) -> Result<i64, StorageError> {
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(id), 0) FROM outbox")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)
     }
 
     // ---- jobs (persistent queue with leases) ----
