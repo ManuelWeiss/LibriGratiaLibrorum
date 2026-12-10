@@ -7,7 +7,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Debug, Parser)]
 #[command(
     name = "libris-server",
-    about = "LibrisGratiaLibris server (Phase 3 first slice: /healthz, /readyz, /openapi.json)"
+    about = "LibrisGratiaLibris server (Phase 3: health, auth sessions, authz-filtered reads)"
 )]
 struct Args {
     /// Path to TOML config file.
@@ -36,10 +36,16 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let state = app::AppState::new(cfg.data_dir.clone());
+    std::fs::create_dir_all(&cfg.data_dir)?;
+    let db = libris_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
+    let state = app::AppState::with_db(cfg.data_dir.clone(), db, cfg.https_enforced);
     let router = app::build_router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
-    axum::serve(listener, router).await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

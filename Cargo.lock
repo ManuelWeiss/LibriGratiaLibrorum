@@ -1364,6 +1364,8 @@ dependencies = [
  "axum",
  "clap",
  "libris-api",
+ "libris-auth",
+ "libris-core",
  "libris-storage",
  "serde",
  "serde_json",
