@@ -1,0 +1,348 @@
+/* LibrisGratiaLibris read-only SPA — no external assets, no inline styles. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f8fafc;
+  --fg: #0f172a;
+  --muted: #64748b;
+  --card: #ffffff;
+  --border: #e2e8f0;
+  --accent: #2563eb;
+  --accent-fg: #ffffff;
+  --danger: #b91c1c;
+  --banner-bg: #fef2f2;
+  --banner-fg: #7f1d1d;
+  --info-bg: #eff6ff;
+  --info-fg: #1e3a8a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f172a;
+    --fg: #f1f5f9;
+    --muted: #94a3b8;
+    --card: #1e293b;
+    --border: #334155;
+    --accent: #3b82f6;
+    --danger: #f87171;
+    --banner-bg: #450a0a;
+    --banner-fg: #fecaca;
+    --info-bg: #172554;
+    --info-fg: #dbeafe;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  line-height: 1.5;
+}
+
+a {
+  color: var(--accent);
+}
+
+.container {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 0.75rem 1rem;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.brand {
+  font-weight: 700;
+  text-decoration: none;
+  color: var(--fg);
+}
+
+.main-nav {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.main-nav a {
+  text-decoration: none;
+  color: var(--muted);
+}
+
+.main-nav a[aria-current="page"] {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.user-area {
+  margin-left: auto;
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.status {
+  color: var(--muted);
+}
+
+.banner {
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  margin: 1rem 0;
+}
+
+.banner-error {
+  background: var(--banner-bg);
+  color: var(--banner-fg);
+  border: 1px solid var(--danger);
+}
+
+.banner-info {
+  background: var(--info-bg);
+  color: var(--info-fg);
+  border: 1px solid var(--accent);
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 1rem;
+}
+
+.form-card {
+  max-width: 420px;
+  margin: 3rem auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.form-card input,
+.searchbar input,
+.inline-form input,
+.inline-form select {
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--card);
+  color: var(--fg);
+}
+
+.btn {
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--card);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+
+.btn-danger {
+  color: var(--danger);
+}
+
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.searchbar {
+  display: flex;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.searchbar input {
+  flex: 1;
+}
+
+.view-toggle {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.library-body {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.facets {
+  width: 220px;
+  flex: 0 0 220px;
+}
+
+.facet-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1rem;
+}
+
+.facet-list li {
+  margin: 0.25rem 0;
+}
+
+.facet-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+}
+
+.library-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.book-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 1rem;
+}
+
+.book-card h3 {
+  margin: 0.5rem 0 0.25rem;
+  font-size: 1rem;
+}
+
+.cover {
+  aspect-ratio: 2 / 3;
+  background: var(--border);
+  border-radius: 0.375rem;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cover-missing {
+  background: var(--border);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--card);
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.pagination {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin: 1rem 0;
+}
+
+.meta-list {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  gap: 0.25rem 1rem;
+}
+
+.meta-list dt {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.meta-list dd {
+  margin: 0;
+}
+
+.book-head {
+  display: flex;
+  gap: 1.5rem;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.book-head .cover {
+  width: 160px;
+  flex: 0 0 160px;
+}
+
+.inline-form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 0.5rem 0;
+}
+
+.check {
+  display: inline-flex;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.shelf-list,
+.book-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.shelf-card h3 {
+  margin: 0 0 0.25rem;
+}
+
+.dup-group {
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 700px) {
+  .library-body {
+    flex-direction: column;
+  }
+
+  .facets {
+    width: auto;
+    flex: 1 1 auto;
+  }
+}
