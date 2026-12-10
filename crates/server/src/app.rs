@@ -12,6 +12,25 @@
 //!   SQL policy as the list views (invisible and nonexistent ids are an
 //!   identical 404; downloads are per-file and IDOR-safe; a cover is
 //!   served only when its source file is readable by the caller).
+//! - `GET /api/v1/search`, `GET /api/v1/books/missing`,
+//!   `GET /api/v1/duplicates`: FTS search, missing-file and
+//!   duplicate-group listings, all filtered in SQL exactly like the book
+//!   list (totals and facet counts are post-filter; plan section 7).
+//! - `GET/POST /api/v1/shelves`, per-shelf book add/remove: per-user
+//!   shelves, own rows only (no shelf-share mechanism exists yet — the
+//!   `shared` flag is stored but grants nothing; another user's shelf
+//!   uuid is an identical 404, never 403).
+//! - `PATCH /api/v1/books/{uuid}`, `POST /api/v1/books/bulk-edit`:
+//!   scalar metadata edits requiring write on >=1 collection of the
+//!   book; Calibre-locked fields are rejected 422 `locked_field`;
+//!   bulk edits are all-or-nothing (422 if any book is not editable) and
+//!   audited through the transactional outbox.
+//!
+//! State-changing routes additionally require the token `write` scope
+//! when a bearer token is presented (a read-scoped token fails with the
+//! identical 401 as every other token failure); sessions carry full
+//! user rights. Effective token requirement for writes is therefore
+//! `read` (from [`authenticated_user`]) plus `write`.
 //!
 //! Authentication on protected routes is either the session cookie or an
 //! `Authorization: Bearer libris_...` API token (see
@@ -35,7 +54,7 @@ use axum::{
     extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use libris_api::{ApiError, Health, ProblemDetails};
 use serde::{Deserialize, Serialize};
@@ -54,6 +73,11 @@ const LOGIN_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_MAX_KEYS: usize = 1024;
 const DEFAULT_BOOK_LIMIT: i64 = 50;
 const MAX_BOOK_LIMIT: i64 = 200;
+/// Hard cap for `POST /api/v1/books/bulk-edit` (documented in the API
+/// description; larger batches are 400 `invalid_input`).
+const MAX_BULK_EDIT: usize = 100;
+/// Hard cap for the search `q` parameter (characters, before trimming).
+const MAX_SEARCH_QUERY_LEN: usize = 500;
 
 // ---- login rate limiting (bounded memory) ----
 
@@ -284,14 +308,188 @@ pub struct BookDetailDto {
     pub files: Vec<BookFileDto>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, IntoParams, ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct SearchQuery {
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SearchHitDto {
+    pub uuid: String,
+    pub title: String,
+    pub title_sort: String,
+    pub series: Option<String>,
+    pub series_index: Option<f64>,
+    pub publisher: Option<String>,
+    pub pubdate: Option<String>,
+    pub language: Option<String>,
+    pub source_rating: Option<i64>,
+    pub authors: Option<String>,
+    pub rank: f64,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct FacetCountDto {
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SearchFacetsDto {
+    pub authors: Vec<FacetCountDto>,
+    pub series: Vec<FacetCountDto>,
+    pub languages: Vec<FacetCountDto>,
+    pub formats: Vec<FacetCountDto>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SearchResponse {
+    pub items: Vec<SearchHitDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+    /// Aggregates over the whole post-filter match set (before
+    /// pagination), capped at 100 values per facet type. Never computed
+    /// over inaccessible books.
+    pub facets: SearchFacetsDto,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ShelfDto {
+    pub uuid: String,
+    pub name: String,
+    pub shared: bool,
+    /// Count of visible books on the shelf (post-filter).
+    pub book_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ShelfDetailDto {
+    pub uuid: String,
+    pub name: String,
+    pub shared: bool,
+    pub book_count: i64,
+    /// Visible books on the shelf, in shelf order.
+    pub books: Vec<BookDto>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateShelfRequest {
+    pub name: String,
+    #[serde(default)]
+    pub shared: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShelfBookRequest {
+    pub book_uuid: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MissingItemDto {
+    pub book_uuid: String,
+    pub title: String,
+    pub file_id: i64,
+    /// Stored file name only (never a server path).
+    pub filename: String,
+    pub missing_since: Option<String>,
+    pub collection_uuid: String,
+    pub collection_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MissingResponse {
+    pub items: Vec<MissingItemDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DuplicateFileDto {
+    pub book_uuid: String,
+    pub title: String,
+    pub file_id: i64,
+    /// Stored file name only (never a server path).
+    pub filename: String,
+    pub format: String,
+    pub collection_uuid: String,
+    pub collection_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DuplicateGroupDto {
+    pub content_hash: String,
+    pub book_count: i64,
+    pub file_count: i64,
+    pub files: Vec<DuplicateFileDto>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DuplicatesResponse {
+    pub groups: Vec<DuplicateGroupDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+/// Scalar metadata patch. Every field is optional: absent means
+/// unchanged, explicit `null` (for nullable fields) clears the field, a
+/// value sets it. Unknown fields (including relation edits such as
+/// authors/tags, which are not scalar edits) are rejected 400.
+/// `title_sort` is never accepted: it is recomputed from `title`.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BookPatch {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub series: Option<Option<String>>,
+    #[serde(default)]
+    pub series_index: Option<Option<f64>>,
+    #[serde(default)]
+    pub publisher: Option<Option<String>>,
+    #[serde(default)]
+    pub pubdate: Option<Option<String>>,
+    #[serde(default)]
+    pub language: Option<Option<String>>,
+    #[serde(default)]
+    pub description: Option<Option<String>>,
+    #[serde(default)]
+    pub source_rating: Option<Option<i64>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BulkEditRequest {
+    pub uuids: Vec<String>,
+    pub patch: BookPatch,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct BulkEditResponse {
+    pub updated: i64,
+    pub uuids: Vec<String>,
+}
+
 #[derive(Debug, Clone, OpenApi)]
 #[openapi(
-    info(title = "LibrisGratiaLibris API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens)"),
+    info(title = "LibrisGratiaLibris API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, scalar metadata edit + all-or-nothing bulk edit)"),
     paths(
         healthz, readyz,
         login, logout, me,
         list_collections, list_books,
-        book_detail, download_book_file, book_cover
+        book_detail, download_book_file, book_cover,
+        search_books, list_missing, list_duplicates,
+        list_shelves, create_shelf, get_shelf, delete_shelf,
+        add_shelf_book, remove_shelf_book,
+        patch_book, bulk_edit_book
     ),
     components(schemas(
         Health,
@@ -302,7 +500,23 @@ pub struct BookDetailDto {
         BookDto,
         BookListResponse,
         BookFileDto,
-        BookDetailDto
+        BookDetailDto,
+        SearchHitDto,
+        FacetCountDto,
+        SearchFacetsDto,
+        SearchResponse,
+        ShelfDto,
+        ShelfDetailDto,
+        CreateShelfRequest,
+        ShelfBookRequest,
+        MissingItemDto,
+        MissingResponse,
+        DuplicateFileDto,
+        DuplicateGroupDto,
+        DuplicatesResponse,
+        BookPatch,
+        BulkEditRequest,
+        BulkEditResponse
     ))
 )]
 pub struct ApiDoc;
@@ -347,6 +561,54 @@ fn file_unavailable() -> Response {
         "file_unavailable",
         "file is temporarily unavailable",
     )
+}
+
+/// Visible to the caller but not writable by them (read-only access).
+/// Book existence is already authorized to be revealed by the detail
+/// read, so 403 here leaks nothing the caller cannot already see.
+fn forbidden_response() -> Response {
+    problem(StatusCode::FORBIDDEN, "forbidden", "not allowed")
+}
+
+/// A Calibre-locked field was targeted by an edit. The detail is
+/// generic (it names no book and no field) in both single and bulk
+/// edits, so the response cannot be used to probe locked fields of
+/// books the caller cannot edit.
+fn locked_field_response() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "locked_field",
+        "field is locked and cannot be edited",
+    )
+}
+
+/// Bulk edit rejected because at least one listed book is not editable
+/// by the caller (invisible, nonexistent, hidden, or not writable).
+/// Generic detail: it never identifies which uuid failed, so a batch
+/// cannot be used as an existence oracle for invisible books.
+fn not_editable_response() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
+        "one or more books are not editable",
+    )
+}
+
+/// State-changing routes: a presented bearer token must carry the
+/// `write` scope (sessions carry full rights). Fails with the identical
+/// 401 as every other token failure, never a distinct write error.
+fn require_write_scope(ctx: &libris_auth::AuthnContext) -> Result<(), Response> {
+    match &ctx.token_scopes {
+        None => Ok(()),
+        Some(scopes) if scopes.iter().any(|s| s == "write") => Ok(()),
+        Some(_) => Err(unauthenticated()),
+    }
+}
+
+fn parse_pagination(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
+    let limit = limit.unwrap_or(DEFAULT_BOOK_LIMIT).clamp(1, MAX_BOOK_LIMIT);
+    let offset = offset.unwrap_or(0).max(0);
+    (limit, offset)
 }
 
 fn db_unavailable() -> Response {
@@ -1201,6 +1463,1073 @@ async fn book_cover(
     (StatusCode::OK, headers, bytes).into_response()
 }
 
+// ---- search / missing / duplicates (filtered like the book list) ----
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/search",
+    tag = "search",
+    description = "Full-text search over visible books (FTS5): only books with >=1 accessible present file match. `total` and `facets` are computed over the whole post-filter match set, before pagination, so inaccessible books leak through neither counts nor facet values. `q` is required and must be non-empty after trimming (else 400 `invalid_input`). Pagination is limit/offset like `/books`.",
+    params(("q" = Option<String>, Query, description = "Full-text query (required, non-empty)"), ("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Page offset (default 0)")),
+    responses(
+        (status = 200, description = "Search hits with post-filter total + facets", body = SearchResponse),
+        (status = 400, description = "Missing/empty/oversized query", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails)
+    )
+)]
+async fn search_books(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<SearchQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let params = match query {
+        Ok(q) => q.0,
+        Err(e) => {
+            tracing::warn!(error = %e, "search query rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid search parameters",
+            );
+        }
+    };
+    let q = params.q.unwrap_or_default();
+    if q.trim().is_empty() || q.chars().count() > MAX_SEARCH_QUERY_LEN {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "q is required and must be non-empty",
+        );
+    }
+    let (limit, offset) = parse_pagination(params.limit, params.offset);
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let (rows, total, facets) = match db
+        .search_visible_books(ctx.user_id, ctx.is_admin(), &q, limit, offset)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "search failed");
+            return internal_error();
+        }
+    };
+    let items: Vec<SearchHitDto> = rows
+        .into_iter()
+        .map(|r| SearchHitDto {
+            uuid: r.uuid,
+            title: r.title,
+            title_sort: r.title_sort,
+            series: r.series_name,
+            series_index: r.series_index,
+            publisher: r.publisher_name,
+            pubdate: r.pubdate,
+            language: r.language,
+            source_rating: r.source_rating,
+            authors: r.authors,
+            rank: r.rank,
+            snippet: r.snippet,
+        })
+        .collect();
+    let facet = |v: Vec<libris_storage::FacetCount>| {
+        v.into_iter()
+            .map(|f| FacetCountDto {
+                name: f.name,
+                count: f.count,
+            })
+            .collect::<Vec<_>>()
+    };
+    Json(SearchResponse {
+        items,
+        total,
+        limit,
+        offset,
+        facets: SearchFacetsDto {
+            authors: facet(facets.authors),
+            series: facet(facets.series),
+            languages: facet(facets.languages),
+            formats: facet(facets.formats),
+        },
+    })
+    .into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/books/missing",
+    tag = "books",
+    description = "Files marked missing in collections the caller may read (hidden books excluded). Filtered by collection access in SQL like search; the present-file test is deliberately not applied (a book whose only file is missing has no present file, and this listing is where it must be found).",
+    params(("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Page offset (default 0)")),
+    responses(
+        (status = 200, description = "Missing files with post-filter total", body = MissingResponse),
+        (status = 400, description = "Invalid pagination parameters", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails)
+    )
+)]
+async fn list_missing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let params = match query {
+        Ok(q) => q.0,
+        Err(e) => {
+            tracing::warn!(error = %e, "missing pagination rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid pagination parameters",
+            );
+        }
+    };
+    let (limit, offset) = parse_pagination(params.limit, params.offset);
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let (rows, total) = match db
+        .list_visible_missing(ctx.user_id, ctx.is_admin(), limit, offset)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "missing list failed");
+            return internal_error();
+        }
+    };
+    let items: Vec<MissingItemDto> = rows
+        .into_iter()
+        .map(|r| MissingItemDto {
+            book_uuid: r.book_uuid,
+            title: r.title,
+            file_id: r.file_id,
+            filename: file_basename(&r.rel_path_raw).to_string(),
+            missing_since: r.missing_since,
+            collection_uuid: r.collection_uuid,
+            collection_name: r.collection_name,
+        })
+        .collect();
+    Json(MissingResponse {
+        items,
+        total,
+        limit,
+        offset,
+    })
+    .into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/duplicates",
+    tag = "books",
+    description = "Exact-duplicate groups (same full content hash on >=2 present files of non-hidden books). Filtered like search, strictly: a group is listed only when every present file carrying its hash is in a collection the caller may read, so a copy in another user's collection hides the whole group from both sides instead of leaking its existence through a partial group. Pagination is limit/offset over groups.",
+    params(("limit" = Option<i64>, Query, description = "Group page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Group page offset (default 0)")),
+    responses(
+        (status = 200, description = "Duplicate groups with post-filter total", body = DuplicatesResponse),
+        (status = 400, description = "Invalid pagination parameters", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails)
+    )
+)]
+async fn list_duplicates(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let params = match query {
+        Ok(q) => q.0,
+        Err(e) => {
+            tracing::warn!(error = %e, "duplicates pagination rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid pagination parameters",
+            );
+        }
+    };
+    let (limit, offset) = parse_pagination(params.limit, params.offset);
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let (groups, total) = match db
+        .list_visible_duplicate_groups(ctx.user_id, ctx.is_admin(), limit, offset)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "duplicates list failed");
+            return internal_error();
+        }
+    };
+    let groups: Vec<DuplicateGroupDto> = groups
+        .into_iter()
+        .map(|g| {
+            let file_count = g.files.len() as i64;
+            DuplicateGroupDto {
+                content_hash: g.content_hash,
+                book_count: g.book_count,
+                file_count,
+                files: g
+                    .files
+                    .into_iter()
+                    .map(|f| DuplicateFileDto {
+                        book_uuid: f.book_uuid,
+                        title: f.title,
+                        file_id: f.file_id,
+                        filename: file_basename(&f.rel_path_raw).to_string(),
+                        format: f.format,
+                        collection_uuid: f.collection_uuid,
+                        collection_name: f.collection_name,
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    Json(DuplicatesResponse {
+        groups,
+        total,
+        limit,
+        offset,
+    })
+    .into_response()
+}
+
+// ---- shelves (per-user; own rows only) ----
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/shelves",
+    tag = "shelves",
+    description = "The caller's own shelves (own rows only; admins included — shelf ownership is never widened). `book_count` counts visible books only, so it cannot leak book existence after access is revoked. No shelf-sharing mechanism exists yet: the `shared` flag is stored but grants nothing (see storage docs).",
+    responses(
+        (status = 200, description = "Own shelves", body = Vec<ShelfDto>),
+        (status = 401, description = "Authentication required", body = ProblemDetails)
+    )
+)]
+async fn list_shelves(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let rows = match db.list_shelves(ctx.user_id, ctx.is_admin()).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(error = %e, "shelves list failed");
+            return internal_error();
+        }
+    };
+    let items: Vec<ShelfDto> = rows
+        .into_iter()
+        .map(|s| ShelfDto {
+            uuid: s.uuid,
+            name: s.name,
+            shared: s.shared,
+            book_count: s.book_count,
+        })
+        .collect();
+    Json(items).into_response()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/shelves",
+    tag = "shelves",
+    description = "Create a shelf owned by the caller. `name` must be 1-200 characters after trimming (no control characters). The `shared` flag is stored but grants nothing: there is no shelf-share mechanism yet and access stays own-only.",
+    request_body = CreateShelfRequest,
+    responses(
+        (status = 201, description = "Shelf created", body = ShelfDto),
+        (status = 400, description = "Invalid shelf name or body", body = ProblemDetails),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails)
+    )
+)]
+async fn create_shelf(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<CreateShelfRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let Json(req) = match body {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "create shelf body rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid request body",
+            );
+        }
+    };
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > 200 || name.chars().any(char::is_control) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "shelf name must be 1-200 characters",
+        );
+    }
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let shelf = match db.create_shelf(ctx.user_id, name, req.shared).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf creation failed");
+            return internal_error();
+        }
+    };
+    let dto = ShelfDto {
+        uuid: shelf.uuid,
+        name: shelf.name,
+        shared: shelf.shared,
+        book_count: 0,
+    };
+    (StatusCode::CREATED, Json(dto)).into_response()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/shelves/{uuid}",
+    tag = "shelves",
+    description = "One owned shelf with its visible books in shelf order. Another user's shelf uuid and a nonexistent uuid are an identical 404 (never 403); book membership is re-checked on every read, so books the caller can no longer read drop out of the list and the count.",
+    params(("uuid" = String, Path, description = "Shelf uuid")),
+    responses(
+        (status = 200, description = "Owned shelf with visible books", body = ShelfDetailDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 404, description = "Shelf not found or not owned (identical either way)", body = ProblemDetails)
+    )
+)]
+async fn get_shelf(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(uuid): Path<String>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let shelf = match db.get_shelf(ctx.user_id, ctx.is_admin(), &uuid).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf read failed");
+            return internal_error();
+        }
+    };
+    let books = match db
+        .visible_shelf_books(ctx.user_id, ctx.is_admin(), &uuid)
+        .await
+    {
+        Ok(Some(b)) => b,
+        Ok(None) => return not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf books read failed");
+            return internal_error();
+        }
+    };
+    let book_count = books.len() as i64;
+    Json(ShelfDetailDto {
+        uuid: shelf.uuid,
+        name: shelf.name,
+        shared: shelf.shared,
+        book_count,
+        books: books.into_iter().map(book_dto).collect(),
+    })
+    .into_response()
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/shelves/{uuid}",
+    tag = "shelves",
+    description = "Delete an owned shelf (its book memberships go with it). Another user's shelf uuid and a nonexistent uuid are an identical 404.",
+    params(("uuid" = String, Path, description = "Shelf uuid")),
+    responses(
+        (status = 204, description = "Shelf deleted"),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails),
+        (status = 404, description = "Shelf not found or not owned (identical either way)", body = ProblemDetails)
+    )
+)]
+async fn delete_shelf(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(uuid): Path<String>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    match db.delete_shelf(ctx.user_id, &uuid).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf delete failed");
+            internal_error()
+        }
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/shelves/{uuid}/books",
+    tag = "shelves",
+    description = "Add a visible book to an owned shelf (idempotent). A foreign shelf, a nonexistent shelf, an invisible book, and a nonexistent book are all the identical 404, so this endpoint is not an existence oracle.",
+    params(("uuid" = String, Path, description = "Shelf uuid")),
+    request_body = ShelfBookRequest,
+    responses(
+        (status = 204, description = "Book added to shelf"),
+        (status = 400, description = "Invalid request body", body = ProblemDetails),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails),
+        (status = 404, description = "Shelf/book not found or not accessible (identical either way)", body = ProblemDetails)
+    )
+)]
+async fn add_shelf_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(uuid): Path<String>,
+    body: Result<Json<ShelfBookRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let Json(req) = match body {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf add-book body rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid request body",
+            );
+        }
+    };
+    let book_uuid = req.book_uuid.trim();
+    if book_uuid.is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "book_uuid is required",
+        );
+    }
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    match db
+        .add_book_to_shelf(ctx.user_id, ctx.is_admin(), &uuid, book_uuid)
+        .await
+    {
+        Ok(libris_storage::ShelfBookAdd::Added) => StatusCode::NO_CONTENT.into_response(),
+        Ok(_) => not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf add-book failed");
+            internal_error()
+        }
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/shelves/{uuid}/books/{book_uuid}",
+    tag = "shelves",
+    description = "Remove a book from an owned shelf. Idempotent and oracle-free: a foreign/nonexistent shelf is 404, but removing a book that is not on the shelf (or does not exist) is still 204, so removal cannot probe invisible books.",
+    params(("uuid" = String, Path, description = "Shelf uuid"), ("book_uuid" = String, Path, description = "Book uuid")),
+    responses(
+        (status = 204, description = "Book removed (or already absent)"),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails),
+        (status = 404, description = "Shelf not found or not owned (identical either way)", body = ProblemDetails)
+    )
+)]
+async fn remove_shelf_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((uuid, book_uuid)): Path<(String, String)>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    match db
+        .remove_book_from_shelf(ctx.user_id, &uuid, &book_uuid)
+        .await
+    {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf remove-book failed");
+            internal_error()
+        }
+    }
+}
+
+// ---- metadata edits (write on >=1 collection of the book) ----
+
+/// What a patch would write, fully merged with the book's current
+/// values (absent fields keep their current value; explicit nulls in
+/// the patch are already resolved to `None` here).
+#[derive(Debug, Clone)]
+struct MergedBook {
+    id: i64,
+    title: String,
+    title_sort: String,
+    series: Option<String>,
+    series_index: Option<f64>,
+    publisher: Option<String>,
+    pubdate: Option<String>,
+    language: Option<String>,
+    description: Option<String>,
+    source_rating: Option<i64>,
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+fn merged_patch(
+    detail: &libris_storage::VisibleBookRow,
+    raw: &libris_storage::BookRow,
+    patch: &BookPatch,
+) -> MergedBook {
+    let title = match &patch.title {
+        Some(t) => t.trim().to_string(),
+        None => detail.title.clone(),
+    };
+    let title_sort = if patch.title.is_some() {
+        libris_formats::sort_key(&title)
+    } else {
+        detail.title_sort.clone()
+    };
+    let series = match &patch.series {
+        Some(inner) => inner.as_deref().and_then(non_empty),
+        None => detail.series_name.clone(),
+    };
+    let publisher = match &patch.publisher {
+        Some(inner) => inner.as_deref().and_then(non_empty),
+        None => detail.publisher_name.clone(),
+    };
+    MergedBook {
+        id: detail.id,
+        title,
+        title_sort,
+        series,
+        series_index: match patch.series_index {
+            Some(inner) => inner,
+            None => detail.series_index,
+        },
+        publisher,
+        pubdate: match &patch.pubdate {
+            Some(inner) => inner.clone(),
+            None => detail.pubdate.clone(),
+        },
+        language: match &patch.language {
+            Some(inner) => inner.clone(),
+            None => detail.language.clone(),
+        },
+        description: match &patch.description {
+            Some(inner) => inner.clone(),
+            None => raw.description.clone(),
+        },
+        source_rating: match patch.source_rating {
+            Some(inner) => inner,
+            None => detail.source_rating,
+        },
+    }
+}
+
+impl MergedBook {
+    async fn apply(
+        &self,
+        tx: &mut libris_storage::Tx<'_>,
+    ) -> Result<(), libris_storage::StorageError> {
+        tx.patch_book_metadata(
+            self.id,
+            &self.title,
+            &self.title_sort,
+            self.series.as_deref(),
+            self.series_index,
+            self.publisher.as_deref(),
+            self.pubdate.as_deref(),
+            self.language.as_deref(),
+            self.description.as_deref(),
+            self.source_rating,
+        )
+        .await
+    }
+}
+
+fn patched_field_names(patch: &BookPatch) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if patch.title.is_some() {
+        out.push("title");
+    }
+    if patch.series.is_some() {
+        out.push("series");
+    }
+    if patch.series_index.is_some() {
+        out.push("series_index");
+    }
+    if patch.publisher.is_some() {
+        out.push("publisher");
+    }
+    if patch.pubdate.is_some() {
+        out.push("pubdate");
+    }
+    if patch.language.is_some() {
+        out.push("language");
+    }
+    if patch.description.is_some() {
+        out.push("description");
+    }
+    if patch.source_rating.is_some() {
+        out.push("source_rating");
+    }
+    out
+}
+
+fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
+    let invalid = || {
+        problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "invalid metadata patch",
+        )
+    };
+    if patched_field_names(patch).is_empty() {
+        return Err(invalid());
+    }
+    let max = libris_formats::ParseLimits::default().max_field_len;
+    let check_str = |v: &str| -> Result<(), Response> {
+        if v.len() > max || v.contains('\0') {
+            Err(invalid())
+        } else {
+            Ok(())
+        }
+    };
+    if let Some(title) = &patch.title {
+        let title = title.trim();
+        if title.is_empty() || title.len() > max || title.contains('\0') {
+            return Err(invalid());
+        }
+    }
+    for value in [
+        &patch.series,
+        &patch.publisher,
+        &patch.pubdate,
+        &patch.language,
+        &patch.description,
+    ] {
+        if let Some(Some(s)) = value {
+            check_str(s)?;
+        }
+    }
+    if let Some(Some(idx)) = patch.series_index
+        && !idx.is_finite()
+    {
+        return Err(invalid());
+    }
+    if let Some(Some(rating)) = patch.source_rating
+        && !(0..=10).contains(&rating)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Whether the patch touches any Calibre-locked field. Aliases mirror
+/// the importer exactly (e.g. `series_index` is also locked by `series`,
+/// and editing `title` also rewrites the derived `title_sort`).
+fn patch_touches_locked(patch: &BookPatch, locked: &std::collections::HashSet<String>) -> bool {
+    use libris_calibre::is_locked_field;
+    if patch.title.is_some()
+        && (is_locked_field(locked, &["title"]) || is_locked_field(locked, &["title_sort", "sort"]))
+    {
+        return true;
+    }
+    if patch.series.is_some() && is_locked_field(locked, &["series", "series_id"]) {
+        return true;
+    }
+    if patch.series_index.is_some() && is_locked_field(locked, &["series_index", "series"]) {
+        return true;
+    }
+    if patch.publisher.is_some() && is_locked_field(locked, &["publisher", "publisher_id"]) {
+        return true;
+    }
+    if patch.pubdate.is_some() && is_locked_field(locked, &["pubdate", "pub_date", "date"]) {
+        return true;
+    }
+    if patch.language.is_some() && is_locked_field(locked, &["language", "lang", "languages"]) {
+        return true;
+    }
+    if patch.description.is_some()
+        && is_locked_field(locked, &["description", "comments", "comment"])
+    {
+        return true;
+    }
+    if patch.source_rating.is_some() && is_locked_field(locked, &["rating", "source_rating"]) {
+        return true;
+    }
+    false
+}
+
+/// Locked check, failing closed on a corrupt lock shape: an unreadable
+/// lock list must never widen what an edit may overwrite. The importer
+/// skips such books; edits refuse them.
+fn locked_check(patch: &BookPatch, raw: &libris_storage::BookRow) -> Result<(), Response> {
+    let locked = match libris_calibre::locked_field_names(&raw.metadata_locked_json) {
+        Ok(set) => set,
+        Err(e) => {
+            tracing::warn!(error = %e, book_id = raw.id, "unreadable metadata lock; edit refused");
+            return Err(locked_field_response());
+        }
+    };
+    if patch_touches_locked(patch, &locked) {
+        return Err(locked_field_response());
+    }
+    Ok(())
+}
+
+/// Load a book for editing: `None` means invisible/nonexistent/hidden
+/// (callers answer 404 single / 422 bulk); `writable=false` means
+/// visible but read-only (403 single / 422 bulk).
+async fn load_for_edit(
+    db: &libris_storage::Db,
+    user_id: i64,
+    is_admin: bool,
+    book_uuid: &str,
+) -> Result<
+    Option<(
+        libris_storage::VisibleBookRow,
+        libris_storage::BookRow,
+        bool,
+    )>,
+    Response,
+> {
+    let detail = match db.visible_book_detail(user_id, is_admin, book_uuid).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            tracing::warn!(error = %e, "edit visibility check failed");
+            return Err(internal_error());
+        }
+    };
+    let writable = match db.book_is_writable(user_id, is_admin, book_uuid).await {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!(error = %e, "edit write check failed");
+            return Err(internal_error());
+        }
+    };
+    let raw = match db.get_book_by_uuid(book_uuid).await {
+        Ok(r) => r,
+        Err(_) => return Ok(None),
+    };
+    Ok(Some((detail, raw, writable)))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/books/{uuid}",
+    tag = "books",
+    description = "Edit scalar book metadata (title, series, series_index, publisher, pubdate, language, description, source_rating). Requires write on >=1 collection of the book; invisible/nonexistent/hidden uuids are the identical 404 as book detail, and a visible but read-only book is 403. Calibre-locked fields (including aliases, and title_sort when the title changes) are rejected 422 `locked_field`. Absent fields are unchanged, explicit null clears a nullable field, and title_sort is recomputed from a new title. Unknown fields are rejected 400. The edit and its outbox audit event commit atomically.",
+    params(("uuid" = String, Path, description = "Book uuid")),
+    request_body = BookPatch,
+    responses(
+        (status = 200, description = "Updated book with its readable files", body = BookDetailDto),
+        (status = 400, description = "Invalid patch", body = ProblemDetails),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails),
+        (status = 403, description = "Book visible but not writable by the caller", body = ProblemDetails),
+        (status = 404, description = "Book not found or not visible (identical either way)", body = ProblemDetails),
+        (status = 422, description = "A patched field is locked", body = ProblemDetails)
+    )
+)]
+async fn patch_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(uuid): Path<String>,
+    body: Result<Json<BookPatch>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let Json(patch) = match body {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "patch body rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid request body",
+            );
+        }
+    };
+    if let Err(resp) = validate_patch(&patch) {
+        return resp;
+    }
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let loaded = match load_for_edit(db, ctx.user_id, ctx.is_admin(), &uuid).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let Some((detail, raw, writable)) = loaded else {
+        return not_found_response();
+    };
+    if !writable {
+        return forbidden_response();
+    }
+    if let Err(resp) = locked_check(&patch, &raw) {
+        return resp;
+    }
+    let merged = merged_patch(&detail, &raw, &patch);
+    let fields = patched_field_names(&patch);
+    let mut tx = match db.transaction().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::warn!(error = %e, "edit transaction failed");
+            return internal_error();
+        }
+    };
+    if let Err(e) = merged.apply(&mut tx).await {
+        tracing::warn!(error = %e, "metadata patch failed");
+        return internal_error();
+    }
+    let payload = serde_json::json!({
+        "book_uuid": uuid,
+        "by_user_id": ctx.user_id,
+        "fields": fields,
+    })
+    .to_string();
+    if let Err(e) = tx.outbox_emit("book.metadata_edited", &payload).await {
+        tracing::warn!(error = %e, "metadata edit audit failed");
+        return internal_error();
+    }
+    if let Err(e) = tx.commit().await {
+        tracing::warn!(error = %e, "metadata edit commit failed");
+        return internal_error();
+    }
+    // Re-read through the same visibility policy for the response.
+    let row = match db
+        .visible_book_detail(ctx.user_id, ctx.is_admin(), &uuid)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "patched book re-read failed");
+            return internal_error();
+        }
+    };
+    let files = match db
+        .visible_book_files(ctx.user_id, ctx.is_admin(), row.id)
+        .await
+    {
+        Ok(files) => files,
+        Err(e) => {
+            tracing::warn!(error = %e, "patched book files failed");
+            return internal_error();
+        }
+    };
+    let base = book_dto(row);
+    Json(BookDetailDto {
+        uuid: base.uuid,
+        title: base.title,
+        title_sort: base.title_sort,
+        series: base.series,
+        series_index: base.series_index,
+        publisher: base.publisher,
+        pubdate: base.pubdate,
+        language: base.language,
+        source_rating: base.source_rating,
+        authors: base.authors,
+        files: files
+            .into_iter()
+            .map(|f| BookFileDto {
+                id: f.id,
+                filename: file_basename(&f.rel_path_raw).to_string(),
+                format: f.format,
+                size: f.size,
+            })
+            .collect(),
+    })
+    .into_response()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/books/bulk-edit",
+    tag = "books",
+    description = "Apply one scalar metadata patch to many books. Per-object checks: every listed book must be visible and writable by the caller. Default all-or-nothing: if any book is not editable (invisible, nonexistent, hidden, or not writable) the whole batch is rejected 422 `not_editable` with no partial writes, and the response never identifies which uuid failed. A patched Calibre-locked field on any book likewise rejects the whole batch 422 `locked_field`. Max batch size is 100 uuids (else 400). All edits plus one outbox audit event commit atomically.",
+    request_body = BulkEditRequest,
+    responses(
+        (status = 200, description = "All books updated", body = BulkEditResponse),
+        (status = 400, description = "Empty/oversized batch or invalid patch", body = ProblemDetails),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails),
+        (status = 422, description = "A listed book is not editable, or a patched field is locked (whole batch rejected)", body = ProblemDetails)
+    )
+)]
+async fn bulk_edit_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<BulkEditRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let Json(req) = match body {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "bulk-edit body rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid request body",
+            );
+        }
+    };
+    if req.uuids.is_empty() || req.uuids.len() > MAX_BULK_EDIT {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "uuids must contain between 1 and 100 entries",
+        );
+    }
+    if req.uuids.iter().any(|u| u.trim().is_empty()) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "uuids must all be non-empty",
+        );
+    }
+    if let Err(resp) = validate_patch(&req.patch) {
+        return resp;
+    }
+    // De-duplicate, preserving first-seen order.
+    let mut seen = std::collections::HashSet::new();
+    let mut uuids: Vec<String> = Vec::new();
+    for u in &req.uuids {
+        if seen.insert(u.clone()) {
+            uuids.push(u.clone());
+        }
+    }
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    // Phase 1: visibility + write for every book, before any locked
+    // check (locked status of an invisible book must never leak).
+    let mut loaded: Vec<(libris_storage::VisibleBookRow, libris_storage::BookRow)> = Vec::new();
+    for uuid in &uuids {
+        let entry = match load_for_edit(db, ctx.user_id, ctx.is_admin(), uuid).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        match entry {
+            Some((detail, raw, true)) => loaded.push((detail, raw)),
+            _ => return not_editable_response(),
+        }
+    }
+    // Phase 2: locked fields for every book.
+    for (_detail, raw) in &loaded {
+        if let Err(resp) = locked_check(&req.patch, raw) {
+            return resp;
+        }
+    }
+    let merged: Vec<MergedBook> = loaded
+        .iter()
+        .map(|(detail, raw)| merged_patch(detail, raw, &req.patch))
+        .collect();
+    let fields = patched_field_names(&req.patch);
+    let mut tx = match db.transaction().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::warn!(error = %e, "bulk-edit transaction failed");
+            return internal_error();
+        }
+    };
+    for book in &merged {
+        if let Err(e) = book.apply(&mut tx).await {
+            tracing::warn!(error = %e, "bulk metadata patch failed");
+            return internal_error();
+        }
+    }
+    let payload = serde_json::json!({
+        "book_uuids": uuids,
+        "by_user_id": ctx.user_id,
+        "fields": fields,
+    })
+    .to_string();
+    if let Err(e) = tx.outbox_emit("books.bulk_edited", &payload).await {
+        tracing::warn!(error = %e, "bulk-edit audit failed");
+        return internal_error();
+    }
+    if let Err(e) = tx.commit().await {
+        tracing::warn!(error = %e, "bulk-edit commit failed");
+        return internal_error();
+    }
+    let updated = merged.len() as i64;
+    Json(BulkEditResponse { updated, uuids }).into_response()
+}
+
 async fn openapi_json() -> Response {
     let json = ApiDoc::openapi()
         .to_json()
@@ -1253,7 +2582,45 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/books/{uuid}",
-            get(book_detail).fallback(method_not_allowed),
+            get(book_detail)
+                .patch(patch_book)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/bulk-edit",
+            post(bulk_edit_book).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/missing",
+            get(list_missing).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/duplicates",
+            get(list_duplicates).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/search",
+            get(search_books).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/shelves",
+            get(list_shelves)
+                .post(create_shelf)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/shelves/{uuid}",
+            get(get_shelf)
+                .delete(delete_shelf)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/shelves/{uuid}/books",
+            post(add_shelf_book).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/shelves/{uuid}/books/{book_uuid}",
+            delete(remove_shelf_book).fallback(method_not_allowed),
         )
         .route(
             "/api/v1/books/{uuid}/files/{file_id}/download",
@@ -1394,6 +2761,38 @@ mod tests {
             .unwrap()
             .to_vec();
         (status, headers, body)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send(
+        app: Router,
+        method: &str,
+        uri: &str,
+        cookie: Option<&str>,
+        bearer: Option<&str>,
+        body: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut b = axum::http::Request::builder().method(method).uri(uri);
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        if let Some(t) = bearer {
+            b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        if body.is_some() {
+            b = b.header(header::CONTENT_TYPE, "application/json");
+        }
+        let body = body.map_or_else(axum::body::Body::empty, |s| {
+            axum::body::Body::from(s.to_string())
+        });
+        let res = app.oneshot(b.body(body).unwrap()).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        (status, headers, bytes)
     }
 
     async fn get_with_origin(app: Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
@@ -1617,8 +3016,19 @@ mod tests {
             ("/api/v1/collections", "get"),
             ("/api/v1/books", "get"),
             ("/api/v1/books/{uuid}", "get"),
+            ("/api/v1/books/{uuid}", "patch"),
             ("/api/v1/books/{uuid}/files/{file_id}/download", "get"),
             ("/api/v1/books/{uuid}/cover", "get"),
+            ("/api/v1/search", "get"),
+            ("/api/v1/books/missing", "get"),
+            ("/api/v1/duplicates", "get"),
+            ("/api/v1/books/bulk-edit", "post"),
+            ("/api/v1/shelves", "get"),
+            ("/api/v1/shelves", "post"),
+            ("/api/v1/shelves/{uuid}", "get"),
+            ("/api/v1/shelves/{uuid}", "delete"),
+            ("/api/v1/shelves/{uuid}/books", "post"),
+            ("/api/v1/shelves/{uuid}/books/{book_uuid}", "delete"),
         ] {
             assert!(
                 v["paths"][path][method].is_object(),
@@ -2991,5 +4401,875 @@ mod tests {
         assert_eq!(s, StatusCode::UNAUTHORIZED);
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["title"], "unauthenticated");
+    }
+
+    // ---- rest of the section 7 matrix: search, shelves, missing,
+    // ---- duplicates, metadata edit + bulk edit ----
+
+    struct MatrixFixture {
+        _dir: tempfile::TempDir,
+        db: libris_storage::Db,
+        app: Router,
+        alice_cookie: String,
+        bob_cookie: String,
+        alice_zebra_uuid: String,
+        alice_second_uuid: String,
+        alice_second_id: i64,
+        bob_zebra_uuid: String,
+        bob_zebra_id: i64,
+        alice_coll_id: i64,
+    }
+
+    async fn matrix_fixture() -> MatrixFixture {
+        let (dir, db, app) = db_app(true).await;
+        let alice = seed_user(&db, "alice", "alice-password-123", "user").await;
+        let bob = seed_user(&db, "bob", "bob-password-123", "user").await;
+        seed_user(&db, "admin", "admin-password-123", "admin").await;
+        let alice_coll = db
+            .create_collection(
+                "alice-priv",
+                "/lib/alice",
+                CollectionMode::Readonly,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        let bob_coll = db
+            .create_collection(
+                "bob-priv",
+                "/lib/bob",
+                CollectionMode::Readonly,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        // Alice may write her collection; bob only reads his.
+        db.grant_access(alice_coll.id, alice.id, "write", Some("test"))
+            .await
+            .unwrap();
+        db.grant_access(bob_coll.id, bob.id, "read", Some("test"))
+            .await
+            .unwrap();
+        let zed = db.ensure_author("Zed Author").await.unwrap();
+
+        async fn add(
+            db: &libris_storage::Db,
+            title: &str,
+            coll_id: i64,
+            author_id: Option<i64>,
+            fingerprint: &str,
+            hash: Option<&str>,
+        ) -> (libris_storage::BookRow, libris_storage::BookFileRow) {
+            let book = db
+                .insert_book(title, &title.to_lowercase(), None, None, None, None, None)
+                .await
+                .unwrap();
+            if let Some(a) = author_id {
+                db.link_author(book.id, a, 0).await.unwrap();
+            }
+            let raw = format!("{}.epub", book.uuid);
+            let file = db
+                .insert_file(
+                    book.id,
+                    coll_id,
+                    &raw,
+                    &raw,
+                    "epub",
+                    10,
+                    1,
+                    fingerprint,
+                    hash,
+                )
+                .await
+                .unwrap();
+            (book, file)
+        }
+
+        let (alice_zebra, _f) = add(
+            &db,
+            "Alice Zebra",
+            alice_coll.id,
+            Some(zed),
+            "fp-az",
+            Some("hash-az"),
+        )
+        .await;
+        let (alice_second, _f) = add(
+            &db,
+            "Alice Second",
+            alice_coll.id,
+            Some(zed),
+            "fp-as",
+            Some("hash-as"),
+        )
+        .await;
+        let (bob_zebra, _f) = add(
+            &db,
+            "Bob Zebra",
+            bob_coll.id,
+            Some(zed),
+            "fp-bz",
+            Some("hash-bz"),
+        )
+        .await;
+        // Missing files (sole file of each book).
+        let (alice_missing, f) =
+            add(&db, "Alice Missing", alice_coll.id, None, "fp-am", None).await;
+        let _ = alice_missing;
+        db.mark_missing(&[f.id]).await.unwrap();
+        let (bob_missing, f) = add(&db, "Bob Missing", bob_coll.id, None, "fp-bm", None).await;
+        let _ = bob_missing;
+        db.mark_missing(&[f.id]).await.unwrap();
+        // Duplicate groups wholly inside one collection each.
+        add(
+            &db,
+            "Alice Dup One",
+            alice_coll.id,
+            None,
+            "fp-ad1",
+            Some("hash-alice-dup"),
+        )
+        .await;
+        add(
+            &db,
+            "Alice Dup Two",
+            alice_coll.id,
+            None,
+            "fp-ad2",
+            Some("hash-alice-dup"),
+        )
+        .await;
+        add(
+            &db,
+            "Bob Dup One",
+            bob_coll.id,
+            None,
+            "fp-bd1",
+            Some("hash-bob-dup"),
+        )
+        .await;
+        add(
+            &db,
+            "Bob Dup Two",
+            bob_coll.id,
+            None,
+            "fp-bd2",
+            Some("hash-bob-dup"),
+        )
+        .await;
+        // A cross-collection duplicate pair: neither side may see it.
+        add(
+            &db,
+            "Alice Cross",
+            alice_coll.id,
+            None,
+            "fp-ac",
+            Some("hash-cross-dup"),
+        )
+        .await;
+        add(
+            &db,
+            "Bob Cross",
+            bob_coll.id,
+            None,
+            "fp-bc",
+            Some("hash-cross-dup"),
+        )
+        .await;
+
+        let (ah, _) = login_ok(app.clone(), "alice", "alice-password-123").await;
+        let alice_cookie = cookie_from(&ah);
+        let (bh, _) = login_ok(app.clone(), "bob", "bob-password-123").await;
+        let bob_cookie = cookie_from(&bh);
+        MatrixFixture {
+            _dir: dir,
+            db,
+            app,
+            alice_cookie,
+            bob_cookie,
+            alice_zebra_uuid: alice_zebra.uuid,
+            alice_second_uuid: alice_second.uuid,
+            alice_second_id: alice_second.id,
+            bob_zebra_uuid: bob_zebra.uuid,
+            bob_zebra_id: bob_zebra.id,
+            alice_coll_id: alice_coll.id,
+        }
+    }
+
+    async fn detail_json(app: Router, uuid: &str, cookie: &str) -> serde_json::Value {
+        let (s, _, body) =
+            get_with_cookie(app, &format!("/api/v1/books/{uuid}"), Some(cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn search_totals_and_facets_hide_inaccessible_books() {
+        let fx = matrix_fixture().await;
+        // Unauthenticated + missing/empty q are 400/401, never 200.
+        let (s, _, _) = get_with_cookie(fx.app.clone(), "/api/v1/search?q=Zebra", None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        for uri in [
+            "/api/v1/search",
+            "/api/v1/search?q=",
+            "/api/v1/search?q=%20%20",
+        ] {
+            let (s, h, b) = get_with_cookie(fx.app.clone(), uri, Some(&fx.alice_cookie)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(
+                h.get("content-type").and_then(|v| v.to_str().ok()),
+                Some("application/problem+json")
+            );
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v["title"], "invalid_input");
+            assert_eq!(v["status"], 400);
+        }
+        // Each user matches exactly their own Zebra book; the shared
+        // author facet counts 1 for each (never 3 globally).
+        for (cookie, title) in [
+            (&fx.alice_cookie, "Alice Zebra"),
+            (&fx.bob_cookie, "Bob Zebra"),
+        ] {
+            let (s, _, body) =
+                get_with_cookie(fx.app.clone(), "/api/v1/search?q=Zebra", Some(cookie)).await;
+            assert_eq!(s, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["total"], 1, "post-filter total: {v}");
+            assert_eq!(v["items"].as_array().unwrap().len(), 1);
+            assert_eq!(v["items"][0]["title"], title);
+            assert_eq!(v["facets"]["authors"][0]["name"], "Zed Author");
+            assert_eq!(v["facets"]["authors"][0]["count"], 1);
+            assert_eq!(v["facets"]["formats"][0]["name"], "epub");
+            assert_eq!(v["facets"]["formats"][0]["count"], 1);
+        }
+        // Hidden books drop out of search entirely.
+        fx.db.set_book_hidden(fx.bob_zebra_id, true).await.unwrap();
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            "/api/v1/search?q=Zebra",
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["total"], 0);
+        assert!(v["items"].as_array().unwrap().is_empty());
+        assert!(v["facets"]["authors"].as_array().unwrap().is_empty());
+        fx.db.set_book_hidden(fx.bob_zebra_id, false).await.unwrap();
+        // Add a book in alice's collection: alice's totals + facet
+        // counts shift, bob's do not.
+        let zed = fx.db.ensure_author("Zed Author").await.unwrap();
+        let extra = fx
+            .db
+            .insert_book("Zebra Nights", "zebra nights", None, None, None, None, None)
+            .await
+            .unwrap();
+        fx.db.link_author(extra.id, zed, 0).await.unwrap();
+        let raw = format!("{}.epub", extra.uuid);
+        fx.db
+            .insert_file(
+                extra.id,
+                fx.alice_coll_id,
+                &raw,
+                &raw,
+                "epub",
+                10,
+                1,
+                "fp-zn",
+                None,
+            )
+            .await
+            .unwrap();
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            "/api/v1/search?q=Zebra",
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["total"], 2, "alice gains the new book: {v}");
+        assert_eq!(v["facets"]["authors"][0]["count"], 2);
+        // Pagination over the post-filter set.
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            "/api/v1/search?q=Zebra&limit=1&offset=1",
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["total"], 2);
+        assert_eq!(v["items"].as_array().unwrap().len(), 1);
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            "/api/v1/search?q=Zebra",
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["total"], 1, "bob is unaffected by alice's book: {v}");
+        assert_eq!(v["facets"]["authors"][0]["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn shelf_isolation_between_users() {
+        let fx = matrix_fixture().await;
+        // Unauthenticated is 401.
+        let (s, _, _) = get_with_cookie(fx.app.clone(), "/api/v1/shelves", None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        // Invalid names are 400.
+        for name in ["", "   "] {
+            let body = serde_json::json!({"name": name}).to_string();
+            let (s, _, b) = send(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/shelves",
+                Some(&fx.alice_cookie),
+                None,
+                Some(&body),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{name:?}");
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v["title"], "invalid_input");
+        }
+        // Alice creates a shelf; bob's list stays empty.
+        let body = serde_json::json!({"name": "Favorites"}).to_string();
+        let (s, _, body) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/shelves",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED);
+        let shelf: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let shelf_uuid = shelf["uuid"].as_str().unwrap().to_string();
+        assert_eq!(shelf["name"], "Favorites");
+        assert_eq!(shelf["book_count"], 0);
+        let (s, _, body) =
+            get_with_cookie(fx.app.clone(), "/api/v1/shelves", Some(&fx.bob_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(v.as_array().unwrap().is_empty(), "bob sees no shelves: {v}");
+        let (s, _, body) =
+            get_with_cookie(fx.app.clone(), "/api/v1/shelves", Some(&fx.alice_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1);
+
+        // Bob cannot read alice's shelf: identical to a nonexistent uuid.
+        let (_, _, ref_404) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/shelves/{NONEXISTENT_UUID}"),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        let (s, _, b) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/shelves/{shelf_uuid}"),
+            Some(&fx.bob_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(b, ref_404, "foreign shelf read must be the plain 404");
+        // Owner reads it, empty.
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/shelves/{shelf_uuid}"),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["book_count"], 0);
+        assert!(v["books"].as_array().unwrap().is_empty());
+
+        // Add: alice adds her own book; bob cannot add to alice's shelf
+        // (identical 404), nor add alice's invisible book to his own shelf.
+        let body = serde_json::json!({"book_uuid": fx.alice_zebra_uuid}).to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/shelves/{shelf_uuid}/books"),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        // Idempotent re-add.
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/shelves/{shelf_uuid}/books"),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/shelves/{shelf_uuid}/books"),
+            Some(&fx.bob_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "bob cannot add to alice's shelf");
+        // Bob's own shelf + alice's book: identical 404 (book invisible).
+        let body_bob = serde_json::json!({"name": "Bob Shelf"}).to_string();
+        let (s, _, body) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/shelves",
+            Some(&fx.bob_cookie),
+            None,
+            Some(&body_bob),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED);
+        let bob_shelf: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let bob_shelf_uuid = bob_shelf["uuid"].as_str().unwrap().to_string();
+        let body = serde_json::json!({"book_uuid": fx.alice_zebra_uuid}).to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/shelves/{bob_shelf_uuid}/books"),
+            Some(&fx.bob_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(b, ref_404, "invisible book add must be the plain 404");
+        // Owner detail now shows the book, count 1.
+        let (s, _, body) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/shelves/{shelf_uuid}"),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["book_count"], 1);
+        assert_eq!(v["books"][0]["uuid"], fx.alice_zebra_uuid);
+
+        // Remove: bob cannot remove from alice's shelf (404); alice
+        // removes (204, owner detail empty again); removal is idempotent.
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "DELETE",
+            &format!("/api/v1/shelves/{shelf_uuid}/books/{}", fx.alice_zebra_uuid),
+            Some(&fx.bob_cookie),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "DELETE",
+            &format!("/api/v1/shelves/{shelf_uuid}/books/{}", fx.alice_zebra_uuid),
+            Some(&fx.alice_cookie),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "DELETE",
+            &format!("/api/v1/shelves/{shelf_uuid}/books/{}", fx.alice_zebra_uuid),
+            Some(&fx.alice_cookie),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "remove is idempotent");
+        // Delete shelf: bob 404, alice 204, then owner read is 404.
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "DELETE",
+            &format!("/api/v1/shelves/{shelf_uuid}"),
+            Some(&fx.bob_cookie),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "DELETE",
+            &format!("/api/v1/shelves/{shelf_uuid}"),
+            Some(&fx.alice_cookie),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _, _) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/shelves/{shelf_uuid}"),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn missing_and_duplicates_are_filtered() {
+        let fx = matrix_fixture().await;
+        // Missing: each user sees only their own missing file.
+        for (cookie, title) in [
+            (&fx.alice_cookie, "Alice Missing"),
+            (&fx.bob_cookie, "Bob Missing"),
+        ] {
+            let (s, _, body) =
+                get_with_cookie(fx.app.clone(), "/api/v1/books/missing", Some(cookie)).await;
+            assert_eq!(s, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["total"], 1, "missing total: {v}");
+            assert_eq!(v["items"][0]["title"], title);
+            assert!(
+                v["items"][0]["filename"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(".epub")
+            );
+        }
+        // Duplicates: each user sees only their wholly-owned group; the
+        // cross-collection pair is hidden from both; admin sees all 3.
+        for cookie in [&fx.alice_cookie, &fx.bob_cookie] {
+            let (s, _, body) =
+                get_with_cookie(fx.app.clone(), "/api/v1/duplicates", Some(cookie)).await;
+            assert_eq!(s, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["total"], 1, "duplicate groups: {v}");
+            assert_eq!(v["groups"].as_array().unwrap().len(), 1);
+            assert_eq!(v["groups"][0]["file_count"], 2);
+            assert_eq!(v["groups"][0]["book_count"], 2);
+        }
+        let (s, _, body) =
+            get_with_cookie(fx.app.clone(), "/api/v1/duplicates", Some(&fx.alice_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["groups"][0]["content_hash"], "hash-alice-dup");
+        let (s, _, body) =
+            get_with_cookie(fx.app.clone(), "/api/v1/duplicates", Some(&fx.bob_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["groups"][0]["content_hash"], "hash-bob-dup");
+        let (ah, _) = login_ok(fx.app.clone(), "admin", "admin-password-123").await;
+        let admin_cookie = cookie_from(&ah);
+        let (s, _, body) =
+            get_with_cookie(fx.app.clone(), "/api/v1/duplicates", Some(&admin_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["total"], 3, "admin sees all groups incl. cross: {v}");
+        let (s, _, body) =
+            get_with_cookie(fx.app.clone(), "/api/v1/books/missing", Some(&admin_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["total"], 2);
+        // Unauthenticated is 401 on both.
+        for uri in ["/api/v1/books/missing", "/api/v1/duplicates"] {
+            let (s, _, _) = get_with_cookie(fx.app.clone(), uri, None).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn single_edit_locked_readonly_and_invisible() {
+        let fx = matrix_fixture().await;
+        // Happy path: title edit recomputes title_sort.
+        let body =
+            serde_json::json!({"title": "The Alice Zebra Revised", "language": "de"}).to_string();
+        let (s, _, body) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{}", fx.alice_zebra_uuid),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["title"], "The Alice Zebra Revised");
+        assert_eq!(v["title_sort"], "alice zebra revised, the");
+        assert_eq!(v["language"], "de");
+        assert_eq!(v["files"].as_array().unwrap().len(), 1);
+        let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        assert_eq!(v["title"], "The Alice Zebra Revised");
+        // Outbox audit event landed.
+        let pending = fx.db.outbox_claim(10, 60, "audit-check").await.unwrap();
+        assert!(
+            pending.iter().any(|r| r.topic == "book.metadata_edited"),
+            "edit must be audited via the outbox: {pending:?}"
+        );
+        // Invalid patches are 400: empty title, empty patch, unknown field.
+        for body in [
+            serde_json::json!({"title": "  "}).to_string(),
+            serde_json::json!({}).to_string(),
+            serde_json::json!({"authors": "X"}).to_string(),
+        ] {
+            let (s, _, b) = send(
+                fx.app.clone(),
+                "PATCH",
+                &format!("/api/v1/books/{}", fx.alice_zebra_uuid),
+                Some(&fx.alice_cookie),
+                None,
+                Some(&body),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v["title"], "invalid_input");
+        }
+        // Locked title: 422 locked_field, value unchanged.
+        sqlx::query("UPDATE books SET metadata_locked_json = ? WHERE id = ?")
+            .bind(r#"["title"]"#)
+            .bind(fx.alice_second_id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        let body = serde_json::json!({"title": "New Title"}).to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{}", fx.alice_second_uuid),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "locked_field");
+        assert_eq!(v["status"], 422);
+        let v = detail_json(fx.app.clone(), &fx.alice_second_uuid, &fx.alice_cookie).await;
+        assert_eq!(v["title"], "Alice Second", "locked title unchanged");
+        // An unlocked field on the same book still edits.
+        let body = serde_json::json!({"language": "fr"}).to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{}", fx.alice_second_uuid),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        // Invisible book PATCH is the identical 404 as a nonexistent uuid.
+        let body = serde_json::json!({"title": "Stolen"}).to_string();
+        let (s1, _, b1) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{}", fx.alice_zebra_uuid),
+            Some(&fx.bob_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        let (s2, _, b2) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{NONEXISTENT_UUID}"),
+            Some(&fx.bob_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::NOT_FOUND);
+        assert_eq!(s2, StatusCode::NOT_FOUND);
+        assert_eq!(b1, b2, "invisible and nonexistent PATCH must be identical");
+        // Visible but read-only is 403.
+        let body = serde_json::json!({"title": "Bob Edit"}).to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{}", fx.bob_zebra_uuid),
+            Some(&fx.bob_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "forbidden");
+        // Bearer tokens: read-only scope is the identical 401, read+write works.
+        let alice = fx.db.get_user_by_name("alice").await.unwrap();
+        let (_r, read_token) = seed_token(&fx.db, alice.id, r#"["read"]"#, None).await;
+        let (_r, rw_token) = seed_token(&fx.db, alice.id, r#"["read","write"]"#, None).await;
+        let body = serde_json::json!({"language": "it"}).to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{}", fx.alice_zebra_uuid),
+            None,
+            Some(&read_token),
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "unauthenticated");
+        let (s, _, body) = send(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/books/{}", fx.alice_zebra_uuid),
+            None,
+            Some(&rw_token),
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["language"], "it");
+    }
+
+    #[tokio::test]
+    async fn bulk_edit_is_all_or_nothing() {
+        let fx = matrix_fixture().await;
+        // Happy batch: both alice books updated.
+        let body = serde_json::json!({
+            "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
+            "patch": {"language": "fr"}
+        })
+        .to_string();
+        let (s, _, body) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/bulk-edit",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["updated"], 2);
+        for uuid in [&fx.alice_zebra_uuid, &fx.alice_second_uuid] {
+            let v = detail_json(fx.app.clone(), uuid, &fx.alice_cookie).await;
+            assert_eq!(v["language"], "fr");
+        }
+        // One bad uuid (bob's invisible-to-alice book) rejects the whole
+        // batch: the good book is untouched (asserted via re-read).
+        let body = serde_json::json!({
+            "uuids": [fx.alice_zebra_uuid, fx.bob_zebra_uuid],
+            "patch": {"language": "de"}
+        })
+        .to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/bulk-edit",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "not_editable");
+        let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        assert_eq!(v["language"], "fr", "failed batch must not partially write");
+        let v = detail_json(fx.app.clone(), &fx.bob_zebra_uuid, &fx.bob_cookie).await;
+        assert!(v["language"].is_null(), "bob's book untouched");
+        // A nonexistent uuid is the same generic 422 (no oracle).
+        let body = serde_json::json!({
+            "uuids": [fx.alice_zebra_uuid, NONEXISTENT_UUID],
+            "patch": {"language": "de"}
+        })
+        .to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/bulk-edit",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&b).unwrap()["title"],
+            "not_editable"
+        );
+        // Locked field anywhere rejects the whole batch, zero writes.
+        sqlx::query("UPDATE books SET metadata_locked_json = ? WHERE id = ?")
+            .bind(r#"["title"]"#)
+            .bind(fx.alice_second_id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        let body = serde_json::json!({
+            "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
+            "patch": {"title": "Bulk Title"}
+        })
+        .to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/bulk-edit",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&b).unwrap()["title"],
+            "locked_field"
+        );
+        let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        assert_eq!(v["title"], "Alice Zebra", "locked batch wrote nothing");
+        // Size limits: empty and 101 are 400.
+        for uuids in [
+            serde_json::json!([]),
+            serde_json::json!(vec![NONEXISTENT_UUID; 101]),
+        ] {
+            let body = serde_json::json!({"uuids": uuids, "patch": {"language": "de"}}).to_string();
+            let (s, _, b) = send(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/books/bulk-edit",
+                Some(&fx.alice_cookie),
+                None,
+                Some(&body),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&b).unwrap()["title"],
+                "invalid_input"
+            );
+        }
+        // Unauthenticated is 401.
+        let body = serde_json::json!({
+            "uuids": [fx.alice_zebra_uuid],
+            "patch": {"language": "de"}
+        })
+        .to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/bulk-edit",
+            None,
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
 }

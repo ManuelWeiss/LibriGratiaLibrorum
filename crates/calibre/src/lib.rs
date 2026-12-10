@@ -189,6 +189,21 @@ fn is_locked(locked: &HashSet<String>, aliases: &[&str]) -> bool {
     aliases.iter().any(|a| locked.contains(&a.to_lowercase()))
 }
 
+/// Public view of the locked-field set parsed from a book's
+/// `metadata_locked_json` (same parser the importer uses). Field names are
+/// lower-cased. An empty/`null`/`{}` value means nothing is locked.
+pub fn locked_field_names(raw: &str) -> Result<HashSet<String>, String> {
+    parse_locked(raw)
+}
+
+/// Whether any of `aliases` (the Calibre importer’s names for one field)
+/// is locked. Callers pass the importer’s alias list for the field they
+/// are about to write, so HTTP edits cannot widen what the importer
+/// treats as locked.
+pub fn is_locked_field(locked: &HashSet<String>, aliases: &[&str]) -> bool {
+    is_locked(locked, aliases)
+}
+
 fn map_datatype(raw: &str) -> Option<&'static str> {
     match raw.trim().to_lowercase().as_str() {
         "text" => Some("text"),
