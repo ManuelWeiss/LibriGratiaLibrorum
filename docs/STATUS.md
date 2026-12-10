@@ -435,7 +435,9 @@ Follow-ups queued: shelf sharing
 relation edits (authors/tags/identifiers) in the metadata patch,
 merge/split execution (§11 lifecycle, separate slice), OPDS
 pagination/search descriptors, outbox retention + webhook delivery
-(HMAC, EgressGuard, retries).
+(HMAC, EgressGuard, retries), API contract tests (OpenAPI-based,
+e.g. schemathesis-style request/response validation in CI) + UI
+end-to-end tests (browser-driven login → browse → download flows).
 
 ## Deferred
 
