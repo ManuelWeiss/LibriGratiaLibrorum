@@ -217,7 +217,9 @@ that no longer hides already-expired rows; `server` gained
   `SecureCollectionFs` with DB-stored raw/norm pairs; cover cache name
   shape-checked before joining; no secret/cookie/token logging; SQL
   static + parameterized); gates re-run locally (113/0); live
-  two-user run as above.
+  two-user run as above except cover-allowed (synthetic EPUBs carry no
+  cover — allowed-path covered by the green unit tests, denied-path
+  404 verified live).
 
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
