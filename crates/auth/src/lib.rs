@@ -16,10 +16,13 @@ use subtle::ConstantTimeEq;
 use time::format_description::FormatItem;
 use time::{Duration, OffsetDateTime};
 
-const SESSION_IDLE_DAYS: i64 = 30;
+pub const SESSION_IDLE_DAYS: i64 = 30;
 const SESSION_TOUCH_AFTER_DAYS: i64 = 29;
+/// Absolute session lifetime: sliding idle renewal never extends past this.
+pub const SESSION_ABSOLUTE_DAYS: i64 = 90;
 const TOKEN_PREFIX: &str = "libris_";
 const PREFIX_CHARS: usize = 12;
+const SESSION_PREFIX_CHARS: usize = 12;
 const TOKEN_TOUCH_AFTER_HOURS: i64 = 1;
 
 const SQLITE_DT: &[FormatItem<'static>] =
@@ -103,9 +106,54 @@ fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
+/// SHA-256 hex of a presented session secret — the only form stored in the DB.
+pub fn hash_session_secret(secret: &str) -> String {
+    sha256_hex(secret)
+}
+
+/// First 12 hex chars of a session secret, stored for identification only.
+pub fn session_prefix(secret: &str) -> String {
+    secret[..SESSION_PREFIX_CHARS].to_string()
+}
+
+/// `(idle_expires_at, absolute_expires_at)` for a new session.
+pub fn session_expiries() -> (String, String) {
+    (
+        now_plus(Duration::days(SESSION_IDLE_DAYS)),
+        now_plus(Duration::days(SESSION_ABSOLUTE_DAYS)),
+    )
+}
+
 /// A new session cookie secret (64 hex chars).
 pub fn mint_session_secret() -> String {
     random_hex(32)
+}
+
+/// Mint a session for `user_id`, store only its hash + prefix, and return
+/// the presented secret (shown to the client once, via the cookie).
+pub async fn create_session_for_user(
+    db: &Db,
+    user_id: i64,
+    user_agent: Option<&str>,
+) -> Result<String, AuthError> {
+    let secret = mint_session_secret();
+    let (idle, absolute) = session_expiries();
+    db.create_session(
+        &hash_session_secret(&secret),
+        &session_prefix(&secret),
+        user_id,
+        &idle,
+        &absolute,
+        user_agent,
+    )
+    .await?;
+    Ok(secret)
+}
+
+/// Destroy the server-side session for a presented secret (idempotent).
+pub async fn delete_session_by_secret(db: &Db, secret: &str) -> Result<(), AuthError> {
+    db.delete_session(&hash_session_secret(secret)).await?;
+    Ok(())
 }
 
 /// A new API token in presented form, plus the parts stored server-side:
@@ -234,14 +282,17 @@ impl DbAuthz {
                 format!("session:{}", row.prefix.clone().unwrap_or_default()),
             )
             .await?;
-        // Sliding window: only rewrite expiry if last activity is old enough
-        // to matter, avoiding a write on every single request.
+        // Sliding idle window: only rewrite expiry if the idle deadline is
+        // old enough to matter, avoiding a write on every single request.
+        // The idle renewal never extends past the absolute deadline.
         if row.expires_at < now_plus(Duration::days(SESSION_TOUCH_AFTER_DAYS)) {
+            let idle = now_plus(Duration::days(SESSION_IDLE_DAYS));
+            let new_expiry = match row.absolute_expires_at.as_deref() {
+                Some(abs) if abs < idle.as_str() => abs.to_string(),
+                _ => idle,
+            };
             self.db
-                .touch_session(
-                    &sha256_hex(secret),
-                    &now_plus(Duration::days(SESSION_IDLE_DAYS)),
-                )
+                .touch_session(&hash_session_secret(secret), &new_expiry)
                 .await?;
         }
         Ok(ctx)
@@ -420,6 +471,55 @@ mod tests {
         assert!(split_token("bearer xyz").is_none());
     }
 
+    #[test]
+    fn session_expiries_absolute_after_idle() {
+        let (idle, absolute) = session_expiries();
+        assert!(absolute > idle, "absolute {absolute} > idle {idle}");
+        assert_eq!(SESSION_ABSOLUTE_DAYS, 90);
+        assert_eq!(SESSION_IDLE_DAYS, 30);
+    }
+
+    #[tokio::test]
+    async fn session_stores_hash_not_secret_and_absolute_enforced() {
+        let (_d, authz, _admin, user) = test_authz().await;
+        let secret = create_session_for_user(authz.db(), user, None)
+            .await
+            .unwrap();
+        assert_eq!(secret.len(), 64);
+        let row = authz
+            .db()
+            .get_session(&hash_session_secret(&secret))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(row.id, secret, "only the hash is stored");
+        assert_eq!(row.id, hash_session_secret(&secret));
+        assert_eq!(
+            row.prefix.as_deref(),
+            Some(session_prefix(&secret).as_str())
+        );
+        assert!(row.absolute_expires_at.is_some());
+        assert!(row.absolute_expires_at.unwrap() > row.expires_at);
+        // Expired absolute deadline rejects even with a far-future idle deadline.
+        let expired = mint_session_secret();
+        authz
+            .db()
+            .create_session(
+                &hash_session_secret(&expired),
+                &session_prefix(&expired),
+                user,
+                "2099-01-01",
+                "2000-01-01",
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            authz.authenticate(Presented::SessionCookie(expired)).await,
+            Err(AuthError::InvalidCredentials)
+        ));
+    }
+
     #[tokio::test]
     async fn basic_and_session_flow() {
         let (_d, authz, _admin, user) = test_authz().await;
@@ -450,16 +550,7 @@ mod tests {
             Err(AuthError::InvalidCredentials)
         ));
         // Sessions: cookie secret authenticates, hash is what's stored.
-        let secret = mint_session_secret();
-        authz
-            .db()
-            .create_session(
-                &sha256_hex(&secret),
-                &secret[..12],
-                user,
-                "2099-01-01",
-                None,
-            )
+        let secret = create_session_for_user(authz.db(), user, None)
             .await
             .unwrap();
         let sctx = authz
@@ -478,16 +569,7 @@ mod tests {
     #[tokio::test]
     async fn disabled_user_locked_out_everywhere() {
         let (_d, authz, _admin, user) = test_authz().await;
-        let secret = mint_session_secret();
-        authz
-            .db()
-            .create_session(
-                &sha256_hex(&secret),
-                &secret[..12],
-                user,
-                "2099-01-01",
-                None,
-            )
+        let secret = create_session_for_user(authz.db(), user, None)
             .await
             .unwrap();
         authz.db().disable_user(user, true).await.unwrap();
