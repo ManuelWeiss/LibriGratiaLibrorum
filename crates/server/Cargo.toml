@@ -32,6 +32,7 @@ libris-calibre.workspace = true
 futures-core.workspace = true
 base64.workspace = true
 time.workspace = true
+rust-embed.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
