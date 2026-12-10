@@ -8,6 +8,10 @@ description = "REST API routers and DTOs (Phase 3+). Phase 0: shared error/DTO t
 
 [dependencies]
 serde.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

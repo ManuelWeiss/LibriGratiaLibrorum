@@ -45,6 +45,10 @@ ignore = "0.4"
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros", "migrate", "derive"] }
 tempfile = "3"
 proptest = "1"
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["set-header"] }
+utoipa = "5"
 
 argon2 = "0.6"
 password-hash = "0.6"
@@ -62,6 +66,7 @@ libris-scanner = { version = "0.1.0", path = "crates/scanner" }
 libris-auth = { version = "0.1.0", path = "crates/auth" }
 libris-jobs = { version = "0.1.0", path = "crates/jobs" }
 libris-calibre = { version = "0.1.0", path = "crates/calibre" }
+libris-api = { version = "0.1.0", path = "crates/api" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
