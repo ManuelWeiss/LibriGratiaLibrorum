@@ -393,8 +393,11 @@ here.
 
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-Proposed next slice: frontend + Docker (embedded SPA, Docker image,
-backup/restore drill). Follow-ups from this slice: shell sharing
+In flight (paused for the box RAM upgrade, resumed after — Docker
+daemon now available to the opencode user): `opencode/frontend-spa`
+(read-only SPA; uncommitted work in progress in its worktree) and
+`opencode/docker-image` (`354c7a2` pushed; image build + backup/restore
+drill). Follow-ups queued from finished slices: shelf sharing
 (needs a `shelf_shares` table — currently own-only by design),
 relation edits (authors/tags/identifiers) in the metadata patch,
 merge/split execution (§11 lifecycle, separate slice), OPDS
