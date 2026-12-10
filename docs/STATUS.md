@@ -2,13 +2,15 @@
 
 Phases 0–1 are complete; the Phase 2 backend is substantially complete and
 the first Phase 3 slices (HTTP skeleton, auth endpoints, book detail +
-downloads/covers + token auth) are merged. All code
-is on `main`, clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 113 tests passing (verified 2026-12-10:
+downloads/covers + token auth) are merged, with the rest of the §7 matrix
+slice on `opencode/matrix-rest` (pending merge). All code
+is clippy-clean under `-D warnings` (zero warnings),
+fmt-clean, with 118 tests passing (verified 2026-12-10:
 `cargo test --workspace`, `cargo clippy --workspace --all-targets --
 -D warnings`, `cargo fmt --check`, plus live end-to-end runs of
-`libris watch`, the HTTP skeleton, the two-user auth flow, and the
-book-detail/download/cover + bearer-token flow — details below).
+`libris watch`, the HTTP skeleton, the two-user auth flow, the
+book-detail/download/cover + bearer-token flow, and the §7-matrix slice
+(search/shelves/missing/duplicates/edit/bulk — details below).
 
 ## Phase 0 — Foundations (done)
 
@@ -221,11 +223,79 @@ that no longer hides already-expired rows; `server` gained
   cover — allowed-path covered by the green unit tests, denied-path
   404 verified live).
 
+## Phase 3 — Rest of the §7 matrix over HTTP (`opencode/matrix-rest`, pending merge)
+
+`crates/server/src/app.rs` extended again (same skeleton: `ApiDoc`,
+`problem+json`, header layers, `authenticated_user`), with the filtering
+in `storage`:
+
+| Surface | Behaviour |
+|---|---|
+| `GET /api/v1/search` | FTS5 search (storage `books_fts`) over books with ≥1 accessible `present` file (hidden excluded). `q` required, non-empty after trimming, ≤500 chars (else 400 `invalid_input`); limit/offset pagination like `/books`. `total` and `facets` (authors, series, languages, formats; ≤100 values each) are computed over the whole post-filter match set before pagination, so inaccessible books leak through neither counts nor facet values |
+| `GET/POST /api/v1/shelves`, `GET/DELETE /api/v1/shelves/{uuid}`, `POST/DELETE /api/v1/shelves/{uuid}/books[/{book_uuid}]` | Per-user shelves, own rows only (admins included — ownership is never widened; shelf uuids added by migration `0004_shelf_uuid`, backfilled in `Db::open`). Another user's shelf uuid is an identical 404 to nonexistent (never 403). Shelf reads re-check book visibility every time, so `book_count` and the book list are post-filter. Add is idempotent; remove is idempotent and oracle-free (removing a non-member/nonexistent book from an owned shelf is still 204). Shelf sharing gap (stricter option, documented in storage): the `shared` flag is stored but grants nothing — there is no shelf-shares table, so access is own-only |
+| `GET /api/v1/books/missing` | `missing` files in readable collections (hidden books excluded), filtered by collection access in SQL like search. The present-file test is deliberately not applied: a book whose only file is missing has no present file, and this listing is where it must be found |
+| `GET /api/v1/duplicates` | Exact-duplicate groups (same full content hash on ≥2 `present` files of non-hidden books), strictly filtered: a group is listed only when *every* file carrying its hash is in a readable collection, so a cross-collection copy hides the whole group from both sides instead of leaking through a partial group (admin sees all) |
+| `PATCH /api/v1/books/{uuid}` | Scalar edits (title, series, series_index, publisher, pubdate, language, description, source_rating; absent = unchanged, explicit null clears, unknown fields 400, `title_sort` recomputed from a new title). Requires write on ≥1 collection of the book; invisible/nonexistent/hidden is the identical 404 as detail, visible-but-read-only is 403 (existence is already authorized to be revealed by the detail read). Calibre-locked fields — the importer's exact aliases, including `title_sort` when the title changes and `series` locking `series_index`, plus corrupt lock shapes failing closed — reject 422 `locked_field`. Edit + outbox audit event commit atomically |
+| `POST /api/v1/books/bulk-edit` | One patch over ≤100 uuids (else 400; de-duplicated). Every book is checked (visible + writable first, locked second, so locked status of invisible books never leaks) before any write: any non-editable book rejects the whole batch 422 `not_editable` (generic detail, never names the failing uuid — no existence oracle), any locked field rejects 422 `locked_field`; zero partial writes, all edits + one outbox audit event in a single transaction |
+| Bearer tokens on state-changing routes | Effective requirement is `read` (existing `authenticated_user` gate) plus `write`: a bearer token without the `write` scope fails the identical 401 as every other token failure; sessions carry full rights |
+
+Supporting changes: `storage` gained `search_visible_books` (+ facets),
+`list_visible_missing`, `list_visible_duplicate_groups`, `book_is_writable`,
+`patch_book_metadata` (`Db` + `Tx`), the shelf methods above, and shelf
+`uuid` migration `0004_shelf_uuid`; `calibre` exposed its locked-field
+parser (`locked_field_names` / `is_locked_field`) so HTTP edits cannot
+widen what the importer treats as locked; `server` gained the
+`libris-calibre` dep (plus `sqlx` as a dev-dep for fixture locking in
+tests). Relation edits (authors/tags/identifiers) are deliberately out
+of scope for the patch DTO and are rejected 400 as unknown fields.
+Audit uses the existing transactional outbox (`book.metadata_edited` /
+`books.bulk_edited`), so no warn-log fallback was needed.
+
+### Verification
+
+- 118 tests passing (2026-12-10): auth 7, calibre 6, cli 8, collfs 11,
+  core 2, formats 13, jobs 4, scanner 19, server 36 (31 existing + 5
+  new), storage 10; zero clippy warnings, fmt clean. New tests (server,
+  two-user fixture): search totals + author/format facets hide
+  inaccessible books and shift only for the authorized user when a book
+  is added (hidden books drop out; missing/empty `q` is 400);
+  shelf isolation (bob's list is empty, bob's read/add/remove/delete of
+  alice's shelf and add of alice's book are the plain 404, add/remove
+  idempotent); missing (own file only) and duplicates (own group only,
+  cross-collection group hidden from both, admin sees all 3);
+  single edit (title_sort recomputed, outbox event landed, locked
+  title 422 `locked_field` with value unchanged while an unlocked
+  field still edits, invisible PATCH byte-identical to nonexistent,
+  read-only 403, read-scoped token 401 / read+write token 200);
+  bulk all-or-nothing (one bad uuid ⇒ 422 and zero changes via
+  re-read, nonexistent uuid same generic 422, locked batch 422 with
+  zero writes, empty/101-uuid batches 400); OpenAPI now lists all new
+  paths.
+- Live server run (CLI-seeded users/collections/shares, SQL-seeded
+  books): alice `q=Zebra` total 1 `Alice Zebra`, bob total 1
+  `Bob Zebra` (facet `epub: 1` each, no leak); missing `q` 400;
+  bob missing 1 (`Bob Missing`), alice duplicates 1
+  (`hash-alice-dup`), bob duplicates 1 (`hash-bob-dup`); alice shelf
+  create 201, bob list `[]`, bob read/add on alice's shelf both 404,
+  alice add 204 + detail `book_count: 1`; PATCH alice title 200
+  (`alice zebra revised`), bob read-only PATCH 403, bob PATCH of
+  alice's book 404, bulk `[alice, bob]` 422 `not_editable` with
+  re-read still `language: de` (not `fr`), bulk `[alice]` 200
+  `updated: 1`; `/openapi.json` lists all new paths.
+- Review gate before merge: full `app.rs` + `storage`/`calibre` diffs
+  read (SQL static + parameterized, FTS query escaped by the existing
+  `fts_escape`, shelf ownership in every query, locked check after
+  authz in bulk, no secret/uuid-oracle logging); gates re-run locally
+  (118/0).
+
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-Proposed next slice: the rest of the §7 matrix through the HTTP layer
-(search/facets, shelves/user state, missing + duplicate listings,
-metadata edit/bulk with per-object checks), then frontend + Docker.
+Proposed next slice: frontend + Docker (embedded SPA, Docker image,
+backup/restore drill), then OPDS + SSE on the same policy layer.
+Follow-ups from this slice: shelf sharing (needs a `shelf_shares`
+table — currently own-only by design), relation edits
+(authors/tags/identifiers) in the metadata patch, merge/split
+execution (§11 lifecycle, separate slice).
 
 ## Deferred
 
