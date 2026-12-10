@@ -12,6 +12,13 @@ db.sqlite-shm
 # Local config & secrets
 .env
 *.toml.local
+config.toml
+
+# Drill outputs (scripts/backup-restore-drill.sh defaults)
+drill-data/
+drill-lib/
+drill-backup.sqlite
+backups/
 
 # Frontend
 node_modules/
@@ -21,3 +28,6 @@ frontend/dist/
 .idea/
 .vscode/
 .DS_Store
+
+# Python (drill helpers)
+__pycache__/

@@ -1,0 +1,16 @@
+# Build context exclusions (.git, target/, runtime data, secrets).
+.git
+.gitignore
+target/
+data/
+*.sqlite
+*.sqlite3
+db.sqlite-wal
+db.sqlite-shm
+config.toml
+backups/
+.env
+frontend/node_modules/
+.idea/
+.vscode/
+.DS_Store
