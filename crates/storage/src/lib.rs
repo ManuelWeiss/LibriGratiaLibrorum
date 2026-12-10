@@ -65,6 +65,20 @@ impl Db {
                 "foreign_keys pragma not enforced".to_string(),
             ));
         }
+        // Backfill shelf uuids predating migration 0004 (v7 uuids cannot
+        // be minted in SQL). Idempotent: only NULL rows are touched.
+        let unuuided: Vec<i64> = sqlx::query_scalar("SELECT id FROM shelves WHERE uuid IS NULL")
+            .fetch_all(&pool)
+            .await
+            .map_err(db_err)?;
+        for id in unuuided {
+            sqlx::query("UPDATE shelves SET uuid = ? WHERE id = ?")
+                .bind(new_uuid())
+                .bind(id)
+                .execute(&pool)
+                .await
+                .map_err(db_err)?;
+        }
         Ok(Self { pool })
     }
 
@@ -503,6 +517,791 @@ impl Db {
             .await
             .map_err(db_err)
         }
+    }
+
+    // ---- search / missing / duplicates (all filtered in SQL) ----
+
+    /// Full-text search over visible books (FTS5, plan section 7): only
+    /// books with >=1 accessible `present` file (hidden excluded) match.
+    /// `total` and every facet are computed over the whole post-filter
+    /// match set, before pagination, so counts never leak inaccessible
+    /// books. Facets are capped at 100 values per facet type.
+    pub async fn search_visible_books(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        query: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<SearchRow>, i64, SearchFacets), StorageError> {
+        let Some(fts) = fts_escape(query) else {
+            return Ok((Vec::new(), 0, SearchFacets::default()));
+        };
+        if is_admin {
+            let total: i64 = sqlx::query_scalar(
+                "WITH matched AS (
+                     SELECT b.id AS book_id
+                     FROM books_fts
+                     JOIN books b ON b.id = books_fts.rowid
+                     WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                           SELECT 1 FROM book_files bf
+                            WHERE bf.book_id = b.id AND bf.status = 'present'))
+                 SELECT COUNT(*) FROM matched",
+            )
+            .bind(&fts)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<SearchRow> = sqlx::query_as(
+                "WITH matched AS (
+                     SELECT b.id AS book_id, bm25(books_fts) AS rank,
+                            snippet(books_fts, 4, '', '', ' … ', 24) AS snippet
+                     FROM books_fts
+                     JOIN books b ON b.id = books_fts.rowid
+                     WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                           SELECT 1 FROM book_files bf
+                            WHERE bf.book_id = b.id AND bf.status = 'present'))
+                 SELECT b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors,
+                        m.rank, m.snippet
+                 FROM matched m
+                 JOIN books b ON b.id = m.book_id
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 ORDER BY m.rank, b.title_sort, b.id LIMIT ? OFFSET ?",
+            )
+            .bind(&fts)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let facets = self.search_facets_admin(&fts).await?;
+            Ok((rows, total, facets))
+        } else {
+            let total: i64 = sqlx::query_scalar(
+                "WITH matched AS (
+                     SELECT b.id AS book_id
+                     FROM books_fts
+                     JOIN books b ON b.id = books_fts.rowid
+                     WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                           SELECT 1 FROM book_files bf
+                             JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                            WHERE bf.book_id = b.id AND bf.status = 'present'
+                              AND ca.user_id = ? AND ca.level IN ('read', 'write')))
+                 SELECT COUNT(*) FROM matched",
+            )
+            .bind(&fts)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<SearchRow> = sqlx::query_as(
+                "WITH matched AS (
+                     SELECT b.id AS book_id, bm25(books_fts) AS rank,
+                            snippet(books_fts, 4, '', '', ' … ', 24) AS snippet
+                     FROM books_fts
+                     JOIN books b ON b.id = books_fts.rowid
+                     WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                           SELECT 1 FROM book_files bf
+                             JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                            WHERE bf.book_id = b.id AND bf.status = 'present'
+                              AND ca.user_id = ? AND ca.level IN ('read', 'write')))
+                 SELECT b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors,
+                        m.rank, m.snippet
+                 FROM matched m
+                 JOIN books b ON b.id = m.book_id
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 ORDER BY m.rank, b.title_sort, b.id LIMIT ? OFFSET ?",
+            )
+            .bind(&fts)
+            .bind(user_id)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let facets = self.search_facets_user(user_id, &fts).await?;
+            Ok((rows, total, facets))
+        }
+    }
+
+    async fn search_facets_admin(&self, fts: &str) -> Result<SearchFacets, StorageError> {
+        let authors: Vec<FacetCount> = sqlx::query_as(
+            "WITH matched AS (
+                 SELECT b.id AS book_id FROM books_fts JOIN books b ON b.id = books_fts.rowid
+                 WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf WHERE bf.book_id = b.id AND bf.status = 'present'))
+             SELECT a.name AS name, COUNT(DISTINCT m.book_id) AS count
+             FROM matched m
+             JOIN book_authors ba ON ba.book_id = m.book_id
+             JOIN authors a ON a.id = ba.author_id
+             GROUP BY a.name ORDER BY count DESC, a.name LIMIT 100",
+        )
+        .bind(fts)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let series: Vec<FacetCount> = sqlx::query_as(
+            "WITH matched AS (
+                 SELECT b.id AS book_id FROM books_fts JOIN books b ON b.id = books_fts.rowid
+                 WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf WHERE bf.book_id = b.id AND bf.status = 'present'))
+             SELECT s.name AS name, COUNT(DISTINCT m.book_id) AS count
+             FROM matched m JOIN books b ON b.id = m.book_id
+             JOIN series s ON s.id = b.series_id
+             GROUP BY s.name ORDER BY count DESC, s.name LIMIT 100",
+        )
+        .bind(fts)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let languages: Vec<FacetCount> = sqlx::query_as(
+            "WITH matched AS (
+                 SELECT b.id AS book_id FROM books_fts JOIN books b ON b.id = books_fts.rowid
+                 WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf WHERE bf.book_id = b.id AND bf.status = 'present'))
+             SELECT b.language AS name, COUNT(DISTINCT m.book_id) AS count
+             FROM matched m JOIN books b ON b.id = m.book_id
+             WHERE b.language IS NOT NULL AND b.language <> ''
+             GROUP BY b.language ORDER BY count DESC, b.language LIMIT 100",
+        )
+        .bind(fts)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let formats: Vec<FacetCount> = sqlx::query_as(
+            "WITH matched AS (
+                 SELECT b.id AS book_id FROM books_fts JOIN books b ON b.id = books_fts.rowid
+                 WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf WHERE bf.book_id = b.id AND bf.status = 'present'))
+             SELECT bf.format AS name, COUNT(DISTINCT m.book_id) AS count
+             FROM matched m
+             JOIN book_files bf ON bf.book_id = m.book_id AND bf.status = 'present'
+             GROUP BY bf.format ORDER BY count DESC, bf.format LIMIT 100",
+        )
+        .bind(fts)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(SearchFacets {
+            authors,
+            series,
+            languages,
+            formats,
+        })
+    }
+
+    async fn search_facets_user(
+        &self,
+        user_id: i64,
+        fts: &str,
+    ) -> Result<SearchFacets, StorageError> {
+        let authors: Vec<FacetCount> = sqlx::query_as(
+            "WITH matched AS (
+                 SELECT b.id AS book_id FROM books_fts JOIN books b ON b.id = books_fts.rowid
+                 WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write')))
+             SELECT a.name AS name, COUNT(DISTINCT m.book_id) AS count
+             FROM matched m
+             JOIN book_authors ba ON ba.book_id = m.book_id
+             JOIN authors a ON a.id = ba.author_id
+             GROUP BY a.name ORDER BY count DESC, a.name LIMIT 100",
+        )
+        .bind(fts)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let series: Vec<FacetCount> = sqlx::query_as(
+            "WITH matched AS (
+                 SELECT b.id AS book_id FROM books_fts JOIN books b ON b.id = books_fts.rowid
+                 WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write')))
+             SELECT s.name AS name, COUNT(DISTINCT m.book_id) AS count
+             FROM matched m JOIN books b ON b.id = m.book_id
+             JOIN series s ON s.id = b.series_id
+             GROUP BY s.name ORDER BY count DESC, s.name LIMIT 100",
+        )
+        .bind(fts)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let languages: Vec<FacetCount> = sqlx::query_as(
+            "WITH matched AS (
+                 SELECT b.id AS book_id FROM books_fts JOIN books b ON b.id = books_fts.rowid
+                 WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write')))
+             SELECT b.language AS name, COUNT(DISTINCT m.book_id) AS count
+             FROM matched m JOIN books b ON b.id = m.book_id
+             WHERE b.language IS NOT NULL AND b.language <> ''
+             GROUP BY b.language ORDER BY count DESC, b.language LIMIT 100",
+        )
+        .bind(fts)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let formats: Vec<FacetCount> = sqlx::query_as(
+            "WITH matched AS (
+                 SELECT b.id AS book_id FROM books_fts JOIN books b ON b.id = books_fts.rowid
+                 WHERE books_fts MATCH ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write')))
+             SELECT bf.format AS name, COUNT(DISTINCT m.book_id) AS count
+             FROM matched m
+             JOIN book_files bf ON bf.book_id = m.book_id AND bf.status = 'present'
+             JOIN collection_access ca ON ca.collection_id = bf.collection_id
+              AND ca.user_id = ? AND ca.level IN ('read', 'write')
+             GROUP BY bf.format ORDER BY count DESC, bf.format LIMIT 100",
+        )
+        .bind(fts)
+        .bind(user_id)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(SearchFacets {
+            authors,
+            series,
+            languages,
+            formats,
+        })
+    }
+
+    /// Missing files in collections the actor may read (hidden books
+    /// excluded). Deliberately NOT the search rule's present-file test: a
+    /// book whose only file went missing has no present file and would
+    /// otherwise appear nowhere — the missing listing is exactly where it
+    /// must be found. Filtering is by collection access, in SQL.
+    pub async fn list_visible_missing(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<MissingRow>, i64), StorageError> {
+        if is_admin {
+            let total: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM book_files bf
+                 JOIN books b ON b.id = bf.book_id
+                 WHERE bf.status = 'missing' AND b.hidden = 0",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<MissingRow> = sqlx::query_as(
+                "SELECT b.uuid AS book_uuid, b.title,
+                        bf.id AS file_id, bf.rel_path_raw, bf.missing_since,
+                        c.uuid AS collection_uuid, c.name AS collection_name
+                 FROM book_files bf
+                 JOIN books b ON b.id = bf.book_id
+                 JOIN collections c ON c.id = bf.collection_id
+                 WHERE bf.status = 'missing' AND b.hidden = 0
+                 ORDER BY b.title_sort, bf.id LIMIT ? OFFSET ?",
+            )
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok((rows, total))
+        } else {
+            let total: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM book_files bf
+                 JOIN books b ON b.id = bf.book_id
+                 WHERE bf.status = 'missing' AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM collection_access ca
+                        WHERE ca.collection_id = bf.collection_id
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
+            )
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<MissingRow> = sqlx::query_as(
+                "SELECT b.uuid AS book_uuid, b.title,
+                        bf.id AS file_id, bf.rel_path_raw, bf.missing_since,
+                        c.uuid AS collection_uuid, c.name AS collection_name
+                 FROM book_files bf
+                 JOIN books b ON b.id = bf.book_id
+                 JOIN collections c ON c.id = bf.collection_id
+                 WHERE bf.status = 'missing' AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM collection_access ca
+                        WHERE ca.collection_id = bf.collection_id
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))
+                 ORDER BY b.title_sort, bf.id LIMIT ? OFFSET ?",
+            )
+            .bind(user_id)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok((rows, total))
+        }
+    }
+
+    /// Exact-duplicate groups (same full content hash on >=2 `present`
+    /// files of non-hidden books), filtered like search (plan section 7):
+    /// a group is listed only when *every* present file carrying its hash
+    /// sits in a collection the actor may read (admin: all groups). A
+    /// cross-collection copy therefore hides the whole group from both
+    /// sides rather than leaking the other side's existence through a
+    /// partial group. Returns the page of groups plus the post-filter
+    /// group total.
+    pub async fn list_visible_duplicate_groups(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<DuplicateGroup>, i64), StorageError> {
+        let hashes: Vec<String> = if is_admin {
+            sqlx::query_scalar(
+                "SELECT bf.content_hash FROM book_files bf
+                 JOIN books b ON b.id = bf.book_id
+                 WHERE bf.status = 'present' AND b.hidden = 0
+                   AND bf.content_hash IS NOT NULL AND bf.content_hash <> ''
+                 GROUP BY bf.content_hash
+                 HAVING COUNT(*) >= 2
+                 ORDER BY bf.content_hash",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+        } else {
+            sqlx::query_scalar(
+                "SELECT bf.content_hash FROM book_files bf
+                 JOIN books b ON b.id = bf.book_id
+                 WHERE bf.status = 'present' AND b.hidden = 0
+                   AND bf.content_hash IS NOT NULL AND bf.content_hash <> ''
+                 GROUP BY bf.content_hash
+                 HAVING COUNT(*) >= 2 AND COUNT(*) = (
+                       SELECT COUNT(*) FROM book_files bf2
+                         JOIN books b2 ON b2.id = bf2.book_id
+                         JOIN collection_access ca ON ca.collection_id = bf2.collection_id
+                        WHERE bf2.content_hash = bf.content_hash
+                          AND bf2.status = 'present' AND b2.hidden = 0
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))
+                 ORDER BY bf.content_hash",
+            )
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+        };
+        let total = hashes.len() as i64;
+        let start = offset.max(0) as usize;
+        let end = start.saturating_add(limit.max(0) as usize);
+        let mut groups = Vec::new();
+        for hash in hashes
+            .iter()
+            .skip(start)
+            .take(end - start.min(hashes.len()))
+        {
+            let files: Vec<DuplicateFileRow> = if is_admin {
+                sqlx::query_as(
+                    "SELECT b.uuid AS book_uuid, b.title,
+                            bf.id AS file_id, bf.rel_path_raw, bf.format,
+                            c.uuid AS collection_uuid, c.name AS collection_name
+                     FROM book_files bf
+                     JOIN books b ON b.id = bf.book_id
+                     JOIN collections c ON c.id = bf.collection_id
+                     WHERE bf.content_hash = ? AND bf.status = 'present' AND b.hidden = 0
+                     ORDER BY b.title_sort, bf.id",
+                )
+                .bind(hash)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?
+            } else {
+                sqlx::query_as(
+                    "SELECT b.uuid AS book_uuid, b.title,
+                            bf.id AS file_id, bf.rel_path_raw, bf.format,
+                            c.uuid AS collection_uuid, c.name AS collection_name
+                     FROM book_files bf
+                     JOIN books b ON b.id = bf.book_id
+                     JOIN collections c ON c.id = bf.collection_id
+                     WHERE bf.content_hash = ? AND bf.status = 'present' AND b.hidden = 0
+                       AND EXISTS (SELECT 1 FROM collection_access ca
+                                    WHERE ca.collection_id = bf.collection_id
+                                      AND ca.user_id = ? AND ca.level IN ('read', 'write'))
+                     ORDER BY b.title_sort, bf.id",
+                )
+                .bind(hash)
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?
+            };
+            let book_count = {
+                let mut seen = std::collections::HashSet::new();
+                let mut n = 0;
+                for f in &files {
+                    if seen.insert(f.book_uuid.clone()) {
+                        n += 1;
+                    }
+                }
+                n
+            };
+            groups.push(DuplicateGroup {
+                content_hash: hash.clone(),
+                book_count,
+                files,
+            });
+        }
+        Ok((groups, total))
+    }
+
+    /// True when the actor may edit this book: write on >=1 collection
+    /// holding a `present` file of the (non-hidden) book. Admins: any
+    /// present file. Callers check visibility first and answer
+    /// invisible/nonexistent/hidden uniformly as 404.
+    pub async fn book_is_writable(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        book_uuid: &str,
+    ) -> Result<bool, StorageError> {
+        if is_admin {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM books b
+                 JOIN book_files bf ON bf.book_id = b.id
+                 WHERE b.uuid = ? AND b.hidden = 0 AND bf.status = 'present'",
+            )
+            .bind(book_uuid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok(n > 0)
+        } else {
+            let n: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM books b
+                 JOIN book_files bf ON bf.book_id = b.id
+                 JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                 WHERE b.uuid = ? AND b.hidden = 0 AND bf.status = 'present'
+                   AND ca.user_id = ? AND ca.level = 'write'",
+            )
+            .bind(book_uuid)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok(n > 0)
+        }
+    }
+
+    /// Full scalar metadata patch (HTTP edit path): writes every scalar
+    /// book column, resolving series/publisher names to ids (empty name
+    /// clears). Callers (server) check visibility, write access, and
+    /// locked fields before calling; this method itself is unguarded.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn patch_book_metadata(
+        &self,
+        id: i64,
+        title: &str,
+        title_sort: &str,
+        series: Option<&str>,
+        series_index: Option<f64>,
+        publisher: Option<&str>,
+        pubdate: Option<&str>,
+        language: Option<&str>,
+        description: Option<&str>,
+        source_rating: Option<i64>,
+    ) -> Result<(), StorageError> {
+        let series_id = match series {
+            Some(s) if !s.is_empty() => Some(self.ensure_series(s).await?),
+            _ => None,
+        };
+        let publisher_id = match publisher {
+            Some(p) if !p.is_empty() => Some(self.ensure_publisher(p).await?),
+            _ => None,
+        };
+        sqlx::query(
+            "UPDATE books SET title = ?, title_sort = ?, series_id = ?,
+                              series_index = ?, publisher_id = ?, pubdate = ?,
+                              language = ?, description = ?, source_rating = ?,
+                              updated_at = datetime('now')
+             WHERE id = ?",
+        )
+        .bind(title)
+        .bind(title_sort)
+        .bind(series_id)
+        .bind(series_index)
+        .bind(publisher_id)
+        .bind(pubdate)
+        .bind(language)
+        .bind(description)
+        .bind(source_rating)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    // ---- shelves (per-user; own rows only, re-checked on every read) ----
+    //
+    // Shelf sharing gap (documented, stricter option): the schema carries
+    // a `shared` flag but no shelf-shares table, so there is no explicit
+    // share list to check. Access is therefore own-only for everyone
+    // (admins included): `user_id` equality is enforced in every query
+    // below, and another user's shelf uuid is indistinguishable from a
+    // nonexistent one. The flag is stored but grants nothing.
+
+    pub async fn create_shelf(
+        &self,
+        user_id: i64,
+        name: &str,
+        shared: bool,
+    ) -> Result<ShelfRow, StorageError> {
+        let uuid = new_uuid();
+        let id =
+            sqlx::query("INSERT INTO shelves (uuid, user_id, name, shared) VALUES (?, ?, ?, ?)")
+                .bind(&uuid)
+                .bind(user_id)
+                .bind(name)
+                .bind(shared)
+                .execute(&self.pool)
+                .await
+                .map_err(db_err)?
+                .last_insert_rowid();
+        sqlx::query_as::<_, ShelfRow>("SELECT * FROM shelves WHERE id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
+    /// Own shelves only, with the count of *visible* books on each
+    /// (post-filter, so a shelf count cannot leak book existence after
+    /// access is revoked). `is_admin` only widens the book-visibility
+    /// test, never shelf ownership.
+    pub async fn list_shelves(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+    ) -> Result<Vec<ShelfWithCount>, StorageError> {
+        if is_admin {
+            sqlx::query_as::<_, ShelfWithCount>(
+                "SELECT s.id, s.uuid, s.user_id, s.name, s.shared,
+                        (SELECT COUNT(*) FROM shelf_books sb
+                          JOIN books b ON b.id = sb.book_id
+                         WHERE sb.shelf_id = s.id AND b.hidden = 0 AND EXISTS (
+                               SELECT 1 FROM book_files bf
+                                WHERE bf.book_id = b.id AND bf.status = 'present')) AS book_count
+                 FROM shelves s WHERE s.user_id = ? ORDER BY s.name, s.id",
+            )
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+        } else {
+            sqlx::query_as::<_, ShelfWithCount>(
+                "SELECT s.id, s.uuid, s.user_id, s.name, s.shared,
+                        (SELECT COUNT(*) FROM shelf_books sb
+                          JOIN books b ON b.id = sb.book_id
+                         WHERE sb.shelf_id = s.id AND b.hidden = 0 AND EXISTS (
+                               SELECT 1 FROM book_files bf
+                                 JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                                WHERE bf.book_id = b.id AND bf.status = 'present'
+                                  AND ca.user_id = ? AND ca.level IN ('read', 'write'))) AS book_count
+                 FROM shelves s WHERE s.user_id = ? ORDER BY s.name, s.id",
+            )
+            .bind(user_id)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+        }
+    }
+
+    pub async fn get_shelf(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        shelf_uuid: &str,
+    ) -> Result<Option<ShelfWithCount>, StorageError> {
+        let list = self.list_shelves(user_id, is_admin).await?;
+        Ok(list.into_iter().find(|s| s.uuid == shelf_uuid))
+    }
+
+    /// Visible books on an owned shelf, in shelf order. `None` when the
+    /// shelf is not the caller's (or does not exist): callers answer
+    /// both identically (404, never 403).
+    pub async fn visible_shelf_books(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        shelf_uuid: &str,
+    ) -> Result<Option<Vec<VisibleBookRow>>, StorageError> {
+        let shelf_id: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM shelves WHERE uuid = ? AND user_id = ?")
+                .bind(shelf_uuid)
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        let Some(shelf_id) = shelf_id else {
+            return Ok(None);
+        };
+        let rows = if is_admin {
+            sqlx::query_as(
+                "SELECT b.id, b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors
+                 FROM shelf_books sb
+                 JOIN books b ON b.id = sb.book_id
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 WHERE sb.shelf_id = ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                        WHERE bf.book_id = b.id AND bf.status = 'present')
+                 ORDER BY sb.position, b.title_sort, b.id",
+            )
+            .bind(shelf_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+        } else {
+            sqlx::query_as(
+                "SELECT b.id, b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors
+                 FROM shelf_books sb
+                 JOIN books b ON b.id = sb.book_id
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 WHERE sb.shelf_id = ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))
+                 ORDER BY sb.position, b.title_sort, b.id",
+            )
+            .bind(shelf_id)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+        };
+        Ok(Some(rows))
+    }
+
+    /// Add a visible book to an owned shelf (idempotent). The two
+    /// failure outcomes are returned distinctly here but callers must
+    /// answer both with the identical 404 (no existence oracle).
+    pub async fn add_book_to_shelf(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        shelf_uuid: &str,
+        book_uuid: &str,
+    ) -> Result<ShelfBookAdd, StorageError> {
+        let shelf_id: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM shelves WHERE uuid = ? AND user_id = ?")
+                .bind(shelf_uuid)
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        let Some(shelf_id) = shelf_id else {
+            return Ok(ShelfBookAdd::ShelfNotFound);
+        };
+        let Some(book) = self
+            .visible_book_detail(user_id, is_admin, book_uuid)
+            .await?
+        else {
+            return Ok(ShelfBookAdd::BookNotVisible);
+        };
+        sqlx::query(
+            "INSERT OR IGNORE INTO shelf_books (shelf_id, book_id, position)
+             SELECT ?, ?, COALESCE((SELECT MAX(position) FROM shelf_books WHERE shelf_id = ?), -1) + 1",
+        )
+        .bind(shelf_id)
+        .bind(book.id)
+        .bind(shelf_id)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(ShelfBookAdd::Added)
+    }
+
+    /// Remove a book from an owned shelf. Idempotent and oracle-free:
+    /// returns false only when the shelf is not the caller's; removing
+    /// a book that is not on the shelf (or does not exist at all) still
+    /// succeeds, so the response cannot probe invisible books.
+    pub async fn remove_book_from_shelf(
+        &self,
+        user_id: i64,
+        shelf_uuid: &str,
+        book_uuid: &str,
+    ) -> Result<bool, StorageError> {
+        let shelf_id: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM shelves WHERE uuid = ? AND user_id = ?")
+                .bind(shelf_uuid)
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        let Some(shelf_id) = shelf_id else {
+            return Ok(false);
+        };
+        sqlx::query(
+            "DELETE FROM shelf_books
+             WHERE shelf_id = ? AND book_id = (SELECT id FROM books WHERE uuid = ?)",
+        )
+        .bind(shelf_id)
+        .bind(book_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(true)
+    }
+
+    /// Delete an owned shelf (shelf_books cascade). False when the shelf
+    /// is not the caller's or does not exist.
+    pub async fn delete_shelf(&self, user_id: i64, shelf_uuid: &str) -> Result<bool, StorageError> {
+        let r = sqlx::query("DELETE FROM shelves WHERE uuid = ? AND user_id = ?")
+            .bind(shelf_uuid)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(r.rows_affected() > 0)
     }
 
     // ---- users ----
@@ -1519,6 +2318,93 @@ pub struct VisibleCoverRow {
     pub asset_path: String,
 }
 
+/// One search hit: the visible-book columns plus FTS rank + snippet.
+#[derive(Debug, Clone, FromRow)]
+pub struct SearchRow {
+    pub uuid: String,
+    pub title: String,
+    pub title_sort: String,
+    pub series_name: Option<String>,
+    pub series_index: Option<f64>,
+    pub publisher_name: Option<String>,
+    pub pubdate: Option<String>,
+    pub language: Option<String>,
+    pub source_rating: Option<i64>,
+    pub authors: Option<String>,
+    pub rank: f64,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct FacetCount {
+    pub name: String,
+    pub count: i64,
+}
+
+/// Facet aggregates over the whole post-filter search match set.
+#[derive(Debug, Clone, Default)]
+pub struct SearchFacets {
+    pub authors: Vec<FacetCount>,
+    pub series: Vec<FacetCount>,
+    pub languages: Vec<FacetCount>,
+    pub formats: Vec<FacetCount>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct MissingRow {
+    pub book_uuid: String,
+    pub title: String,
+    pub file_id: i64,
+    pub rel_path_raw: String,
+    pub missing_since: Option<String>,
+    pub collection_uuid: String,
+    pub collection_name: String,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct DuplicateFileRow {
+    pub book_uuid: String,
+    pub title: String,
+    pub file_id: i64,
+    pub rel_path_raw: String,
+    pub format: String,
+    pub collection_uuid: String,
+    pub collection_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DuplicateGroup {
+    pub content_hash: String,
+    pub book_count: i64,
+    pub files: Vec<DuplicateFileRow>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ShelfRow {
+    pub id: i64,
+    pub uuid: String,
+    pub user_id: i64,
+    pub name: String,
+    pub shared: bool,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ShelfWithCount {
+    pub id: i64,
+    pub uuid: String,
+    pub user_id: i64,
+    pub name: String,
+    pub shared: bool,
+    pub book_count: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShelfBookAdd {
+    Added,
+    ShelfNotFound,
+    BookNotVisible,
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct BookRow {
     pub id: i64,
@@ -2084,6 +2970,53 @@ impl<'c> Tx<'c> {
         .bind(publisher_id)
         .bind(language)
         .bind(description)
+        .bind(id)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Transactional variant of [`Db::patch_book_metadata`] (bulk edits
+    /// land atomically with their outbox audit event).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn patch_book_metadata(
+        &mut self,
+        id: i64,
+        title: &str,
+        title_sort: &str,
+        series: Option<&str>,
+        series_index: Option<f64>,
+        publisher: Option<&str>,
+        pubdate: Option<&str>,
+        language: Option<&str>,
+        description: Option<&str>,
+        source_rating: Option<i64>,
+    ) -> Result<(), StorageError> {
+        let series_id = match series {
+            Some(s) if !s.is_empty() => Some(self.ensure_series(s).await?),
+            _ => None,
+        };
+        let publisher_id = match publisher {
+            Some(p) if !p.is_empty() => Some(self.ensure_publisher(p).await?),
+            _ => None,
+        };
+        sqlx::query(
+            "UPDATE books SET title = ?, title_sort = ?, series_id = ?,
+                              series_index = ?, publisher_id = ?, pubdate = ?,
+                              language = ?, description = ?, source_rating = ?,
+                              updated_at = datetime('now')
+             WHERE id = ?",
+        )
+        .bind(title)
+        .bind(title_sort)
+        .bind(series_id)
+        .bind(series_index)
+        .bind(publisher_id)
+        .bind(pubdate)
+        .bind(language)
+        .bind(description)
+        .bind(source_rating)
         .bind(id)
         .execute(&mut *self.tx)
         .await
