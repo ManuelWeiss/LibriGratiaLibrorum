@@ -1362,8 +1362,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64",
  "clap",
  "futures-core",
+ "http-body-util",
  "libris-api",
  "libris-auth",
  "libris-calibre",
@@ -1375,6 +1377,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tempfile",
+ "time",
  "tokio",
  "toml",
  "tower",
