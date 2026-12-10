@@ -1,13 +1,14 @@
 # Implementation status
 
 Phases 0–1 are complete; the Phase 2 backend is substantially complete and
-the first Phase 3 slices (HTTP skeleton, auth endpoints) are merged. All code
+the first Phase 3 slices (HTTP skeleton, auth endpoints, book detail +
+downloads/covers + token auth) are merged. All code
 is on `main`, clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 103 tests passing (verified 2026-12-10:
+fmt-clean, with 113 tests passing (verified 2026-12-10:
 `cargo test --workspace`, `cargo clippy --workspace --all-targets --
 -D warnings`, `cargo fmt --check`, plus live end-to-end runs of
-`libris watch`, the HTTP skeleton, and the two-user auth flow —
-details below).
+`libris watch`, the HTTP skeleton, the two-user auth flow, and the
+book-detail/download/cover + bearer-token flow — details below).
 
 ## Phase 0 — Foundations (done)
 
@@ -159,11 +160,70 @@ Supporting changes: `auth` session helpers (`hash_session_secret`,
   leaked), wrong/unknown/disabled share one 401, logout 204 then 401,
   fixed-window limiter trips to 429 as configured.
 
+## Phase 3 — Book detail + downloads/covers + token auth (merged, reviewed)
+
+`crates/server/src/app.rs` extended again (same skeleton: `ApiDoc`,
+`problem+json`, header layers, `authenticated_user`):
+
+| Surface | Behaviour |
+|---|---|
+| `GET /api/v1/books/{uuid}` | Same visibility rule as the list in SQL (≥1 present file in a readable collection; hidden excluded). Adds `files`: only files the caller may read (basename only, never a path). Invisible and nonexistent uuids are a byte-identical 404 `not_found` (never 403) |
+| `GET /api/v1/books/{uuid}/files/{file_id}/download` | Per-file check on the exact `book_files` row in SQL: the file must belong to the book AND sit in a readable collection, else the identical 404 (cross-book `file_id` swaps and non-numeric ids included — IDOR-safe). MIME sniffed from content via `libris-formats` probes (never the extension; unknown → `application/octet-stream`), server-derived ASCII-sanitized `Content-Disposition` filename, `nosniff`, bytes streamed from the single fd opened descriptor-relative via `SecureCollectionFs` (never re-resolved by path; reading stops at the open-time length, plan §11). Authorized-but-missing-on-disk is 503 `file_unavailable` `problem+json` (documented choice: the DB says present, so absence is a server inconsistency, not a caller 404) |
+| `GET /api/v1/books/{uuid}/cover` | Matrix cover rule in SQL: served only when the `cover`/`orig` asset's `source_file_id` is a present file of this book in a collection the caller can read (NULL provenance ⇒ deny, strictly). Otherwise the identical 404. Bytes read from the content-addressed cache (`<data_dir>/cache/{64hex}.png`, name-shape validated before any path is built; read-only, never writes outside it) and verified as PNG before serving as `image/png`; missing/tampered cache file is 503 `file_unavailable` |
+| Bearer token auth (all protected routes) | `Authorization: Bearer libris_...` accepted alongside the session cookie via `libris-auth` (prefix+hash at rest, expiry, immediate revoke, disabled-owner check, throttled `last_used_at`; collection rights re-checked in SQL per request). A token without the `read` scope is out of scope ⇒ the identical 401 as every other token failure (invalid/expired/revoked), indistinguishable from the cookie failure. Stricter choice, documented in code: any presented `Authorization` header takes precedence over the cookie and a malformed/non-Bearer value fails closed as 401 (no silent cookie fallback); bearer `POST /auth/logout` is a 204 no-op (a token has no session to destroy; revocation stays with `libris token`) |
+
+Supporting changes: `storage` gained `visible_book_detail` /
+`visible_book_files` / `visible_book_file` / `visible_book_cover`
+(all filtering in SQL, same `EXISTS` policy as the list),
+`get_book_by_uuid`, `set_book_hidden`, and a `create_token` read-back
+that no longer hides already-expired rows; `server` gained
+`libris-formats` + `libris-collfs` deps (sniffing + fd streaming) and
+`futures-core` (chunk stream). No token issuance endpoint (CLI
+`libris token` owns that, unchanged).
+
+### Verification
+
+- 113 tests passing (2026-12-10): auth 7, calibre 6, cli 8, collfs 11,
+  core 2, formats 13, jobs 4, scanner 19, server 31, storage 10; zero
+  clippy warnings, fmt clean. New tests (server, two-user fixture
+  with real on-disk files): detail 404 byte-identical for
+  invisible/nonexistent/hidden; cross-book `file_id` swap,
+  wrong-collection file, nonexistent and non-numeric `file_id` all
+  byte-identical to the detail 404; download MIME sniffed with the
+  extension lying in both directions (`.epub` name with MOBI bytes,
+  `.mobi` name with EPUB bytes); missing-on-disk download 503;
+  cover denied when its only source is inaccessible (allowed for the
+  source owner and for admin), missing cache file 503; bearer happy
+  path on `/me`, list, detail, download, cover (bytes identical to
+  cookie) + bearer logout no-op keeps the token valid; garbage,
+  expired, revoked, write-only-scope, and empty bearer values all
+  byte-identical 401 on every protected route (incl. bad-bearer +
+  good-cookie precedence and disabled-owner tokens); OpenAPI now
+  contains the three new paths.
+- Live server run: scan-generated library (real EPUBs with covers),
+  bob cookie — detail 200 with only his file, alice book / nonexistent
+  detail both 404 identical, alice-file download and cross-book swap
+  both 404, own download 200 `application/epub+zip` +
+  `attachment; filename="bob.epub"` (bytes = the scanned EPUB, valid
+  zip), own cover 200 `image/png` (82-byte PNG), alice cover as bob
+  404; `Authorization: Bearer` read token — `/me`, detail, download
+  and cover 200 with bytes identical to the cookie flow,
+  write-only-scope and `--expires-days 0` tokens 401, garbage 401,
+  revoked token (`libris token revoke 1`) 401 on the very next
+  request, unauthenticated detail/cover/download 401, `/openapi.json`
+  lists all three new paths.
+- Review gate before merge: full `app.rs` + `storage`/`auth` diffs read
+  (path params never reach the filesystem except through
+  `SecureCollectionFs` with DB-stored raw/norm pairs; cover cache name
+  shape-checked before joining; no secret/cookie/token logging; SQL
+  static + parameterized); gates re-run locally (113/0); live
+  two-user run as above.
+
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-Proposed next slice: book detail + per-file download/cover checks (matrix
-rows §7) and token auth behind the same SQL policy, then the rest of the
-matrix. Frontend + Docker after.
+Proposed next slice: the rest of the §7 matrix through the HTTP layer
+(search/facets, shelves/user state, missing + duplicate listings,
+metadata edit/bulk with per-object checks), then frontend + Docker.
 
 ## Deferred
 

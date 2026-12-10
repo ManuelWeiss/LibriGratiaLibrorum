@@ -310,6 +310,201 @@ impl Db {
         }
     }
 
+    /// Book detail visible to the actor: same rule as [`Self::list_visible_books`]
+    /// (≥1 `present` file in a readable collection; hidden excluded), narrowed
+    /// to one `uuid`. `None` means invisible *or* nonexistent — callers must
+    /// answer both identically (404, never 403).
+    pub async fn visible_book_detail(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        book_uuid: &str,
+    ) -> Result<Option<VisibleBookRow>, StorageError> {
+        if is_admin {
+            sqlx::query_as(
+                "SELECT b.id, b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors
+                 FROM books b
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 WHERE b.uuid = ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                        WHERE bf.book_id = b.id AND bf.status = 'present')",
+            )
+            .bind(book_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+        } else {
+            sqlx::query_as(
+                "SELECT b.id, b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors
+                 FROM books b
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 WHERE b.uuid = ? AND b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
+            )
+            .bind(book_uuid)
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+        }
+    }
+
+    /// Present files of one book that the actor may read (same per-file rule
+    /// as the download endpoint), ordered by file id.
+    pub async fn visible_book_files(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        book_id: i64,
+    ) -> Result<Vec<VisibleBookFileRow>, StorageError> {
+        if is_admin {
+            sqlx::query_as::<_, VisibleBookFileRow>(
+                "SELECT bf.id, bf.format, bf.size, bf.rel_path_raw
+                 FROM book_files bf
+                 WHERE bf.book_id = ? AND bf.status = 'present'
+                 ORDER BY bf.id",
+            )
+            .bind(book_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+        } else {
+            sqlx::query_as::<_, VisibleBookFileRow>(
+                "SELECT bf.id, bf.format, bf.size, bf.rel_path_raw
+                 FROM book_files bf
+                 JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                 WHERE bf.book_id = ? AND bf.status = 'present'
+                   AND ca.user_id = ? AND ca.level IN ('read', 'write')
+                 ORDER BY bf.id",
+            )
+            .bind(book_id)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+        }
+    }
+
+    /// One exact `book_files` row the actor may download: the file must
+    /// belong to the (non-hidden) book named by `book_uuid`, be `present`,
+    /// and sit in a collection the actor can read. Cross-book `file_id`
+    /// values and files in unreadable collections both yield `None`, so a
+    /// swapped id is indistinguishable from a nonexistent one (IDOR-safe).
+    pub async fn visible_book_file(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        book_uuid: &str,
+        file_id: i64,
+    ) -> Result<Option<VisibleDownloadRow>, StorageError> {
+        if is_admin {
+            sqlx::query_as(
+                "SELECT bf.id AS file_id, bf.book_id, bf.collection_id,
+                        bf.rel_path_raw, bf.rel_path_norm, bf.format, bf.size,
+                        c.root_path, c.follow_symlinks
+                 FROM books b
+                 JOIN book_files bf ON bf.book_id = b.id
+                 JOIN collections c ON c.id = bf.collection_id
+                 WHERE b.uuid = ? AND b.hidden = 0 AND bf.id = ?
+                   AND bf.status = 'present'",
+            )
+            .bind(book_uuid)
+            .bind(file_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+        } else {
+            sqlx::query_as(
+                "SELECT bf.id AS file_id, bf.book_id, bf.collection_id,
+                        bf.rel_path_raw, bf.rel_path_norm, bf.format, bf.size,
+                        c.root_path, c.follow_symlinks
+                 FROM books b
+                 JOIN book_files bf ON bf.book_id = b.id
+                 JOIN collections c ON c.id = bf.collection_id
+                 WHERE b.uuid = ? AND b.hidden = 0 AND bf.id = ?
+                   AND bf.status = 'present'
+                   AND EXISTS (SELECT 1 FROM collection_access ca
+                                WHERE ca.collection_id = bf.collection_id
+                                  AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
+            )
+            .bind(book_uuid)
+            .bind(file_id)
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+        }
+    }
+
+    /// Cover of one book the actor may read (matrix §7 cover rule): a
+    /// `cover`/`orig` asset whose `source_file_id` names a `present` file
+    /// of this book in a collection the actor can read. Assets with no
+    /// provenance (`source_file_id IS NULL`) or a provenance file the
+    /// caller cannot read yield `None`, even when the book itself is
+    /// visible via another file.
+    pub async fn visible_book_cover(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        book_uuid: &str,
+    ) -> Result<Option<VisibleCoverRow>, StorageError> {
+        if is_admin {
+            sqlx::query_as(
+                "SELECT ba.book_id, ba.path AS asset_path
+                 FROM books b
+                 JOIN book_assets ba ON ba.book_id = b.id
+                 WHERE b.uuid = ? AND b.hidden = 0
+                   AND ba.kind = 'cover' AND ba.variant = 'orig'
+                   AND ba.source_file_id IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM book_files bf
+                                WHERE bf.id = ba.source_file_id
+                                  AND bf.book_id = b.id AND bf.status = 'present')",
+            )
+            .bind(book_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+        } else {
+            sqlx::query_as(
+                "SELECT ba.book_id, ba.path AS asset_path
+                 FROM books b
+                 JOIN book_assets ba ON ba.book_id = b.id
+                 WHERE b.uuid = ? AND b.hidden = 0
+                   AND ba.kind = 'cover' AND ba.variant = 'orig'
+                   AND ba.source_file_id IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM book_files bf
+                                WHERE bf.id = ba.source_file_id
+                                  AND bf.book_id = b.id AND bf.status = 'present'
+                                  AND EXISTS (SELECT 1 FROM collection_access ca
+                                               WHERE ca.collection_id = bf.collection_id
+                                                 AND ca.user_id = ?
+                                                 AND ca.level IN ('read', 'write')))",
+            )
+            .bind(book_uuid)
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)
+        }
+    }
+
     // ---- users ----
 
     pub async fn create_user(
@@ -488,8 +683,14 @@ impl Db {
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
-        self.get_token_by_prefix(prefix)
-            .await?
+        // Read back without the expiry filter `get_token_by_prefix`
+        // applies: inserting an already-expired token must still
+        // return its row (authentication filters expiry separately).
+        sqlx::query_as::<_, TokenRow>("SELECT * FROM api_tokens WHERE prefix = ?")
+            .bind(prefix)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
             .ok_or_else(|| StorageError::Corrupt("token vanished after insert".to_string()))
     }
 
@@ -724,6 +925,15 @@ impl Db {
             .ok_or_else(|| StorageError::NotFound(format!("book id {id}")))
     }
 
+    pub async fn get_book_by_uuid(&self, uuid: &str) -> Result<BookRow, StorageError> {
+        sqlx::query_as::<_, BookRow>("SELECT * FROM books WHERE uuid = ?")
+            .bind(uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| StorageError::NotFound(format!("book uuid {uuid}")))
+    }
+
     /// Rescan metadata refresh: files are the source of truth in Phase 1
     /// (no user edits exist yet to protect).
     #[allow(clippy::too_many_arguments)]
@@ -763,6 +973,18 @@ impl Db {
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Soft-hide / unhide a book (lifecycle delete is a hide; hidden
+    /// books are excluded from every visible-book query).
+    pub async fn set_book_hidden(&self, book_id: i64, hidden: bool) -> Result<(), StorageError> {
+        sqlx::query("UPDATE books SET hidden = ?, updated_at = datetime('now') WHERE id = ?")
+            .bind(hidden)
+            .bind(book_id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
         Ok(())
     }
 
@@ -1264,6 +1486,37 @@ pub struct VisibleBookRow {
     pub language: Option<String>,
     pub source_rating: Option<i64>,
     pub authors: Option<String>,
+}
+
+/// One readable present file of a visible book (detail file list).
+#[derive(Debug, Clone, FromRow)]
+pub struct VisibleBookFileRow {
+    pub id: i64,
+    pub format: String,
+    pub size: i64,
+    pub rel_path_raw: String,
+}
+
+/// One downloadable file row plus its collection's on-disk root.
+#[derive(Debug, Clone, FromRow)]
+pub struct VisibleDownloadRow {
+    pub file_id: i64,
+    pub book_id: i64,
+    pub collection_id: i64,
+    pub rel_path_raw: String,
+    pub rel_path_norm: String,
+    pub format: String,
+    pub size: i64,
+    pub root_path: String,
+    pub follow_symlinks: bool,
+}
+
+/// Cover asset the actor may read (`asset_path` is the content-addressed
+/// cache file name under `<data_dir>/cache`, never a server path).
+#[derive(Debug, Clone, FromRow)]
+pub struct VisibleCoverRow {
+    pub book_id: i64,
+    pub asset_path: String,
 }
 
 #[derive(Debug, Clone, FromRow)]

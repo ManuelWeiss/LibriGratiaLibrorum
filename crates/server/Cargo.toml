@@ -26,6 +26,9 @@ libris-api.workspace = true
 libris-storage.workspace = true
 libris-auth.workspace = true
 libris-core.workspace = true
+libris-formats.workspace = true
+libris-collfs.workspace = true
+futures-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
