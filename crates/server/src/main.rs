@@ -1,3 +1,4 @@
+mod app;
 mod config;
 
 use clap::Parser;
@@ -6,7 +7,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Debug, Parser)]
 #[command(
     name = "libris-server",
-    about = "LibrisGratiaLibris server (Phase 0: config check only)"
+    about = "LibrisGratiaLibris server (Phase 3 first slice: /healthz, /readyz, /openapi.json)"
 )]
 struct Args {
     /// Path to TOML config file.
@@ -34,10 +35,11 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    // Phase 1+ binds axum here. Phase 0 proves config + wiring compile.
-    println!(
-        "libris-server {} (Phase 0 skeleton — HTTP binds in Phase 1+)",
-        env!("CARGO_PKG_VERSION")
-    );
+
+    let state = app::AppState::new(cfg.data_dir.clone());
+    let router = app::build_router(state);
+    let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
+    tracing::info!(addr = %listener.local_addr()?, "listening");
+    axum::serve(listener, router).await?;
     Ok(())
 }
