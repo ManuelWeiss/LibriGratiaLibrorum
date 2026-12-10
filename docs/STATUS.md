@@ -1,9 +1,11 @@
 # Implementation status
 
-Phases 0–2 are complete. All code is on `main`, clippy-clean under
-`-D warnings`, fmt-clean, with 68 tests passing (verified 2026-12-10:
+Phases 0–1 are complete; the Phase 2 backend is substantially complete.
+All code is on `main`, clippy-clean under `-D warnings` (zero warnings),
+fmt-clean, with 79 tests passing (verified 2026-12-10:
 `cargo test --workspace`, `cargo clippy --workspace --all-targets --
--D warnings`, `cargo fmt --check`).
+-D warnings`, `cargo fmt --check`, plus a live `libris watch` end-to-end
+run: new file picked up, scan converged, SIGTERM exited cleanly).
 
 ## Phase 0 — Foundations (done)
 
@@ -59,24 +61,39 @@ Delivered on `main` via `opencode/*` branches (reviewed and merged:
 | `scanner` | Commits via `Tx`, outbox events emitted on commit |
 | `jobs` | Lease-based job worker with heartbeats |
 | `cli` | Admin commands: `user`, `token`, `share`, `scan`, `worker`, `search` |
-| `calibre` | New `libris-calibre` crate: reads an existing Calibre library's `metadata.db` strictly read-only, fills empty fields of already-scanned books, locked-field support. Never writes into the Calibre library |
+| `calibre` | New `libris-calibre` crate: reads an existing Calibre library's `metadata.db` strictly read-only, fills empty fields of already-scanned books, locked-field semantics. Never writes into the Calibre library |
+| `watch` (`scanner`) | `watch.rs`: debounced `notify` watcher + optional scheduled rescan (`libris watch COLLECTION [--settle-secs 1..300] [--rescan-every-hours 1..168]`), root-relative path filtering (cache/hidden/temp ignored), Ctrl-C + SIGTERM shutdown; 11 new tests incl. live notify round-trip |
 | CI | `cargo-deny` fixed: MIT/Apache-2.0 license texts, versioned path deps, license allow list |
 
 ### Verification
 
-- 68 tests passing across the workspace: auth 5, calibre 6, cli 7,
-  collfs 11, core 2, formats 13, jobs 4, scanner 9, server 1, storage 10.
-- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- 79 tests passing across the workspace: auth 5, calibre 6, cli 8,
+  collfs 11, core 2, formats 13, jobs 4, scanner 19, server 1, storage 10
+  (counts taken from the suite's own result lines, 2026-12-10).
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean, zero warnings.
 - `cargo fmt --check`: clean.
-- Minor: `notify` / `notify-debouncer-mini` workspace deps are currently
-  unused (warning only; file-watching lands in a later phase).
+- Review gate on the watcher branch before merge: full `watch.rs` read,
+  gates re-run locally, plus a real end-to-end run of `libris watch`
+  (new EPUB picked up live, scan converged to zero, SIGTERM → `watch
+  stopped`, exit 0).
+
+### Phase 2 remaining (checked against `docs/implementation-plan.md` §6)
+
+- Move/copy service + `move_files` job (§2.2, plan item 11) — not started.
+- Lifecycle semantics (§11: delete/merge/split/upload/job-cancel rules,
+  plan item 9) — not implemented.
+- Login hardening (per-IP + per-account rate limiting, enumeration-safe
+  failure path, plan item 3) — not present; needed before login is exposed
+  over HTTP.
+- Exit gate (authz-matrix integration tests per endpoint, kill-9
+  fault-injection) — blocked on the HTTP layer, moves to Phase 3.
 
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-- HTTP API routers (`api` crate currently holds shared DTOs only:
-  `Health`, `ApiError`).
-- Server binds beyond `--check-config`.
-- Frontend (JS) + Docker deployment.
+First slice (dispatched to OpenCode): HTTP server skeleton — axum-based
+bind reusing the validated config, `GET /healthz` + `/readyz` (DB check),
+security headers per plan §8.2, problem+json errors, utoipa OpenAPI
+scaffold. Later slices: full API per matrix §7, frontend, Docker.
 
 ## Deferred
 
