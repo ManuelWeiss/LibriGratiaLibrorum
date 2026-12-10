@@ -1,12 +1,13 @@
 # Implementation status
 
 Phases 0–1 are complete; the Phase 2 backend is substantially complete and
-the first Phase 3 slice (HTTP skeleton) is merged. All code is on `main`
-(local, push pending), clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 89 tests passing (verified 2026-12-10:
+the first Phase 3 slices (HTTP skeleton, auth endpoints) are merged. All code
+is on `main`, clippy-clean under `-D warnings` (zero warnings),
+fmt-clean, with 103 tests passing (verified 2026-12-10:
 `cargo test --workspace`, `cargo clippy --workspace --all-targets --
--D warnings`, `cargo fmt --check`, plus live end-to-end runs of both
-`libris watch` and the HTTP server, details below).
+-D warnings`, `cargo fmt --check`, plus live end-to-end runs of
+`libris watch`, the HTTP skeleton, and the two-user auth flow —
+details below).
 
 ## Phase 0 — Foundations (done)
 
@@ -119,7 +120,7 @@ no migrations); new deps via workspace (`axum`, `tower-http`, `utoipa`, `tower`)
   incl. errors, generic 503 detail, read-only probe (per-request pool open is
   a known inefficiency, fine for the skeleton).
 
-## Phase 3 — Auth endpoints + first authorized reads (branch `opencode/auth-endpoints`)
+## Phase 3 — Auth endpoints + first authorized reads (merged, reviewed)
 
 `crates/server/src/app.rs` extended (skeleton kept: `ApiDoc`,
 `problem+json`, header layers):
@@ -151,6 +152,12 @@ Supporting changes: `auth` session helpers (`hash_session_secret`,
   SameSite=Lax` cookie; `/me`, `/collections` (only bob-priv),
   `/books` (`total: 1`) 200; logout 204 clears cookie; `/me` 401 after;
   6 rapid failures trip 429 `rate_limited` + `Retry-After`.
+- Review gate before merge: full `app.rs` + `auth`/`storage` diffs read
+  (rate limiter bounded, SQL static + parameterized, sessions fail closed
+  on NULL absolute, no secret logging); gates re-run locally (103/0);
+  live two-user run — bob sees only `bob-priv`/`Bob Only` (no `root_path`
+  leaked), wrong/unknown/disabled share one 401, logout 204 then 401,
+  fixed-window limiter trips to 429 as configured.
 
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
