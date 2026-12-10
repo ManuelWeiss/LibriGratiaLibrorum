@@ -293,7 +293,7 @@ Audit uses the existing transactional outbox (`book.metadata_edited` /
   groups, admin sees the pair), shelf isolation + bulk 422 with zero
   writes verified.
 
-## Phase 3 — OPDS 1.2 + SSE realtime (this branch)
+## Phase 3 — OPDS 1.2 + SSE realtime (merged, reviewed)
 
 New modules `crates/server/src/opds.rs` + `crates/server/src/events.rs`
 (touching `build_router` only to mount routes; `ApiDoc` gains the three
@@ -385,9 +385,11 @@ here.
   read (SQL static + parameterized, no new authz path — links resolve
   through the existing handlers, XML escaped, Basic never logged,
   payloads ids-only with `from`/`to` stripped, SSE never claims/acks
-  the outbox); gates re-run locally (127/0); live two-user run as above
-  — isolation holds in both directions (bob sees no alice books,
-  alice's edit never reaches bob's stream).
+  the outbox); gates re-run locally (127/0); live two-user run —
+  bob's feed shows only `bob-priv`, cross-user acquisition 404,
+  Basic works with TLS-terminated config and 401s without it while
+  Bearer still passes, bob's 25 s stream carries only a heartbeat
+  while alice's edit lands (suppression verified live).
 
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
