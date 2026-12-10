@@ -4,6 +4,8 @@
 //! Crash recovery is by idempotent re-scan: every committed row is atomic,
 //! so a re-run converges without losing book identity.
 
+pub mod watch;
+
 use blake3::Hasher;
 use libris_collfs::{FsError, RelativePath, SecureCollectionFs, open_collection};
 use libris_core::FileFormat;
