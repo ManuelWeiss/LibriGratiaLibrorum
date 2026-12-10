@@ -3,6 +3,7 @@
 use clap::{Parser, Subcommand};
 use libris_core::CollectionMode;
 use libris_jobs::{HandlerError, JobHandler, JobKind, JobOutcome, Worker, idempotency_key};
+use libris_scanner::watch::{WatchOptions, Watcher};
 use libris_scanner::{ScanOutcome, ScanReport};
 use libris_storage::{Db, JobRow, MemberRow, SearchHit, TokenRow, UserRow};
 use std::path::{Path, PathBuf};
@@ -42,6 +43,14 @@ enum Cmd {
         deep: bool,
         #[arg(long, default_value_t = false)]
         enqueue: bool,
+    },
+    /// Watch a collection and rescan it when files change.
+    Watch {
+        collection: String,
+        #[arg(long = "settle-secs", default_value_t = 5)]
+        settle_secs: u64,
+        #[arg(long = "rescan-every-hours")]
+        rescan_every_hours: Option<u64>,
     },
     /// Probe and parse a single file, printing metadata as JSON.
     Inspect { file: String },
@@ -416,6 +425,66 @@ async fn share_list(db: &Db, data_dir: &Path, collection: &str) -> anyhow::Resul
     Ok(members)
 }
 
+async fn watch_cmd(
+    db: &Db,
+    data_dir: &Path,
+    collection: &str,
+    settle_secs: u64,
+    rescan_every_hours: Option<u64>,
+) -> anyhow::Result<()> {
+    if !(1..=300).contains(&settle_secs) {
+        anyhow::bail!("--settle-secs must be between 1 and 300, got {settle_secs}");
+    }
+    let rescan = match rescan_every_hours {
+        Some(0) | None => None,
+        Some(h) if h <= 168 => Some(h),
+        Some(h) => anyhow::bail!("--rescan-every-hours must be between 1 and 168, got {h}"),
+    };
+    let opts = WatchOptions {
+        settle_secs,
+        rescan_every_hours: rescan,
+        cache_dir: data_dir.join("cache"),
+    };
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let mut handle = tokio::spawn(Watcher::run(db.clone(), collection.to_string(), opts, rx));
+    tokio::select! {
+        _ = wait_for_shutdown_signal() => {
+            let _ = tx.send(true);
+            handle.await??;
+            println!("watch stopped");
+        }
+        res = &mut handle => {
+            // The watcher finished before any signal (e.g. an unknown
+            // collection): propagate its error instead of waiting for a
+            // shutdown that will never arrive.
+            res??;
+        }
+    }
+    Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+                return;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 async fn scan_inline(
     db: &Db,
     data_dir: &Path,
@@ -619,6 +688,20 @@ fn main() -> anyhow::Result<()> {
             } else {
                 rt().block_on(scan_inline(&db, dir.as_path(), &collection, deep))?;
             }
+        }
+        Cmd::Watch {
+            collection,
+            settle_secs,
+            rescan_every_hours,
+        } => {
+            let db = open_db(&dir)?;
+            rt().block_on(watch_cmd(
+                &db,
+                dir.as_path(),
+                &collection,
+                settle_secs,
+                rescan_every_hours,
+            ))?;
         }
         Cmd::Inspect { file } => {
             use libris_formats::{FormatHandler, ParseLimits};
@@ -1095,6 +1178,21 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn watch_cmd_validates_bounds() {
+        let (_dir, db, data_dir) = test_db().await;
+        assert!(watch_cmd(&db, &data_dir, "main", 0, None).await.is_err());
+        assert!(watch_cmd(&db, &data_dir, "main", 301, None).await.is_err());
+        assert!(
+            watch_cmd(&db, &data_dir, "main", 5, Some(169))
+                .await
+                .is_err()
+        );
+        // Valid bounds reach run(), which fails fast on the unknown
+        // collection instead of blocking on a signal.
+        assert!(watch_cmd(&db, &data_dir, "ghost", 5, None).await.is_err());
     }
 
     #[test]
