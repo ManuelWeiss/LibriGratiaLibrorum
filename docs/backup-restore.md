@@ -56,13 +56,20 @@ the image tag it was taken under so rollback = restore + previous image.
 docker compose stop libris
 
 # 2. Wipe the data volume's db files (keep backups + config).
-#    Named volume: docker run --rm -v libris-data:/data <image> rm -f ...
+#    Named volume (the image ENTRYPOINT passes args to libris-server, so
+#    file ops need --entrypoint /bin/sh; default user is libris/10001,
+#    which owns /data):
+docker run --rm -v libris-data:/data --entrypoint /bin/sh <image> \
+  -c 'rm -f /data/db.sqlite /data/db.sqlite-wal /data/db.sqlite-shm; rm -rf /data/cache'
 #    Bind mount: rm on the host path.
-rm -f /data/db.sqlite /data/db.sqlite-wal /data/db.sqlite-shm
 
 # 3. Copy the snapshot back, lockdown perms.
-cp /path/to/db-*.sqlite /data/db.sqlite
-chmod 0600 /data/db.sqlite
+#    Named volume (restore from the on-volume copy left by the backup step,
+#    which writes /data/backups/db-<date>.sqlite — name the exact file):
+docker run --rm -v libris-data:/data --entrypoint /bin/sh <image> \
+  -c 'cp /data/backups/db-<date>.sqlite /data/db.sqlite; chmod 0600 /data/db.sqlite'
+#    Bind mount: cp /path/to/db-*.sqlite /data/db.sqlite && chmod 0600 /data/db.sqlite
+#    (the restored files must end up owned by uid 10001, the image user).
 
 # 4. Verify integrity, then boot + rescan (expect zero deltas).
 docker compose run --rm --entrypoint libris libris --data-dir /data reindex
@@ -98,8 +105,10 @@ against the release build — identical commands). The same drill was also
 run inside a bookworm (`debian:bookworm-slim`) rootfs with the runtime-stage
 contents copied in (binaries at `/usr/local/bin`, entrypoint, `/data`,
 read-only collection tree), proving glibc parity with what
-`docker build` ships. Both runs green, 2026-12-10, branch
-`opencode/docker-image`.
+`docker build` ships, and against the real `docker build` image (named
+`/data` volume, `:ro` collection mount, published port via the explicit
+`LIBRIS_BIND_ADDR=0.0.0.0:8080` opt-in). All runs green, 2026-12-10,
+branch `opencode/docker-image`.
 
 Bookworm-rootfs run (verbatim; collection mounted with `chmod 555` +
 read-only files, scan/backup/restore/serve all operate under it):
@@ -161,10 +170,62 @@ scan main: Completed gen=3 added=0 updated=0 moved=0 restored=0 missing=0
 DRILL GREEN
 ```
 
-Docker daemon was unavailable in the drill sandbox (no container runtime),
-so the builder stage was validated by running its exact command natively
-(`cargo build --release --locked`, 8m11s, exit 0) and the runtime stage by
-the rootfs run above. Confirm with a real daemon via
-`docker build . && docker run --rm <image> --check-config` (see
-`docs/deployment.md`); the image's `HEALTHCHECK` (`/healthz`) is the same
-endpoint exercised in both runs.
+Real-Docker run (`docker build -t librisgratialibris:latest .` exit 0,
+171MB image; boot + restore against the shipped image with a named
+`/data` volume and a `chmod 555` collection tree mounted `:ro`):
+
+```text
+### 1. seed 3 small EPUBs, freeze collection tree read-only (555/444)
+dr-xr-xr-x 3 opencode opencode 100 Dec 10 23:54 /tmp/opencode/docker-drill/lib
+-r--r--r-- 1 opencode opencode 1532 Dec 10 23:54 book1.epub
+### 2. register readonly collection + scan (expect added=3)
+added collection main (01a26260-e737-7076-b38b-6753f26e153c)
+scan main: Completed gen=1 added=3 updated=0 moved=0 restored=0 missing=0
+### 3. rescan converges to zero (also: scan of a 555 tree writes nothing)
+scan main: Completed gen=2 added=0 updated=0 moved=0 restored=0 missing=0
+### 4. create admin user
+first user: granted admin
+user drilladmin id=1 uuid=01a26260-ecf3-74ea-9d2d-a983ca42ff6d role=admin
+### 5. boot server container (published port needs explicit 0.0.0.0 bind opt-in)
+GET /healthz -> {"status":"ok","version":"0.1.0"}
+GET /readyz  -> {"status":"ok","version":"0.1.0"}
+container: libris-drill status=Up Less than a second (health: starting) ports=127.0.0.1:18080->8080/tcp
+health=healthy user=libris
+### 6. login + /me
+{"username":"drilladmin","role":"admin","display_name":null}
+### 7. stop server, backup (checkpoint + copy), copy snapshot off-volume
+backup written to /data/backups/db-2026-12-10.sqlite
+-rw-r--r-- 1 libris libris 278528 Dec 10 23:54 db-2026-12-10.sqlite
+-rw-r--r-- 1 libris libris 278528 Dec 10 23:54 /out/backup.sqlite
+### 8. wipe db files + cache, restore, verify
+-rw------- 1 libris libris 278528 Dec 10 23:54 /data/db.sqlite
+integrity_check: ok
+scan main: Completed gen=3 added=0 updated=0 moved=0 restored=0 missing=0
+1 drilladmin admin disabled=false
+### 9. reboot container on restored DB, /healthz + login intact
+GET /healthz -> {"status":"ok","version":"0.1.0"}
+{"username":"drilladmin","role":"admin","display_name":null}
+DOCKER DRILL GREEN
+```
+
+(Step 7 uses the documented `/data/backups/db-<date>.sqlite` path on a
+fresh volume — it succeeds only because `libris backup` creates missing
+parent dirs; before that fix it failed with `Error: No such file or
+directory`, which the Docker drill caught and the fix resolved.)
+
+Image checks around that run: `docker run --rm <image> --check-config`
+prints `config ok: bind=127.0.0.1:8080 data_dir=/data` (exit 0, also the
+build-smoke line); the runtime fs contains only
+`/usr/local/bin/libris`, `/usr/local/bin/libris-server`, and
+`docker-entrypoint.sh` (no sources, no `/src`); the container process
+runs as uid 10001 (`docker exec <c> id` →
+`uid=10001(libris)`); the `HEALTHCHECK` (`curl -fsS
+http://127.0.0.1:8080/healthz`) reports `healthy`, and `/proc/net/tcp`
+inside the container shows the sole listener as `127.0.0.1:8080` — with
+the default loopback bind a published port therefore yields no HTTP
+response from the host (connection reset by the port proxy), exactly as
+documented in `docs/deployment.md`. The entrypoint's auto-config was
+verified both ways: with a `/data/config.toml:ro` mounted it is picked up
+and an invalid config fails validation (`Error: trusted_proxies is set but
+base_url is missing`, exit 1); without it, `--check-config` passes on
+defaults + `LIBRIS_` env.

@@ -291,7 +291,7 @@ Audit uses the existing transactional outbox (`book.metadata_edited` /
   groups, admin sees the pair), shelf isolation + bulk 422 with zero
   writes verified.
 
-## Phase 3 — Docker image + backup/restore drill (this branch, pending merge)
+## Phase 3 — Docker image + backup/restore drill (this branch, pending merge — real-Docker verified)
 
 Shippable backend container, plan §§10.3, 8.6 (`Dockerfile`,
 `docker-compose.example.yml`, `docs/deployment.md`,
@@ -305,24 +305,35 @@ Shippable backend container, plan §§10.3, 8.6 (`Dockerfile`,
 
 ### Verification
 
-- No Rust changes on this branch: only new docs/Docker files + `STATUS.md`
-  / `.gitignore` touched; cargo gates re-run unchanged (118 tests,
-  fmt/clippy green — see branch CI).
-- `cargo build --release --locked` green (8m11s) — the Dockerfile builder
-  command verbatim; runtime glibc parity proven by running the shipped
-  binaries inside an actual `debian:bookworm-slim` layer (`ldd` resolves on
-  bookworm `libc.so.6`/`libm`), with the full drill below green under that
-  rootfs (Docker daemon unavailable in the drill sandbox — confirm with a
-  real `docker build` per `docs/deployment.md`).
+- One Rust change on this branch: `libris backup` now creates missing
+  parent dirs of its output path (the Docker drill caught the documented
+  `/data/backups/db-<date>.sqlite` procedure failing on a fresh volume with
+  `Error: No such file or directory`; `std::fs::copy` does not create
+  parents). Dockerfile/CLI/docs otherwise only. Cargo gates re-run after
+  the fix, 2026-12-10: 118 tests, fmt/clippy green; the native drill
+  (`scripts/backup-restore-drill.sh`) is green as well (fix is additive —
+  it only creates parents that were missing), and the Docker drill below
+  was rerun green against the rebuilt image, which contains the fix.
+- Real `docker build -t librisgratialibris:latest .` green (exit 0, 171MB;
+  builder `cargo build --release --locked` 9m41s in-image). Image checks:
+  build-smoke `--check-config` prints `config ok: bind=127.0.0.1:8080
+  data_dir=/data`; runtime fs holds only `libris` + `libris-server` +
+  entrypoint (no sources/`/src`); container process uid 10001 (`libris`);
+  `HEALTHCHECK` reports `healthy`; sole in-container listener is
+  `127.0.0.1:8080` (published port gets no host HTTP response under the
+  loopback default — the documented opt-in is
+  `LIBRIS_BIND_ADDR=0.0.0.0:8080`); entrypoint auto-picks
+  `/data/config.toml` (invalid file fails validation, exit 1).
 - Drill (seed 3 EPUBs → collection-add readonly → scan `added=3` →
   rescan zeros → `/healthz`+`/readyz` 200 → login+`/me` → backup → wipe
   `db.sqlite`+`cache` → restore → `reindex` `integrity_check: ok` → rescan
   `added=0 updated=0 moved=0 restored=0 missing=0` → users intact →
   reboot → `/healthz` 200 + login intact): green natively
-  (`scripts/backup-restore-drill.sh`) and inside the bookworm rootfs
-  (ran against a `chmod 555` read-only collection tree; transcripts in
+  (`scripts/backup-restore-drill.sh`), inside the bookworm rootfs, and
+  against the real Docker image (named `/data` volume, `:ro` collection
+  mount, snapshot copied off-volume; transcripts in
   `docs/backup-restore.md`).
-- Readonly-collection proof: rescan of a `chmod a-w` tree returns zeros,
+- Readonly-collection proof: rescan of a `chmod 555` tree returns zeros,
   exit 0 (server never writes into collections).
 
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)

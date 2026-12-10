@@ -755,6 +755,11 @@ fn main() -> anyhow::Result<()> {
             rt().block_on(db.pool().close());
             let src = dir.join("db.sqlite");
             let dst = PathBuf::from(&out);
+            if let Some(parent) = dst.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
             std::fs::copy(&src, &dst)?;
             for suffix in ["-wal", "-shm"] {
                 let s = PathBuf::from(format!("{}{suffix}", src.display()));
