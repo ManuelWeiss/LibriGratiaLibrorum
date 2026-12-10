@@ -182,6 +182,134 @@ impl Db {
         .map_err(db_err)
     }
 
+    /// Collections the actor may read, with the access level and a
+    /// post-filter book count (present files in that collection only).
+    /// Admins see every collection as `write`; other users see only rows
+    /// in `collection_access`. Filtering is in SQL.
+    pub async fn visible_collections(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+    ) -> Result<Vec<VisibleCollection>, StorageError> {
+        if is_admin {
+            sqlx::query_as::<_, VisibleCollection>(
+                "SELECT c.id, c.uuid, c.name, c.root_path, c.mode, c.follow_symlinks,
+                        c.scan_interval_secs, c.settings_json, c.owner_user_id,
+                        c.created_at,
+                        'write' AS level,
+                        (SELECT COUNT(DISTINCT bf.book_id)
+                           FROM book_files bf
+                          WHERE bf.collection_id = c.id AND bf.status = 'present') AS book_count
+                 FROM collections c ORDER BY c.name",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+        } else {
+            sqlx::query_as::<_, VisibleCollection>(
+                "SELECT c.id, c.uuid, c.name, c.root_path, c.mode, c.follow_symlinks,
+                        c.scan_interval_secs, c.settings_json, c.owner_user_id,
+                        c.created_at,
+                        ca.level AS level,
+                        (SELECT COUNT(DISTINCT bf.book_id)
+                           FROM book_files bf
+                          WHERE bf.collection_id = c.id AND bf.status = 'present') AS book_count
+                 FROM collections c
+                 JOIN collection_access ca ON ca.collection_id = c.id
+                 WHERE ca.user_id = ? AND ca.level IN ('read', 'write')
+                 ORDER BY c.name",
+            )
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+        }
+    }
+
+    /// Book list visible to the actor: ≥1 `present` file in a readable
+    /// collection, checked with `EXISTS` in SQL (file-level authz, plan
+    /// section 7). Returns the page plus the post-filter total count.
+    /// Hidden books are never listed.
+    pub async fn list_visible_books(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<VisibleBookRow>, i64), StorageError> {
+        if is_admin {
+            let total: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM books b
+                 WHERE b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                        WHERE bf.book_id = b.id AND bf.status = 'present')",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<VisibleBookRow> = sqlx::query_as(
+                "SELECT b.id, b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors
+                 FROM books b
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 WHERE b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                        WHERE bf.book_id = b.id AND bf.status = 'present')
+                 ORDER BY b.title_sort, b.id LIMIT ? OFFSET ?",
+            )
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok((rows, total))
+        } else {
+            let total: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM books b
+                 WHERE b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
+            )
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<VisibleBookRow> = sqlx::query_as(
+                "SELECT b.id, b.uuid, b.title, b.title_sort,
+                        s.name AS series_name, b.series_index,
+                        p.name AS publisher_name, b.pubdate, b.language,
+                        b.source_rating,
+                        (SELECT GROUP_CONCAT(a.name, ', ')
+                           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
+                          WHERE ba.book_id = b.id) AS authors
+                 FROM books b
+                 LEFT JOIN series s ON s.id = b.series_id
+                 LEFT JOIN publishers p ON p.id = b.publisher_id
+                 WHERE b.hidden = 0 AND EXISTS (
+                       SELECT 1 FROM book_files bf
+                         JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                        WHERE bf.book_id = b.id AND bf.status = 'present'
+                          AND ca.user_id = ? AND ca.level IN ('read', 'write'))
+                 ORDER BY b.title_sort, b.id LIMIT ? OFFSET ?",
+            )
+            .bind(user_id)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok((rows, total))
+        }
+    }
+
     // ---- users ----
 
     pub async fn create_user(
@@ -266,16 +394,18 @@ impl Db {
         prefix: &str,
         user_id: i64,
         expires_at: &str,
+        absolute_expires_at: &str,
         user_agent: Option<&str>,
     ) -> Result<(), StorageError> {
         sqlx::query(
-            "INSERT INTO sessions (id, prefix, user_id, expires_at, user_agent)
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO sessions (id, prefix, user_id, expires_at, absolute_expires_at, user_agent)
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(id_hash)
         .bind(prefix)
         .bind(user_id)
         .bind(expires_at)
+        .bind(absolute_expires_at)
         .bind(user_agent)
         .execute(&self.pool)
         .await
@@ -285,7 +415,10 @@ impl Db {
 
     pub async fn get_session(&self, id_hash: &str) -> Result<Option<SessionRow>, StorageError> {
         sqlx::query_as::<_, SessionRow>(
-            "SELECT * FROM sessions WHERE id = ? AND expires_at > datetime('now')",
+            "SELECT * FROM sessions
+             WHERE id = ? AND expires_at > datetime('now')
+               AND absolute_expires_at IS NOT NULL
+               AND absolute_expires_at > datetime('now')",
         )
         .bind(id_hash)
         .fetch_optional(&self.pool)
@@ -1098,6 +1231,39 @@ impl CollectionRow {
             owner_user_id: self.owner_user_id.map(|s| parse(&s, "owner")).transpose()?,
         })
     }
+}
+
+/// One readable collection + access level + post-filter present-book count.
+#[derive(Debug, Clone, FromRow)]
+pub struct VisibleCollection {
+    pub id: i64,
+    pub uuid: String,
+    pub name: String,
+    pub root_path: String,
+    pub mode: String,
+    pub follow_symlinks: bool,
+    pub scan_interval_secs: Option<i64>,
+    pub settings_json: String,
+    pub owner_user_id: Option<String>,
+    pub created_at: String,
+    pub level: String,
+    pub book_count: i64,
+}
+
+/// One book from the authz-filtered list (names already joined).
+#[derive(Debug, Clone, FromRow)]
+pub struct VisibleBookRow {
+    pub id: i64,
+    pub uuid: String,
+    pub title: String,
+    pub title_sort: String,
+    pub series_name: Option<String>,
+    pub series_index: Option<f64>,
+    pub publisher_name: Option<String>,
+    pub pubdate: Option<String>,
+    pub language: Option<String>,
+    pub source_rating: Option<i64>,
+    pub authors: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -2264,6 +2430,7 @@ pub struct SessionRow {
     pub prefix: Option<String>,
     pub user_id: i64,
     pub expires_at: String,
+    pub absolute_expires_at: Option<String>,
     pub user_agent: Option<String>,
 }
 
@@ -2389,14 +2556,20 @@ mod tests {
             db.create_user("alice", None, "x", "user").await,
             Err(StorageError::Conflict(_)) | Err(StorageError::Db(_))
         ));
-        db.create_session("hash1", "abc123", u.id, "2099-01-01", None)
+        db.create_session("hash1", "abc123", u.id, "2099-01-01", "2099-01-01", None)
             .await
             .unwrap();
         assert!(db.get_session("hash1").await.unwrap().is_some());
-        db.create_session("hash-old", "def456", u.id, "2000-01-01", None)
+        db.create_session("hash-old", "def456", u.id, "2000-01-01", "2099-01-01", None)
             .await
             .unwrap();
         assert!(db.get_session("hash-old").await.unwrap().is_none());
+        // Absolute expiry alone also kills the session (fail-closed when NULL
+        // is modelled by an explicit past date here).
+        db.create_session("hash-abs", "ghi789", u.id, "2099-01-01", "2000-01-01", None)
+            .await
+            .unwrap();
+        assert!(db.get_session("hash-abs").await.unwrap().is_none());
         let t = db
             .create_token(u.id, "opds", "libris01", "tokhash", "[\"read\"]", None)
             .await
