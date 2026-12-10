@@ -291,10 +291,44 @@ Audit uses the existing transactional outbox (`book.metadata_edited` /
   groups, admin sees the pair), shelf isolation + bulk 422 with zero
   writes verified.
 
+## Phase 3 — Docker image + backup/restore drill (this branch, pending merge)
+
+Shippable backend container, plan §§10.3, 8.6 (`Dockerfile`,
+`docker-compose.example.yml`, `docs/deployment.md`,
+`docs/backup-restore.md`, `scripts/backup-restore-drill.sh`).
+
+| Surface | Behaviour |
+|---|---|
+| Multi-stage image | `rust:1-bookworm` builder runs `cargo build --release --locked` (exact CI command); `debian:bookworm-slim` runtime ships only `libris` + `libris-server`, `ca-certificates`, `curl` (healthcheck). debian-slim over alpine/musl: glibc parity with the dev/CI-tested target; no musl cross-build gate exists yet. Frontend slot is a documented, commented stage — the image builds/runs without any SPA assets |
+| Runtime | Non-root `libris` (uid 10001), `VOLUME /data` (rw: `db.sqlite`, disposable `cache/`, config, backups), collections mounted `:ro` (verified: no production reader/writer path touches collection roots — `SecureCollectionFs` write methods have zero callers outside `collfs` tests; all writes land under `/data`), `HEALTHCHECK` on `/healthz`, loopback bind default (`127.0.0.1:8080`; publishing needs the explicit `LIBRIS_BIND_ADDR=0.0.0.0:8080` opt-in in compose), config via `/data/config.toml` (auto-picked by the entrypoint) + `LIBRIS_` env, tracing logs to stdout (`RUST_LOG=info` in image) |
+| Backup/restore (§8.6) | `libris backup` = checkpoint + single-file DB snapshot (cache/collections/config excluded, documented); restore = copy back `0600`, `reindex`, rescan converges. Pre-migration manual backup (no auto pre-migration snapshot exists yet) + interrupted-migration = restore snapshot + retry. Full procedure + drill transcripts in `docs/backup-restore.md` |
+
+### Verification
+
+- No Rust changes on this branch: only new docs/Docker files + `STATUS.md`
+  / `.gitignore` touched; cargo gates re-run unchanged (118 tests,
+  fmt/clippy green — see branch CI).
+- `cargo build --release --locked` green (8m11s) — the Dockerfile builder
+  command verbatim; runtime glibc parity proven by running the shipped
+  binaries inside an actual `debian:bookworm-slim` layer (`ldd` resolves on
+  bookworm `libc.so.6`/`libm`), with the full drill below green under that
+  rootfs (Docker daemon unavailable in the drill sandbox — confirm with a
+  real `docker build` per `docs/deployment.md`).
+- Drill (seed 3 EPUBs → collection-add readonly → scan `added=3` →
+  rescan zeros → `/healthz`+`/readyz` 200 → login+`/me` → backup → wipe
+  `db.sqlite`+`cache` → restore → `reindex` `integrity_check: ok` → rescan
+  `added=0 updated=0 moved=0 restored=0 missing=0` → users intact →
+  reboot → `/healthz` 200 + login intact): green natively
+  (`scripts/backup-restore-drill.sh`) and inside the bookworm rootfs
+  (ran against a `chmod 555` read-only collection tree; transcripts in
+  `docs/backup-restore.md`).
+- Readonly-collection proof: rescan of a `chmod a-w` tree returns zeros,
+  exit 0 (server never writes into collections).
+
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-Proposed next slice: frontend + Docker (embedded SPA, Docker image,
-backup/restore drill), then OPDS + SSE on the same policy layer.
+Proposed next slice: embedded SPA (Docker frontend build stage slot +
+`rust-embed`), then OPDS + SSE on the same policy layer.
 Follow-ups from this slice: shelf sharing (needs a `shelf_shares`
 table — currently own-only by design), relation edits
 (authors/tags/identifiers) in the metadata patch, merge/split
