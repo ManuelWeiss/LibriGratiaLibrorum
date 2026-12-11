@@ -110,6 +110,66 @@ async fn filtered_payload(
             }
             return Some(serde_json::Value::Object(out).to_string());
         }
+        "book.merged" => {
+            // The losers are hidden post-merge, so their uuids cannot
+            // be re-checked; only the survivor's visibility gates the
+            // event, and `merged_from` is stripped (it would otherwise
+            // leak absorbed uuids to a survivor-only reader).
+            let uuid = value.get("survivor_uuid")?.as_str()?;
+            let visible = db
+                .visible_book_detail(user_id, is_admin, uuid)
+                .await
+                .ok()?
+                .is_some();
+            if !visible {
+                return None;
+            }
+            let mut out = serde_json::Map::new();
+            out.insert(
+                "survivor_uuid".to_string(),
+                serde_json::Value::String(uuid.to_string()),
+            );
+            if let Some(by) = value.get("by_user_id") {
+                out.insert("by_user_id".to_string(), by.clone());
+            }
+            return Some(serde_json::Value::Object(out).to_string());
+        }
+        "book.split" => {
+            // The new book is the existence-sensitive side. A reader of
+            // the new book gets the full payload; a reader of only the
+            // source gets a narrowed payload without the new uuid (no
+            // new-book existence leak, same narrowing as bulk).
+            let source_uuid = value.get("source_uuid")?.as_str()?;
+            let new_uuid = value.get("new_book_uuid")?.as_str()?;
+            let new_visible = db
+                .visible_book_detail(user_id, is_admin, new_uuid)
+                .await
+                .ok()?
+                .is_some();
+            if new_visible {
+                return Some(value.to_string());
+            }
+            let source_visible = db
+                .visible_book_detail(user_id, is_admin, source_uuid)
+                .await
+                .ok()?
+                .is_some();
+            if !source_visible {
+                return None;
+            }
+            let mut out = serde_json::Map::new();
+            out.insert(
+                "source_uuid".to_string(),
+                serde_json::Value::String(source_uuid.to_string()),
+            );
+            if let Some(file_ids) = value.get("file_ids") {
+                out.insert("file_ids".to_string(), file_ids.clone());
+            }
+            if let Some(by) = value.get("by_user_id") {
+                out.insert("by_user_id".to_string(), by.clone());
+            }
+            return Some(serde_json::Value::Object(out).to_string());
+        }
         "file.added" | "file.moved" | "file.missing" | "file.restored" | "file.changed" => {
             let file_id = value.get("file_id").and_then(|v| v.as_i64())?;
             db.file_subject_visible(user_id, is_admin, file_id)

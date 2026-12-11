@@ -27,6 +27,18 @@
 //!   Calibre-locked fields are rejected 422 `locked_field`; bulk edits
 //!   are all-or-nothing (422 if any book is not editable) and audited
 //!   through the transactional outbox.
+//! - `POST /api/v1/books/merge`, `POST /api/v1/books/{uuid}/split`:
+//!   merge (N books -> 1 survivor: Calibre-locked wins else most-recent
+//!   per field, title/series pairs, unioned authors/tags/identifiers,
+//!   most-recent-wins per-user state, unioned shelves, hidden losers +
+//!   `provenance_json` on both sides) and split (files -> new book copy;
+//!   user state follows the file named by `progress_json`, shelves stay
+//!   with the source). Both require write on *every* collection holding
+//!   any file of any involved book; any invisible/nonexistent/hidden
+//!   book or missing write rejects the whole request 422
+//!   `not_editable` with zero writes (same all-or-nothing policy as
+//!   bulk-edit), and both audit through the transactional outbox
+//!   (`book.merged` / `book.split`).
 //! - `GET /opds`, `GET /opds/collections/{uuid}`: OPDS 1.2 Atom feeds
 //!   (see `crate::opds`) on the same SQL policy as the REST list views.
 //! - `GET /api/v1/events`: SSE realtime (see `crate::events`) fed from
@@ -84,6 +96,9 @@ pub(crate) const MAX_BOOK_LIMIT: i64 = 200;
 /// Hard cap for `POST /api/v1/books/bulk-edit` (documented in the API
 /// description; larger batches are 400 `invalid_input`).
 const MAX_BULK_EDIT: usize = 100;
+/// Hard cap for `POST /api/v1/books/merge` (plan section 11: at most 20
+/// books per merge; larger requests are 400 `invalid_input`).
+const MAX_MERGE_BOOKS: usize = 20;
 /// Hard cap for `POST /api/v1/shelves/{uuid}/books/batch` (same policy
 /// as bulk-edit; larger batches are 400 `invalid_input`).
 const MAX_SHELF_BATCH: usize = 100;
@@ -573,6 +588,48 @@ pub struct BulkEditResponse {
     pub uuids: Vec<String>,
 }
 
+/// Merge request: `book_uuids` are de-duplicated (first occurrence
+/// wins). The survivor is `into` when given (it must appear in
+/// `book_uuids`), otherwise the first listed uuid. At most 20 entries
+/// (else 400); fewer than 2 distinct books is 400. Any
+/// invisible/nonexistent/hidden book or missing write on any affected
+/// collection rejects the whole merge 422 `not_editable` with zero
+/// writes (all-or-nothing, same semantics as bulk-edit).
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(example = json!({"book_uuids": ["00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"]}))]
+pub struct MergeRequest {
+    pub book_uuids: Vec<String>,
+    #[serde(default)]
+    pub into: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MergeResponse {
+    pub survivor_uuid: String,
+    /// The absorbed (now hidden) books, in listed order.
+    pub merged_from: Vec<String>,
+}
+
+/// Split request: `file_ids` are `book_files.id` rows of the source
+/// book (de-duplicated, first occurrence wins). Every id must name a
+/// `present` file of the source and at least one `present` file must
+/// remain on the source (else 422 `not_editable`, generic — no oracle
+/// on which id failed). An empty list is 400.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(example = json!({"file_ids": [1, 2]}))]
+pub struct SplitRequest {
+    pub file_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SplitResponse {
+    pub source_uuid: String,
+    pub new_book_uuid: String,
+    pub file_ids: Vec<i64>,
+}
+
 #[derive(Debug, Clone, OpenApi)]
 #[openapi(
     info(title = "Libri gratia librorum API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy)"),
@@ -584,7 +641,7 @@ pub struct BulkEditResponse {
         search_books, list_missing, list_duplicates,
         list_shelves, create_shelf, get_shelf, delete_shelf,
         add_shelf_book, add_shelf_books_batch, remove_shelf_book,
-        patch_book, bulk_edit_book,
+        patch_book, bulk_edit_book, merge_books, split_book,
         crate::opds::opds_navigation,
         crate::opds::opds_collection_acquisition,
         crate::opds::opds_opensearch_description,
@@ -616,7 +673,11 @@ pub struct BulkEditResponse {
         DuplicatesResponse,
         BookPatch,
         BulkEditRequest,
-        BulkEditResponse
+        BulkEditResponse,
+        MergeRequest,
+        MergeResponse,
+        SplitRequest,
+        SplitResponse
     ))
 )]
 pub struct ApiDoc;
@@ -2909,6 +2970,692 @@ async fn bulk_edit_book(
     Json(BulkEditResponse { updated, uuids }).into_response()
 }
 
+// ---- merge / split (plan section 11 lifecycle) ----
+
+/// One merge input book, fully loaded for conflict resolution.
+struct MergeCandidate {
+    detail: lgl_storage::VisibleBookRow,
+    raw: lgl_storage::BookRow,
+    authors: Vec<String>,
+    tags: Vec<String>,
+    identifiers: Vec<(String, String)>,
+    locked: std::collections::HashSet<String>,
+}
+
+fn merge_str_present(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Pick the winning candidate for one single-value field: locked
+/// holders first, then most-recently-updated, with ties going to the
+/// survivor (then to the earliest listed). Only candidates whose value
+/// is present (non-empty / `Some`) compete — an empty value never beats
+/// a non-empty one, locked or not (the importer's fill-empty rule).
+/// `value_present`/`value_locked` are indexed by candidate position.
+fn merge_pick_winner(
+    cands: &[MergeCandidate],
+    survivor_idx: usize,
+    value_present: &[bool],
+    value_locked: &[bool],
+) -> Option<usize> {
+    // Locked holders first, then most-recent, ties to the survivor,
+    // then earliest listed. Single pass: `value_present` already
+    // excludes empties, so an empty never wins even when locked.
+    let mut order: Vec<usize> = (0..cands.len()).filter(|&i| value_present[i]).collect();
+    order.sort_by(|&a, &b| {
+        value_locked[b]
+            .cmp(&value_locked[a])
+            .then_with(|| cands[b].raw.updated_at.cmp(&cands[a].raw.updated_at))
+            .then_with(|| (b == survivor_idx).cmp(&(a == survivor_idx)))
+            .then_with(|| a.cmp(&b))
+    });
+    order.first().copied()
+}
+
+fn merge_pick_option(
+    cands: &[MergeCandidate],
+    survivor_idx: usize,
+    values: &[Option<String>],
+    locked: &[bool],
+) -> Option<String> {
+    let present: Vec<bool> = values
+        .iter()
+        .map(|v| merge_str_present(v.as_deref()))
+        .collect();
+    merge_pick_winner(cands, survivor_idx, &present, locked).map(|i| values[i].clone().unwrap())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/books/merge",
+    tag = "books",
+    description = "Merge 2–20 books into one survivor (plan section 11). The survivor is `into` when given (it must be listed), otherwise the first listed uuid. This is 200 with the survivor uuid in the body (not 204: 204 cannot carry the survivor or the merged-from list, and the caller needs both without an extra read). Requires write on *every* collection holding any file (present or missing) of *any* merged book (stricter than the single-edit >=1-collection rule); any invisible/nonexistent/hidden book or missing write rejects the whole merge 422 `not_editable` (generic detail, never names the failing uuid — no existence oracle) with zero writes. Metadata conflict rule per field: Calibre-locked wins (locked holders compete first), else the most-recently-updated book wins (ties: the survivor, then earliest listed); an empty value never beats a non-empty one. Title+title_sort and series+series_index resolve as pairs (title_sort is recomputed from the winning title). Authors/tags/identifiers are unioned when no holder locks them (identifiers union by scheme, most-recent value per scheme); a locked relation is authoritative — the most-recent locked holder's list/map wins outright. The survivor's locked fields become the union of all merged books' locked fields. Per-user ratings/progress: the whole `user_book_state` row of the most-recently-updated state per user wins (ties: the survivor). Shelves are unioned; every file (present and missing) joins the survivor; custom field values are copied; a survivor asset wins over a loser asset with the same (kind, variant). Losers are soft-hidden (not deleted) and provenance is recorded in `books.provenance_json`: the survivor accumulates `merged_from` loser uuids, each loser is stamped `merged_into_uuid`. The merge + one outbox audit event (`book.merged`) commit atomically. Idempotency: there is no idempotency key; a repeated identical request finds the losers hidden and returns the same generic 422 with zero additional writes (safe to retry — it rewrites nothing), so clients detect a completed merge by reading the survivor. Max 20 book uuids (else 400); fewer than 2 distinct books is 400.",
+    request_body = MergeRequest,
+    responses(
+        (status = 200, description = "Merged; survivor uuid + absorbed uuids", body = MergeResponse),
+        (status = 400, description = "Empty/oversized batch or `into` not listed", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "A listed book is not mergeable (invisible/nonexistent/hidden or a collection is not writable), or a book's locks are corrupt (whole merge rejected, zero writes)", body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+async fn merge_books(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<MergeRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let Json(req) = match body {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "merge body rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid request body",
+            );
+        }
+    };
+    if req.book_uuids.is_empty() || req.book_uuids.len() > MAX_MERGE_BOOKS {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "book_uuids must contain between 1 and 20 entries",
+        );
+    }
+    if req.book_uuids.iter().any(|u| u.trim().is_empty()) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "book_uuids must all be non-empty",
+        );
+    }
+    if let Some(into) = &req.into
+        && into.trim().is_empty()
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "into must be non-empty when given",
+        );
+    }
+    // De-duplicate, preserving first-seen order.
+    let mut seen = std::collections::HashSet::new();
+    let mut uuids: Vec<String> = Vec::new();
+    for u in &req.book_uuids {
+        if seen.insert(u.clone()) {
+            uuids.push(u.clone());
+        }
+    }
+    if uuids.len() < 2 {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "merging needs at least 2 distinct books",
+        );
+    }
+    let survivor_uuid = match &req.into {
+        Some(into) if !uuids.contains(into) => {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "into must be one of book_uuids",
+            );
+        }
+        Some(into) => into.clone(),
+        None => uuids[0].clone(),
+    };
+    let survivor_idx = uuids
+        .iter()
+        .position(|u| u == &survivor_uuid)
+        .expect("survivor is listed");
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    // Phase 1: visibility for every book (never names the failing uuid).
+    let mut cands: Vec<MergeCandidate> = Vec::with_capacity(uuids.len());
+    let mut affected_collections: Vec<i64> = Vec::new();
+    for uuid in &uuids {
+        let detail = match db
+            .visible_book_detail(ctx.user_id, ctx.is_admin(), uuid)
+            .await
+        {
+            Ok(Some(d)) => d,
+            Ok(None) => return not_editable_response(),
+            Err(e) => {
+                tracing::warn!(error = %e, "merge visibility check failed");
+                return internal_error();
+            }
+        };
+        let raw = match db.get_book_by_uuid(uuid).await {
+            Ok(r) => r,
+            Err(_) => return not_editable_response(),
+        };
+        let files = match db.list_book_files(raw.id).await {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(error = %e, "merge file list failed");
+                return internal_error();
+            }
+        };
+        for f in &files {
+            if !affected_collections.contains(&f.collection_id) {
+                affected_collections.push(f.collection_id);
+            }
+        }
+        let authors = match db.book_author_names(raw.id).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "merge authors failed");
+                return internal_error();
+            }
+        };
+        let tags = match db.book_tag_names(raw.id).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "merge tags failed");
+                return internal_error();
+            }
+        };
+        let pairs = match db.book_identifiers(raw.id).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "merge identifiers failed");
+                return internal_error();
+            }
+        };
+        cands.push(MergeCandidate {
+            detail,
+            raw,
+            authors,
+            tags,
+            identifiers: pairs,
+            locked: std::collections::HashSet::new(),
+        });
+    }
+    // Phase 1 (continued): write on *every* affected collection.
+    match db
+        .all_collections_writable(ctx.user_id, ctx.is_admin(), &affected_collections)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return not_editable_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "merge write check failed");
+            return internal_error();
+        }
+    }
+    // Phase 2: locked-field sets (corrupt shapes fail closed, like edits).
+    for cand in &mut cands {
+        match lgl_calibre::locked_field_names(&cand.raw.metadata_locked_json) {
+            Ok(set) => cand.locked = set,
+            Err(e) => {
+                tracing::warn!(error = %e, book_id = cand.raw.id, "unreadable metadata lock; merge refused");
+                return locked_field_response();
+            }
+        }
+    }
+    // Lock predicates (same aliases as the importer / single edit).
+    let is_locked = |cand: &MergeCandidate, aliases: &[&str]| -> bool {
+        lgl_calibre::is_locked_field(&cand.locked, aliases)
+    };
+    // Scalars (per-field, locked-then-recent; title + title_sort pair).
+    let titles: Vec<Option<String>> = cands
+        .iter()
+        .map(|c| {
+            let t = c.detail.title.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(c.detail.title.clone())
+            }
+        })
+        .collect();
+    let title_locked: Vec<bool> = cands
+        .iter()
+        .map(|c| is_locked(c, &["title"]) || is_locked(c, &["title_sort", "sort"]))
+        .collect();
+    let title_present: Vec<bool> = titles.iter().map(|t| t.is_some()).collect();
+    let title = merge_pick_winner(&cands, survivor_idx, &title_present, &title_locked)
+        .map(|i| titles[i].clone().unwrap())
+        .unwrap_or_else(|| cands[survivor_idx].detail.title.clone());
+    let title_sort = lgl_formats::sort_key(&title);
+    // Series pair: one winner supplies (name, index).
+    let series_locked: Vec<bool> = cands
+        .iter()
+        .map(|c| {
+            is_locked(c, &["series", "series_id"]) || is_locked(c, &["series_index", "series"])
+        })
+        .collect();
+    let series_present: Vec<bool> = cands
+        .iter()
+        .map(|c| {
+            merge_str_present(c.detail.series_name.as_deref()) || c.detail.series_index.is_some()
+        })
+        .collect();
+    let series_winner = merge_pick_winner(&cands, survivor_idx, &series_present, &series_locked);
+    let (series, series_index) = match series_winner {
+        Some(i) => (
+            cands[i]
+                .detail
+                .series_name
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            cands[i].detail.series_index,
+        ),
+        None => (None, None),
+    };
+    let pickup = |values: &[Option<String>], locked: &[bool]| -> Option<String> {
+        merge_pick_option(&cands, survivor_idx, values, locked)
+    };
+    let publisher = pickup(
+        &cands
+            .iter()
+            .map(|c| c.detail.publisher_name.clone())
+            .collect::<Vec<_>>(),
+        &cands
+            .iter()
+            .map(|c| is_locked(c, &["publisher", "publisher_id"]))
+            .collect::<Vec<_>>(),
+    );
+    let pubdate = pickup(
+        &cands
+            .iter()
+            .map(|c| c.detail.pubdate.clone())
+            .collect::<Vec<_>>(),
+        &cands
+            .iter()
+            .map(|c| is_locked(c, &["pubdate", "pub_date", "date"]))
+            .collect::<Vec<_>>(),
+    );
+    let language = pickup(
+        &cands
+            .iter()
+            .map(|c| c.detail.language.clone())
+            .collect::<Vec<_>>(),
+        &cands
+            .iter()
+            .map(|c| is_locked(c, &["language", "lang", "languages"]))
+            .collect::<Vec<_>>(),
+    );
+    let description = pickup(
+        &cands
+            .iter()
+            .map(|c| c.raw.description.clone())
+            .collect::<Vec<_>>(),
+        &cands
+            .iter()
+            .map(|c| is_locked(c, &["description", "comments", "comment"]))
+            .collect::<Vec<_>>(),
+    );
+    let source_rating = {
+        let values: Vec<Option<i64>> = cands.iter().map(|c| c.detail.source_rating).collect();
+        let present: Vec<bool> = values.iter().map(|v| v.is_some()).collect();
+        let locked: Vec<bool> = cands
+            .iter()
+            .map(|c| is_locked(c, &["rating", "source_rating"]))
+            .collect();
+        merge_pick_winner(&cands, survivor_idx, &present, &locked).map(|i| values[i].unwrap())
+    };
+    // Relations: locked holder authoritative, else union.
+    let resolve_name_list = |lists: &[Vec<String>], locked: &[bool]| -> Vec<String> {
+        let present: Vec<bool> = lists.iter().map(|l| !l.is_empty()).collect();
+        // A locked holder's list is authoritative (most-recent locked
+        // holder wins); unlocked lists are unioned below, never
+        // winner-takes-all.
+        if let Some(winner) = merge_pick_winner(&cands, survivor_idx, &present, locked)
+            && locked[winner]
+        {
+            return lists[winner].clone();
+        }
+        let mut out: Vec<String> = Vec::new();
+        let mut seen_names = std::collections::HashSet::new();
+        // Survivor first, then losers in listed order.
+        let order: Vec<usize> = {
+            let mut v = vec![survivor_idx];
+            for i in 0..cands.len() {
+                if i != survivor_idx {
+                    v.push(i);
+                }
+            }
+            v
+        };
+        for &i in &order {
+            for name in &lists[i] {
+                if seen_names.insert(name.clone()) {
+                    out.push(name.clone());
+                }
+            }
+        }
+        out
+    };
+    let authors = resolve_name_list(
+        &cands.iter().map(|c| c.authors.clone()).collect::<Vec<_>>(),
+        &cands
+            .iter()
+            .map(|c| is_locked(c, &["authors", "author", "author_sort"]))
+            .collect::<Vec<_>>(),
+    );
+    let tags = resolve_name_list(
+        &cands.iter().map(|c| c.tags.clone()).collect::<Vec<_>>(),
+        &cands
+            .iter()
+            .map(|c| is_locked(c, &["tags", "tag"]))
+            .collect::<Vec<_>>(),
+    );
+    let identifiers = {
+        let maps: Vec<Vec<(String, String)>> =
+            cands.iter().map(|c| c.identifiers.clone()).collect();
+        let locked: Vec<bool> = cands
+            .iter()
+            .map(|c| {
+                is_locked(c, &["identifiers", "identifier"])
+                    || (is_locked(c, &["isbn"])
+                        && c.identifiers
+                            .iter()
+                            .any(|(s, _)| s.trim().eq_ignore_ascii_case("isbn")))
+            })
+            .collect();
+        let present: Vec<bool> = maps.iter().map(|m| !m.is_empty()).collect();
+        // A locked holder's map is authoritative; unlocked maps are
+        // unioned by scheme below, never winner-takes-all.
+        let locked_winner = merge_pick_winner(&cands, survivor_idx, &present, &locked)
+            .filter(|&winner| locked[winner]);
+        if let Some(winner) = locked_winner {
+            maps[winner].clone()
+        } else {
+            // Union by scheme: most-recent value per scheme wins
+            // (ties: the survivor, then earliest listed).
+            let mut by_scheme: std::collections::BTreeMap<String, (String, usize)> =
+                std::collections::BTreeMap::new();
+            for (i, map) in maps.iter().enumerate() {
+                for (scheme, value) in map {
+                    let key = scheme.clone();
+                    let replace = match by_scheme.get(&key) {
+                        None => true,
+                        Some((_, j)) => {
+                            let (cur, best) = (&cands[i].raw.updated_at, &cands[*j].raw.updated_at);
+                            cur > best || (cur == best && i == survivor_idx && *j != survivor_idx)
+                        }
+                    };
+                    if replace {
+                        by_scheme.insert(key, (value.clone(), i));
+                    }
+                }
+            }
+            by_scheme
+                .into_iter()
+                .map(|(scheme, (value, _))| (scheme, value))
+                .collect::<Vec<_>>()
+        }
+    };
+    // Locked fields: union of every holder (never narrowed by a merge).
+    let locked_union: std::collections::BTreeSet<String> = cands
+        .iter()
+        .flat_map(|c| c.locked.iter().cloned())
+        .collect();
+    let locked_json = serde_json::to_string(&locked_union.iter().collect::<Vec<_>>())
+        .unwrap_or_else(|_| "[]".to_string());
+    // Per-user state: most-recent row per user wins (ties: survivor).
+    let book_ids: Vec<i64> = cands.iter().map(|c| c.raw.id).collect();
+    let states = match db.list_user_book_states(&book_ids).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "merge state read failed");
+            return internal_error();
+        }
+    };
+    let mut winners: Vec<(i64, i64)> = Vec::new();
+    {
+        let mut by_user: std::collections::HashMap<i64, lgl_storage::UserBookStateRow> =
+            std::collections::HashMap::new();
+        for state in states {
+            match by_user.get(&state.user_id) {
+                None => {
+                    by_user.insert(state.user_id, state);
+                }
+                Some(current) => {
+                    let better = state.updated_at > current.updated_at
+                        || (state.updated_at == current.updated_at
+                            && state.book_id == cands[survivor_idx].raw.id
+                            && current.book_id != cands[survivor_idx].raw.id);
+                    if better {
+                        by_user.insert(state.user_id, state);
+                    }
+                }
+            }
+        }
+        for (user_id, state) in by_user {
+            if state.book_id != cands[survivor_idx].raw.id {
+                winners.push((user_id, state.book_id));
+            }
+        }
+    }
+    let loser_ids: Vec<i64> = cands
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != survivor_idx)
+        .map(|(_, c)| c.raw.id)
+        .collect();
+    let loser_uuids: Vec<String> = uuids
+        .iter()
+        .filter(|u| *u != &survivor_uuid)
+        .cloned()
+        .collect();
+    let resolved = lgl_storage::MergeResolved {
+        title,
+        title_sort,
+        series,
+        series_index,
+        publisher,
+        pubdate,
+        language,
+        description,
+        source_rating,
+        authors,
+        tags,
+        identifiers,
+        locked_json,
+    };
+    let mut tx = match db.transaction().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::warn!(error = %e, "merge transaction failed");
+            return internal_error();
+        }
+    };
+    if let Err(e) = tx
+        .merge_books(
+            cands[survivor_idx].raw.id,
+            &loser_ids,
+            &loser_uuids,
+            &resolved,
+            &winners,
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "merge failed");
+        return internal_error();
+    }
+    let payload = serde_json::json!({
+        "survivor_uuid": survivor_uuid,
+        "merged_from": loser_uuids,
+        "by_user_id": ctx.user_id,
+    })
+    .to_string();
+    if let Err(e) = tx.outbox_emit("book.merged", &payload).await {
+        tracing::warn!(error = %e, "merge audit failed");
+        return internal_error();
+    }
+    if let Err(e) = tx.commit().await {
+        tracing::warn!(error = %e, "merge commit failed");
+        return internal_error();
+    }
+    Json(MergeResponse {
+        survivor_uuid,
+        merged_from: loser_uuids,
+    })
+    .into_response()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/books/{uuid}/split",
+    tag = "books",
+    description = "Split `file_ids` off a book into a new book (plan section 11). Every id must name a `present` file of the source and at least one `present` file must remain on the source (missing files are never split and stay on the source). The new book copies the source metadata (title, authors, tags, identifiers, locked fields, custom field values); title stays identical (provenance via `provenance_json.split_from_uuid`, not by renaming). Requires write on *every* collection holding any file (present or missing) of the source; any invisible/nonexistent/hidden source, unknown/foreign/missing file id, or missing write rejects the whole split 422 `not_editable` (generic detail, never names the failing id) with zero writes. Per-user state rule (the exact rule): the whole `user_book_state` row (status + rating + progress) moves to the new book only when its `progress_json` names a moving file — top-level `file_id` (integer) or `file_uuid` (string); rows with no file reference, an unparsable blob, or a reference to a non-moving file stay on the source (never move ambiguous progress). Shelves do *not* move: the shelved book is the source (the book the user interacted with). Assets whose source file moves are transferred; the rest stay. The split + one outbox audit event (`book.split`) commit atomically. Idempotency: there is no idempotency key; a repeated identical request finds the files already off the source and returns the same generic 422 with zero additional writes (safe to retry — it creates no duplicate book), so clients detect a completed split by reading the new book. An empty `file_ids` list is 400.",
+    params(("uuid" = String, Path, description = "Book uuid")),
+    request_body = SplitRequest,
+    responses(
+        (status = 200, description = "Split; new book uuid returned", body = SplitResponse),
+        (status = 400, description = "Empty file list", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Source not splittable (invisible/nonexistent/hidden, unknown/foreign/missing file, none remaining, or a collection is not writable) — whole split rejected, zero writes", body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+async fn split_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(uuid): Path<String>,
+    body: Result<Json<SplitRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let Json(req) = match body {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "split body rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid request body",
+            );
+        }
+    };
+    if req.file_ids.is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "file_ids must contain at least 1 entry",
+        );
+    }
+    // De-duplicate, preserving first-seen order.
+    let mut seen = std::collections::HashSet::new();
+    let mut file_ids: Vec<i64> = Vec::new();
+    for id in req.file_ids {
+        if seen.insert(id) {
+            file_ids.push(id);
+        }
+    }
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    let detail = match db
+        .visible_book_detail(ctx.user_id, ctx.is_admin(), &uuid)
+        .await
+    {
+        Ok(Some(d)) => d,
+        Ok(None) => return not_editable_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "split visibility check failed");
+            return internal_error();
+        }
+    };
+    let raw = match db.get_book_by_uuid(&uuid).await {
+        Ok(r) => r,
+        Err(_) => return not_editable_response(),
+    };
+    let files = match db.list_book_files(raw.id).await {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(error = %e, "split file list failed");
+            return internal_error();
+        }
+    };
+    let present: Vec<&lgl_storage::BookFileRow> =
+        files.iter().filter(|f| f.status == "present").collect();
+    for id in &file_ids {
+        if !present.iter().any(|f| f.id == *id) {
+            return not_editable_response();
+        }
+    }
+    if present.len() - file_ids.len() < 1 {
+        return not_editable_response();
+    }
+    // Write on *every* collection holding any file of the source.
+    let mut affected: Vec<i64> = Vec::new();
+    for f in &files {
+        if !affected.contains(&f.collection_id) {
+            affected.push(f.collection_id);
+        }
+    }
+    match db
+        .all_collections_writable(ctx.user_id, ctx.is_admin(), &affected)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return not_editable_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "split write check failed");
+            return internal_error();
+        }
+    }
+    let mut tx = match db.transaction().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::warn!(error = %e, "split transaction failed");
+            return internal_error();
+        }
+    };
+    let new_id = match tx.split_book(detail.id, &file_ids).await {
+        Ok(id) => id,
+        Err(lgl_storage::StorageError::InvalidInput(_)) => return not_editable_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "split failed");
+            return internal_error();
+        }
+    };
+    let new_uuid = match tx.get_book(new_id).await {
+        Ok(b) => b.uuid,
+        Err(e) => {
+            tracing::warn!(error = %e, "split new-book read failed");
+            return internal_error();
+        }
+    };
+    let payload = serde_json::json!({
+        "source_uuid": uuid,
+        "new_book_uuid": new_uuid,
+        "file_ids": file_ids,
+        "by_user_id": ctx.user_id,
+    })
+    .to_string();
+    if let Err(e) = tx.outbox_emit("book.split", &payload).await {
+        tracing::warn!(error = %e, "split audit failed");
+        return internal_error();
+    }
+    if let Err(e) = tx.commit().await {
+        tracing::warn!(error = %e, "split commit failed");
+        return internal_error();
+    }
+    Json(SplitResponse {
+        source_uuid: uuid,
+        new_book_uuid: new_uuid,
+        file_ids,
+    })
+    .into_response()
+}
+
 async fn openapi_json() -> Response {
     let json = ApiDoc::openapi()
         .to_json()
@@ -2968,6 +3715,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/books/bulk-edit",
             post(bulk_edit_book).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/merge",
+            post(merge_books).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/{uuid}/split",
+            post(split_book).fallback(method_not_allowed),
         )
         .route(
             "/api/v1/books/missing",
@@ -6729,5 +7484,840 @@ mod tests {
                 "{method} {path} in spec"
             );
         }
+    }
+
+    async fn book_id_by_uuid(db: &lgl_storage::Db, uuid: &str) -> i64 {
+        sqlx::query_scalar("SELECT id FROM books WHERE uuid = ?")
+            .bind(uuid)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn seed_state(
+        db: &lgl_storage::Db,
+        user: i64,
+        book_id: i64,
+        rating: i64,
+        progress: &str,
+        updated_at: &str,
+    ) {
+        sqlx::query(
+            "INSERT INTO user_book_state (user_id, book_id, status, rating, progress_json, updated_at)
+             VALUES (?, ?, 'reading', ?, ?, ?)",
+        )
+        .bind(user)
+        .bind(book_id)
+        .bind(rating)
+        .bind(progress)
+        .bind(updated_at)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn outbox_count(db: &lgl_storage::Db, topic: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM outbox WHERE topic = ?")
+            .bind(topic)
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn patch_book(
+        app: Router,
+        uuid: &str,
+        cookie: &str,
+        patch: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let body = patch.to_string();
+        let (s, _, b) = send(
+            app,
+            "PATCH",
+            &format!("/api/v1/books/{uuid}"),
+            Some(cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap_or(serde_json::json!({}));
+        (s, v)
+    }
+
+    #[tokio::test]
+    async fn merge_applies_conflict_shelf_and_progress_rules() {
+        let fx = matrix_fixture().await;
+        let zebra_id = book_id_by_uuid(&fx.db, &fx.alice_zebra_uuid).await;
+        // Distinct relations + scalars on each book (PATCH, then pin
+        // updated_at so most-recent is deterministic: second is newer).
+        let (s, _) = patch_book(
+            fx.app.clone(),
+            &fx.alice_zebra_uuid,
+            &fx.alice_cookie,
+            serde_json::json!({"language": "en", "description": "zebra desc",
+                "authors": ["Zebra Author"], "tags": ["zebra-tag"],
+                "identifiers": {"isbn": "111", "lccn": "zebra-lccn"}}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = patch_book(
+            fx.app.clone(),
+            &fx.alice_second_uuid,
+            &fx.alice_cookie,
+            serde_json::json!({"language": "fr", "description": "second desc",
+                "authors": ["Second Author"], "tags": ["second-tag"],
+                "identifiers": {"isbn": "222", "lccn": "second-lccn"}}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        sqlx::query("UPDATE books SET updated_at = '2026-01-01 00:00:00' WHERE id = ?")
+            .bind(zebra_id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE books SET updated_at = '2026-06-01 00:00:00' WHERE id = ?")
+            .bind(fx.alice_second_id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        // Shelves: one per book (union must put the survivor on both).
+        async fn make_shelf(app: Router, cookie: &str, name: &str, book: &str) -> String {
+            let body = serde_json::json!({"name": name}).to_string();
+            let (s, _, b) = send(
+                app.clone(),
+                "POST",
+                "/api/v1/shelves",
+                Some(cookie),
+                None,
+                Some(&body),
+            )
+            .await;
+            assert_eq!(s, StatusCode::CREATED);
+            let shelf = serde_json::from_slice::<serde_json::Value>(&b).unwrap()["uuid"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let body = serde_json::json!({"book_uuid": book}).to_string();
+            let (s, _, _) = send(
+                app,
+                "POST",
+                &format!("/api/v1/shelves/{shelf}/books"),
+                Some(cookie),
+                None,
+                Some(&body),
+            )
+            .await;
+            assert_eq!(s, StatusCode::NO_CONTENT);
+            shelf
+        }
+        let shelf_a = make_shelf(
+            fx.app.clone(),
+            &fx.alice_cookie,
+            "Shelf A",
+            &fx.alice_zebra_uuid,
+        )
+        .await;
+        let shelf_b = make_shelf(
+            fx.app.clone(),
+            &fx.alice_cookie,
+            "Shelf B",
+            &fx.alice_second_uuid,
+        )
+        .await;
+        // Per-user state: alice has an older row on the survivor and a
+        // newer row on the loser; bob has only a row on the survivor.
+        let alice = fx.db.get_user_by_name("alice").await.unwrap();
+        let bob = fx.db.get_user_by_name("bob").await.unwrap();
+        seed_state(
+            &fx.db,
+            alice.id,
+            zebra_id,
+            3,
+            r#"{"v":1,"percent":10}"#,
+            "2026-01-01 00:00:00",
+        )
+        .await;
+        seed_state(
+            &fx.db,
+            alice.id,
+            fx.alice_second_id,
+            5,
+            r#"{"v":1,"percent":90}"#,
+            "2026-06-01 00:00:00",
+        )
+        .await;
+        seed_state(
+            &fx.db,
+            bob.id,
+            zebra_id,
+            4,
+            r#"{"v":1,"percent":30}"#,
+            "2026-02-01 00:00:00",
+        )
+        .await;
+        // Bob's older row on the loser loses to his survivor row and
+        // must remain on the (hidden) loser as provenance.
+        seed_state(
+            &fx.db,
+            bob.id,
+            fx.alice_second_id,
+            1,
+            r#"{"v":1,"percent":5}"#,
+            "2025-01-01 00:00:00",
+        )
+        .await;
+        // Merge, default survivor = first listed.
+        let body = serde_json::json!({"book_uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid]})
+            .to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["survivor_uuid"], fx.alice_zebra_uuid);
+        assert_eq!(v["merged_from"], serde_json::json!([fx.alice_second_uuid]));
+        // Conflict outcomes: the newer loser wins title/language/
+        // description; relations are unioned; identifiers most-recent
+        // per scheme; files unioned.
+        let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        assert_eq!(v["title"], "Alice Second");
+        assert_eq!(v["title_sort"], "alice second");
+        assert_eq!(v["language"], "fr");
+        assert_eq!(v["files"].as_array().unwrap().len(), 2);
+        assert_eq!(v["authors"], "Zebra Author, Second Author");
+        assert_eq!(v["tags"], serde_json::json!(["second-tag", "zebra-tag"]));
+        assert_eq!(v["identifiers"]["isbn"], "222");
+        assert_eq!(v["identifiers"]["lccn"], "second-lccn");
+        // Description is not on the detail DTO; verify via the row.
+        let desc: Option<String> = sqlx::query_scalar("SELECT description FROM books WHERE id = ?")
+            .bind(zebra_id)
+            .fetch_one(fx.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(desc.as_deref(), Some("second desc"));
+        // Loser hidden; both shelves now hold the survivor.
+        let (s, _, _) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/books/{}", fx.alice_second_uuid),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "loser is hidden (plain 404)");
+        for shelf in [&shelf_a, &shelf_b] {
+            let (s, _, b) = get_with_cookie(
+                fx.app.clone(),
+                &format!("/api/v1/shelves/{shelf}"),
+                Some(&fx.alice_cookie),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+            assert_eq!(v["book_count"], 1);
+            assert_eq!(v["books"][0]["uuid"], fx.alice_zebra_uuid);
+        }
+        // Progress: alice's newer row won; bob's row followed (it was
+        // already on the survivor). The losing row stays on the hidden
+        // loser (provenance, verified below).
+        let (rating, progress): (Option<i64>, Option<String>) = sqlx::query_as(
+            "SELECT rating, progress_json FROM user_book_state
+                             WHERE user_id = ? AND book_id = ?",
+        )
+        .bind(alice.id)
+        .bind(zebra_id)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(rating, Some(5));
+        assert_eq!(progress.as_deref(), Some(r#"{"v":1,"percent":90}"#));
+        let bob_rating: Option<i64> = sqlx::query_scalar(
+            "SELECT rating FROM user_book_state
+                                 WHERE user_id = ? AND book_id = ?",
+        )
+        .bind(bob.id)
+        .bind(zebra_id)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(bob_rating, Some(4));
+        // The winner row moved off the loser; the losing row stayed.
+        let alice_loser: Option<i64> = sqlx::query_scalar(
+            "SELECT rating FROM user_book_state
+                                 WHERE user_id = ? AND book_id = ?",
+        )
+        .bind(alice.id)
+        .bind(fx.alice_second_id)
+        .fetch_optional(fx.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(alice_loser, None, "winner row moved off the loser");
+        let bob_loser: Option<i64> = sqlx::query_scalar(
+            "SELECT rating FROM user_book_state
+                                 WHERE user_id = ? AND book_id = ?",
+        )
+        .bind(bob.id)
+        .bind(fx.alice_second_id)
+        .fetch_optional(fx.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(bob_loser, Some(1), "losing row stays on the hidden loser");
+        // Provenance + audit.
+        let prov: String = sqlx::query_scalar("SELECT provenance_json FROM books WHERE id = ?")
+            .bind(zebra_id)
+            .fetch_one(fx.db.pool())
+            .await
+            .unwrap();
+        let prov: serde_json::Value = serde_json::from_str(&prov).unwrap();
+        assert_eq!(
+            prov["merged_from"],
+            serde_json::json!([fx.alice_second_uuid])
+        );
+        let loser_prov: String =
+            sqlx::query_scalar("SELECT provenance_json FROM books WHERE id = ?")
+                .bind(fx.alice_second_id)
+                .fetch_one(fx.db.pool())
+                .await
+                .unwrap();
+        let loser_prov: serde_json::Value = serde_json::from_str(&loser_prov).unwrap();
+        assert_eq!(loser_prov["merged_into_uuid"], fx.alice_zebra_uuid);
+        let hidden: i64 = sqlx::query_scalar("SELECT hidden FROM books WHERE id = ?")
+            .bind(fx.alice_second_id)
+            .fetch_one(fx.db.pool())
+            .await
+            .unwrap();
+        assert_eq!(hidden, 1);
+        assert_eq!(outbox_count(&fx.db, "book.merged").await, 1);
+        let payload: String = sqlx::query_scalar(
+            "SELECT payload_json FROM outbox WHERE topic = 'book.merged' ORDER BY id DESC LIMIT 1",
+        )
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+        assert!(payload.contains(&fx.alice_zebra_uuid), "{payload}");
+        // Repeat is the generic 422 with no second audit row.
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "not_editable");
+        assert_eq!(outbox_count(&fx.db, "book.merged").await, 1);
+    }
+
+    #[tokio::test]
+    async fn merge_authz_zero_writes_and_survivor_selection() {
+        let fx = matrix_fixture().await;
+        let zebra_id = book_id_by_uuid(&fx.db, &fx.alice_zebra_uuid).await;
+        // Pin distinct languages + recency (zebra newer, loser-older
+        // is the locked holder for the title below).
+        let (s, _) = patch_book(
+            fx.app.clone(),
+            &fx.alice_zebra_uuid,
+            &fx.alice_cookie,
+            serde_json::json!({"language": "en"}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = patch_book(
+            fx.app.clone(),
+            &fx.alice_second_uuid,
+            &fx.alice_cookie,
+            serde_json::json!({"language": "fr"}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        sqlx::query("UPDATE books SET updated_at = '2026-06-01 00:00:00' WHERE id = ?")
+            .bind(zebra_id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE books SET updated_at = '2026-01-01 00:00:00' WHERE id = ?")
+            .bind(fx.alice_second_id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        // Cross-user merge (alice + bob's invisible book) is the
+        // generic 422 — byte-identical to the nonexistent mix — and
+        // writes nothing (re-read proves it).
+        let body =
+            serde_json::json!({"book_uuids": [fx.alice_zebra_uuid, fx.bob_zebra_uuid]}).to_string();
+        let (s1, _, b1) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s1, StatusCode::UNPROCESSABLE_ENTITY);
+        let v: serde_json::Value = serde_json::from_slice(&b1).unwrap();
+        assert_eq!(v["title"], "not_editable");
+        let body2 =
+            serde_json::json!({"book_uuids": [fx.alice_zebra_uuid, NONEXISTENT_UUID]}).to_string();
+        let (s2, _, b2) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body2),
+        )
+        .await;
+        assert_eq!(s2, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(b1, b2, "invisible and nonexistent mixes are identical");
+        let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        assert_eq!(v["language"], "en", "rejected merge wrote nothing");
+        assert_eq!(outbox_count(&fx.db, "book.merged").await, 0);
+        // Bob merging alice's invisible book is the same generic 422.
+        let body =
+            serde_json::json!({"book_uuids": [fx.bob_zebra_uuid, fx.alice_zebra_uuid]}).to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            Some(&fx.bob_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        // Read-only collections do not suffice (bob has read only).
+        // Bob's two duplicate-group books are both visible to him.
+        let bob_dups: Vec<String> =
+            sqlx::query_scalar("SELECT uuid FROM books WHERE title LIKE 'Bob Dup%' ORDER BY id")
+                .fetch_all(fx.db.pool())
+                .await
+                .unwrap();
+        assert_eq!(bob_dups.len(), 2);
+        let body = serde_json::json!({"book_uuids": bob_dups}).to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            Some(&fx.bob_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "read-only is not writable"
+        );
+        // Survivor selection + locked-wins: lock the loser's title
+        // (zebra, older than the survivor second? No — zebra is newer
+        // here; locking makes *its* title win over the survivor's).
+        // `into` picks the second book as survivor.
+        sqlx::query("UPDATE books SET metadata_locked_json = '[\"title\"]' WHERE id = ?")
+            .bind(zebra_id)
+            .execute(fx.db.pool())
+            .await
+            .unwrap();
+        let body = serde_json::json!({"book_uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid], "into": fx.alice_second_uuid}).to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["survivor_uuid"], fx.alice_second_uuid);
+        assert_eq!(v["merged_from"], serde_json::json!([fx.alice_zebra_uuid]));
+        let v = detail_json(fx.app.clone(), &fx.alice_second_uuid, &fx.alice_cookie).await;
+        // Locked loser title beat the (unlocked) survivor title despite
+        // the survivor choice; unlocked language follows recency
+        // (zebra is newer, so `en` wins).
+        assert_eq!(v["title"], "Alice Zebra");
+        assert_eq!(v["language"], "en");
+        // The survivor inherited the lock: title is now uneditable.
+        let (s, v) = patch_book(
+            fx.app.clone(),
+            &fx.alice_second_uuid,
+            &fx.alice_cookie,
+            serde_json::json!({"title": "New Title"}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(v["title"], "locked_field");
+        // Limits are 400 (shape checks precede authz, so these hold
+        // even though one participant is now hidden).
+        for body in [
+            serde_json::json!({"book_uuids": []}).to_string(),
+            serde_json::json!({"book_uuids": [fx.alice_second_uuid]}).to_string(),
+            serde_json::json!({"book_uuids": vec![fx.alice_second_uuid.clone(); 21]}).to_string(),
+            serde_json::json!({"book_uuids": [fx.alice_second_uuid, fx.bob_zebra_uuid], "into": fx.alice_zebra_uuid}).to_string(),
+        ] {
+            let (s, _, _) = send(
+                fx.app.clone(), "POST", "/api/v1/books/merge",
+                Some(&fx.alice_cookie), None, Some(&body),
+            )
+            .await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        }
+        // Unauthenticated is 401; a read-scoped token fails the same way.
+        let body = serde_json::json!({"book_uuids": [fx.alice_second_uuid, fx.bob_zebra_uuid]})
+            .to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            None,
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let alice = fx.db.get_user_by_name("alice").await.unwrap();
+        let (_r, read_token) = seed_token(&fx.db, alice.id, r#"["read"]"#, None).await;
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/books/merge",
+            None,
+            Some(&read_token),
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn split_state_follows_the_file_and_shelves_stay() {
+        let fx = matrix_fixture().await;
+        let zebra_id = book_id_by_uuid(&fx.db, &fx.alice_zebra_uuid).await;
+        // A second present file on the zebra book.
+        let f2 = fx
+            .db
+            .insert_file(
+                zebra_id,
+                fx.alice_coll_id,
+                "zebra-extra.epub",
+                "zebra-extra.epub",
+                "epub",
+                10,
+                1,
+                "fp-merge-split-extra",
+                None,
+            )
+            .await
+            .unwrap();
+        let f1_id: i64 =
+            sqlx::query_scalar("SELECT id FROM book_files WHERE book_id = ? AND id != ?")
+                .bind(zebra_id)
+                .bind(f2.id)
+                .fetch_one(fx.db.pool())
+                .await
+                .unwrap();
+        // Shelf on the source (must stay with the source).
+        let body = serde_json::json!({"name": "Split Shelf"}).to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/shelves",
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED);
+        let shelf_uuid = serde_json::from_slice::<serde_json::Value>(&b).unwrap()["uuid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let body = serde_json::json!({"book_uuid": fx.alice_zebra_uuid}).to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/shelves/{shelf_uuid}/books"),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        // Per-user state: alice read f2 (uuid spelling), bob read f1
+        // (id spelling), admin has no file reference (must stay).
+        let alice = fx.db.get_user_by_name("alice").await.unwrap();
+        let bob = fx.db.get_user_by_name("bob").await.unwrap();
+        let admin = fx.db.get_user_by_name("admin").await.unwrap();
+        let progress = serde_json::json!({"v": 1, "file_uuid": f2.uuid, "percent": 70}).to_string();
+        seed_state(
+            &fx.db,
+            alice.id,
+            zebra_id,
+            4,
+            &progress,
+            "2026-06-01 00:00:00",
+        )
+        .await;
+        let progress = serde_json::json!({"v": 1, "file_id": f1_id, "percent": 20}).to_string();
+        seed_state(
+            &fx.db,
+            bob.id,
+            zebra_id,
+            2,
+            &progress,
+            "2026-06-01 00:00:00",
+        )
+        .await;
+        seed_state(
+            &fx.db,
+            admin.id,
+            zebra_id,
+            5,
+            r#"{"v":1,"percent":50}"#,
+            "2026-06-01 00:00:00",
+        )
+        .await;
+        // Split f2 into a new book.
+        let body = serde_json::json!({"file_ids": [f2.id]}).to_string();
+        let (s, _, b) = send(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/books/{}/split", fx.alice_zebra_uuid),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["source_uuid"], fx.alice_zebra_uuid);
+        assert_eq!(v["file_ids"], serde_json::json!([f2.id]));
+        let new_uuid = v["new_book_uuid"].as_str().unwrap().to_string();
+        let new_id = book_id_by_uuid(&fx.db, &new_uuid).await;
+        // Files partitioned; metadata copied (same title).
+        let src = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        let new_book = detail_json(fx.app.clone(), &new_uuid, &fx.alice_cookie).await;
+        assert_eq!(src["files"].as_array().unwrap().len(), 1);
+        assert_eq!(new_book["files"].as_array().unwrap().len(), 1);
+        assert_eq!(new_book["title"], src["title"]);
+        // Progress followed the file: alice (f2) moved, bob (f1) and
+        // admin (no ref) stayed. Ratings travelled with their rows.
+        let owner: i64 = sqlx::query_scalar(
+            "SELECT book_id FROM user_book_state WHERE user_id = ? AND rating = 4",
+        )
+        .bind(alice.id)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(owner, new_id, "alice's f2 progress follows f2");
+        let owner: i64 = sqlx::query_scalar(
+            "SELECT book_id FROM user_book_state WHERE user_id = ? AND rating = 2",
+        )
+        .bind(bob.id)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(owner, zebra_id, "bob's f1 progress stays");
+        let owner: i64 = sqlx::query_scalar(
+            "SELECT book_id FROM user_book_state WHERE user_id = ? AND rating = 5",
+        )
+        .bind(admin.id)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            owner, zebra_id,
+            "progress without a file reference stays (never guess)"
+        );
+        // Shelves stayed with the source (no new-book shelf row).
+        let (s, _, b) = get_with_cookie(
+            fx.app.clone(),
+            &format!("/api/v1/shelves/{shelf_uuid}"),
+            Some(&fx.alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["book_count"], 1);
+        assert_eq!(v["books"][0]["uuid"], fx.alice_zebra_uuid);
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM shelf_books sb
+             JOIN shelves s ON s.id = sb.shelf_id
+             WHERE s.uuid = ? AND sb.book_id = ?",
+        )
+        .bind(&shelf_uuid)
+        .bind(new_id)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(n, 0, "the new book is not shelved");
+        // Provenance + audit; repeat is 422 with no duplicate book.
+        let prov: String = sqlx::query_scalar("SELECT provenance_json FROM books WHERE id = ?")
+            .bind(new_id)
+            .fetch_one(fx.db.pool())
+            .await
+            .unwrap();
+        let prov: serde_json::Value = serde_json::from_str(&prov).unwrap();
+        assert_eq!(prov["split_from_uuid"], fx.alice_zebra_uuid);
+        assert_eq!(outbox_count(&fx.db, "book.split").await, 1);
+        let body = serde_json::json!({"file_ids": [f2.id]}).to_string();
+        let (s, _, _) = send(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/books/{}/split", fx.alice_zebra_uuid),
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(outbox_count(&fx.db, "book.split").await, 1);
+    }
+
+    #[tokio::test]
+    async fn split_authz_zero_writes() {
+        let fx = matrix_fixture().await;
+        let zebra_id = book_id_by_uuid(&fx.db, &fx.alice_zebra_uuid).await;
+        // Two present files on zebra so both valid and invalid splits
+        // are reachable.
+        let f2 = fx
+            .db
+            .insert_file(
+                zebra_id,
+                fx.alice_coll_id,
+                "zebra-extra.epub",
+                "zebra-extra.epub",
+                "epub",
+                10,
+                1,
+                "fp-split-authz-extra",
+                None,
+            )
+            .await
+            .unwrap();
+        let f1_id: i64 =
+            sqlx::query_scalar("SELECT id FROM book_files WHERE book_id = ? AND id != ?")
+                .bind(zebra_id)
+                .bind(f2.id)
+                .fetch_one(fx.db.pool())
+                .await
+                .unwrap();
+        let split =
+            async |app: Router, uuid: &str, cookie: Option<&str>, ids: serde_json::Value| {
+                let body = serde_json::json!({"file_ids": ids}).to_string();
+                send(
+                    app,
+                    "POST",
+                    &format!("/api/v1/books/{uuid}/split"),
+                    cookie,
+                    None,
+                    Some(&body),
+                )
+                .await
+            };
+        // Bob (invisible book, read-only) cannot split alice's book —
+        // generic 422, zero writes (file counts + audit unchanged).
+        let (s, _, b) = split(
+            fx.app.clone(),
+            &fx.alice_zebra_uuid,
+            Some(&fx.bob_cookie),
+            serde_json::json!([f2.id]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["title"], "not_editable");
+        let src = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        assert_eq!(
+            src["files"].as_array().unwrap().len(),
+            2,
+            "rejected split moved nothing"
+        );
+        assert_eq!(outbox_count(&fx.db, "book.split").await, 0);
+        // Nonexistent source is the same generic 422.
+        let (s, _, b2) = split(
+            fx.app.clone(),
+            NONEXISTENT_UUID,
+            Some(&fx.alice_cookie),
+            serde_json::json!([f2.id]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(b, b2, "invisible and nonexistent splits are identical");
+        // Unknown / foreign / missing file ids are the same generic 422.
+        let bob_file: i64 = sqlx::query_scalar(
+            "SELECT bf.id FROM book_files bf
+             JOIN books b ON b.id = bf.book_id
+             WHERE b.uuid = ? ORDER BY bf.id LIMIT 1",
+        )
+        .bind(&fx.bob_zebra_uuid)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+        for ids in [
+            serde_json::json!([999999]),
+            serde_json::json!([bob_file]),
+            serde_json::json!([f1_id, f2.id]),
+        ] {
+            let (s, _, _) = split(
+                fx.app.clone(),
+                &fx.alice_zebra_uuid,
+                Some(&fx.alice_cookie),
+                ids,
+            )
+            .await;
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        assert_eq!(outbox_count(&fx.db, "book.split").await, 0);
+        // A missing file cannot be split (only `present` files move).
+        fx.db.mark_missing(&[f2.id]).await.unwrap();
+        let (s, _, _) = split(
+            fx.app.clone(),
+            &fx.alice_zebra_uuid,
+            Some(&fx.alice_cookie),
+            serde_json::json!([f2.id]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        // Restore + read-only block: bob cannot split his own
+        // read-only book even though it is visible to him.
+        fx.db.set_file_present(f2.id).await.unwrap();
+        // Bob cannot split his own read-only book either (his book is
+        // visible to him but has no writable collection; its only file
+        // also cannot be the last file left — both fail 422).
+        let (s, _, _) = split(
+            fx.app.clone(),
+            &fx.bob_zebra_uuid,
+            Some(&fx.bob_cookie),
+            serde_json::json!([bob_file]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        // Empty list is 400; unauthenticated is 401.
+        let (s, _, _) = split(
+            fx.app.clone(),
+            &fx.alice_zebra_uuid,
+            Some(&fx.alice_cookie),
+            serde_json::json!([]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _, _) = split(
+            fx.app.clone(),
+            &fx.alice_zebra_uuid,
+            None,
+            serde_json::json!([f2.id]),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert_eq!(outbox_count(&fx.db, "book.split").await, 0);
     }
 }
