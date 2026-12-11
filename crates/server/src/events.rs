@@ -1,44 +1,18 @@
-//! SSE realtime (`GET /api/v1/events`) fed from the transactional
-//! outbox.
+//! SSE realtime (`GET /api/v1/events`) — stream wiring.
 //!
-//! Design (plan §7 `SSE /events` row):
-//! - Polling fan-out: the stream polls `outbox_since` (read-only — it
-//!   never claims or acks; delivery state stays with the future
-//!   dispatcher/webhooks slice). Each connection gets its own cursor,
-//!   starting from `Last-Event-ID` when present and usable.
-//! - `Last-Event-ID` semantics (resync): the header is the decimal
-//!   outbox id the client last saw. When it parses and the backlog is
-//!   small (≤1000 rows) the server replays events with `id > that`
-//!   (filtered per subscriber) before going live. When it is absent,
-//!   unparsable, or the backlog is larger than 1000, the server starts
-//!   from the current head (no history) — SSE is a best-effort live
-//!   notification, not a reliable log. Clients MUST resync via the REST
-//!   list/detail reads on first connect and after any gap; reconnects
-//!   should resend the last seen id. Connections close after 30 minutes
-//!   (bounded lifetime) so clients reconnect and re-authenticate.
-//! - Per-subscriber filtering (fail closed): every outbox row is checked
-//!   against the subscriber's current rights at delivery time, so a
-//!   `book.metadata_edited` for an invisible book is never delivered.
-//!   Revocation and account disable take effect on the next event (and
-//!   disable closes the stream on the next poll). Unknown topics are
-//!   suppressed for everyone.
-//! - Payload hygiene: forwarded payloads carry only ids/uuids/counts
-//!   (never secrets, hashes, or paths). `file.moved` `from`/`to` paths
-//!   are stripped; `books.bulk_edited` uuid lists are narrowed to the
-//!   uuids the subscriber may read (suppressed when none remain).
-//! - Heartbeat: `: heartbeat` comments every 15s keep proxies alive.
-//! - Webhooks are deliberately out of scope (later slice: HMAC,
-//!   EgressGuard, retries).
+//! Design, filtering rules and resync semantics are documented in
+//! [`crate::events_filter`].
 
-use axum::{
-    body::Body,
-    extract::State,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
-};
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use std::time::{Duration, Instant};
 
-use crate::app::{AppState, authenticated_user, db_unavailable, internal_error};
+use crate::errors::{db_unavailable, internal_error};
+use crate::events_filter::filtered_payload;
+use crate::session::authenticated_user;
+use crate::state::AppState;
 
 const EVENTS_POLL_MS: u64 = 250;
 const EVENTS_HEARTBEAT_SECS: u64 = 15;
@@ -46,167 +20,13 @@ const EVENTS_MAX_LIFETIME_SECS: u64 = 30 * 60;
 const EVENTS_BATCH_LIMIT: i64 = 100;
 const EVENTS_MAX_BACKLOG: i64 = 1000;
 
-fn parse_last_event_id(headers: &HeaderMap) -> Option<i64> {
+pub(crate) fn parse_last_event_id(headers: &HeaderMap) -> Option<i64> {
     let raw = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())?
         .trim();
     let n: i64 = raw.parse().ok()?;
     if n < 0 { None } else { Some(n) }
-}
-
-/// Delivery decision + payload hygiene for one outbox row. `Some` is the
-/// single-line JSON to forward as SSE `data`; `None` suppresses the row
-/// for this subscriber (never an error to the stream).
-async fn filtered_payload(
-    db: &lgl_storage::Db,
-    user_id: i64,
-    is_admin: bool,
-    topic: &str,
-    payload_json: &str,
-) -> Option<String> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload_json) else {
-        tracing::warn!(topic, "outbox payload is not JSON; event suppressed");
-        return None;
-    };
-    let visible = match topic {
-        "book.metadata_edited" => {
-            let uuid = value.get("book_uuid")?.as_str()?;
-            db.visible_book_detail(user_id, is_admin, uuid)
-                .await
-                .ok()?
-                .is_some()
-        }
-        "books.bulk_edited" => {
-            let list = value.get("book_uuids")?.as_array()?;
-            let mut kept = Vec::new();
-            for item in list {
-                let Some(uuid) = item.as_str() else {
-                    continue;
-                };
-                let is_visible = db
-                    .visible_book_detail(user_id, is_admin, uuid)
-                    .await
-                    .ok()?
-                    .is_some();
-                if is_visible {
-                    kept.push(uuid.to_string());
-                }
-            }
-            if kept.is_empty() {
-                return None;
-            }
-            // Narrowed payload: only visible uuids (+ fields/actor).
-            let mut out = serde_json::Map::new();
-            out.insert(
-                "book_uuids".to_string(),
-                serde_json::Value::Array(kept.into_iter().map(serde_json::Value::String).collect()),
-            );
-            if let Some(fields) = value.get("fields") {
-                out.insert("fields".to_string(), fields.clone());
-            }
-            if let Some(by) = value.get("by_user_id") {
-                out.insert("by_user_id".to_string(), by.clone());
-            }
-            return Some(serde_json::Value::Object(out).to_string());
-        }
-        "book.merged" => {
-            // The losers are hidden post-merge, so their uuids cannot
-            // be re-checked; only the survivor's visibility gates the
-            // event, and `merged_from` is stripped (it would otherwise
-            // leak absorbed uuids to a survivor-only reader).
-            let uuid = value.get("survivor_uuid")?.as_str()?;
-            let visible = db
-                .visible_book_detail(user_id, is_admin, uuid)
-                .await
-                .ok()?
-                .is_some();
-            if !visible {
-                return None;
-            }
-            let mut out = serde_json::Map::new();
-            out.insert(
-                "survivor_uuid".to_string(),
-                serde_json::Value::String(uuid.to_string()),
-            );
-            if let Some(by) = value.get("by_user_id") {
-                out.insert("by_user_id".to_string(), by.clone());
-            }
-            return Some(serde_json::Value::Object(out).to_string());
-        }
-        "book.split" => {
-            // The new book is the existence-sensitive side. A reader of
-            // the new book gets the full payload; a reader of only the
-            // source gets a narrowed payload without the new uuid (no
-            // new-book existence leak, same narrowing as bulk).
-            let source_uuid = value.get("source_uuid")?.as_str()?;
-            let new_uuid = value.get("new_book_uuid")?.as_str()?;
-            let new_visible = db
-                .visible_book_detail(user_id, is_admin, new_uuid)
-                .await
-                .ok()?
-                .is_some();
-            if new_visible {
-                return Some(value.to_string());
-            }
-            let source_visible = db
-                .visible_book_detail(user_id, is_admin, source_uuid)
-                .await
-                .ok()?
-                .is_some();
-            if !source_visible {
-                return None;
-            }
-            let mut out = serde_json::Map::new();
-            out.insert(
-                "source_uuid".to_string(),
-                serde_json::Value::String(source_uuid.to_string()),
-            );
-            if let Some(file_ids) = value.get("file_ids") {
-                out.insert("file_ids".to_string(), file_ids.clone());
-            }
-            if let Some(by) = value.get("by_user_id") {
-                out.insert("by_user_id".to_string(), by.clone());
-            }
-            return Some(serde_json::Value::Object(out).to_string());
-        }
-        "file.added" | "file.moved" | "file.missing" | "file.restored" | "file.changed" => {
-            let file_id = value.get("file_id").and_then(|v| v.as_i64())?;
-            db.file_subject_visible(user_id, is_admin, file_id)
-                .await
-                .ok()?
-        }
-        "book.created" => {
-            let book_id = value.get("book_id").and_then(|v| v.as_i64())?;
-            db.is_book_visible_by_id(user_id, is_admin, book_id)
-                .await
-                .ok()?
-        }
-        "scan.started" | "scan.finished" | "calibre.imported" => {
-            let collection_id = value.get("collection_id").and_then(|v| v.as_i64())?;
-            db.is_collection_readable(user_id, is_admin, collection_id)
-                .await
-                .ok()?
-        }
-        _ => {
-            tracing::warn!(topic, "unknown outbox topic; event suppressed");
-            return None;
-        }
-    };
-    if !visible {
-        return None;
-    }
-    // Hygiene: file events forward ids only (strip from/to paths).
-    if topic.starts_with("file.") {
-        let file_id = value.get("file_id").and_then(|v| v.as_i64()).unwrap_or(-1);
-        let mut out = serde_json::Map::new();
-        out.insert("file_id".to_string(), serde_json::json!(file_id));
-        if let Some(book_id) = value.get("book_id") {
-            out.insert("book_id".to_string(), book_id.clone());
-        }
-        return Some(serde_json::Value::Object(out).to_string());
-    }
-    Some(value.to_string())
 }
 
 struct ChannelStream {
@@ -330,24 +150,4 @@ pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) ->
         Body::from_stream(ChannelStream { rx }),
     )
         .into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn last_event_id_parses_only_nonnegative_decimals() {
-        let mut headers = HeaderMap::new();
-        headers.insert("last-event-id", HeaderValue::from_static("42"));
-        assert_eq!(parse_last_event_id(&headers), Some(42));
-        headers.insert("last-event-id", HeaderValue::from_static("abc"));
-        assert_eq!(parse_last_event_id(&headers), None);
-        headers.insert("last-event-id", HeaderValue::from_static("-1"));
-        assert_eq!(parse_last_event_id(&headers), None);
-        headers.remove("last-event-id");
-        assert_eq!(parse_last_event_id(&headers), None);
-        headers.insert("last-event-id", HeaderValue::from_static("0"));
-        assert_eq!(parse_last_event_id(&headers), Some(0));
-    }
 }

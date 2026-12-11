@@ -1,0 +1,86 @@
+//!
+//! Served OpenAPI document: [`ApiDoc`] (utoipa paths + schemas).
+use lgl_api::{Health, ProblemDetails};
+use utoipa::OpenApi;
+
+use crate::dto_auth::{CollectionDto, CurrentUser, LoginRequest};
+use crate::dto_books::{BookDetailDto, BookDto, BookFileDto, BookListResponse};
+use crate::dto_edit::{
+    BookPatch, BulkEditRequest, BulkEditResponse, MergeRequest, MergeResponse, SplitRequest,
+    SplitResponse,
+};
+use crate::dto_search::{
+    DuplicateFileDto, DuplicateGroupDto, DuplicatesResponse, FacetCountDto, MissingItemDto,
+    MissingResponse, SearchFacetsDto, SearchHitDto, SearchResponse,
+};
+use crate::dto_shelves::{
+    CreateShelfRequest, ShelfBookRequest, ShelfBooksBatchRequest, ShelfDetailDto, ShelfDto,
+};
+
+#[derive(Debug, Clone, OpenApi)]
+#[openapi(
+    info(title = "Libri gratia librorum API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy)"),
+    paths(
+        crate::health::healthz,
+        crate::health::readyz,
+        crate::auth::login,
+        crate::auth::logout,
+        crate::auth::me,
+        crate::collections::list_collections,
+        crate::books::list_books,
+        crate::book_detail::book_detail,
+        crate::download::download_book_file,
+        crate::cover::book_cover,
+        crate::search::search_books,
+        crate::listings::list_missing,
+        crate::listings::list_duplicates,
+        crate::shelves::list_shelves,
+        crate::shelves::create_shelf,
+        crate::shelves::get_shelf,
+        crate::shelves::delete_shelf,
+        crate::shelf_books::add_shelf_book,
+        crate::shelf_books::add_shelf_books_batch,
+        crate::shelf_books::remove_shelf_book,
+        crate::edit::patch_book,
+        crate::bulk_edit::bulk_edit_book,
+        crate::merge::merge_books,
+        crate::split::split_book,
+        crate::opds_feeds::opds_navigation,
+        crate::opds_acquisition::opds_collection_acquisition,
+        crate::opds_feeds::opds_opensearch_description,
+        crate::events::events_stream
+    ),
+    components(schemas(
+        Health,
+        ProblemDetails,
+        LoginRequest,
+        CurrentUser,
+        CollectionDto,
+        BookDto,
+        BookListResponse,
+        BookFileDto,
+        BookDetailDto,
+        SearchHitDto,
+        FacetCountDto,
+        SearchFacetsDto,
+        SearchResponse,
+        ShelfDto,
+        ShelfDetailDto,
+        CreateShelfRequest,
+        ShelfBookRequest,
+        ShelfBooksBatchRequest,
+        MissingItemDto,
+        MissingResponse,
+        DuplicateFileDto,
+        DuplicateGroupDto,
+        DuplicatesResponse,
+        BookPatch,
+        BulkEditRequest,
+        BulkEditResponse,
+        MergeRequest,
+        MergeResponse,
+        SplitRequest,
+        SplitResponse
+    ))
+)]
+pub struct ApiDoc;
