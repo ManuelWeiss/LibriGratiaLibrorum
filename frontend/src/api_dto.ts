@@ -1,0 +1,161 @@
+// DTOs (mirror crates/server/src/app.rs). Pure types, no runtime code.
+
+export interface CurrentUser {
+  username: string;
+  role: string;
+  display_name: string | null;
+}
+
+export interface CollectionDto {
+  uuid: string;
+  name: string;
+  mode: string;
+  level: string;
+  book_count: number;
+}
+
+export interface BookDto {
+  uuid: string;
+  title: string;
+  title_sort: string;
+  series: string | null;
+  series_index: number | null;
+  publisher: string | null;
+  pubdate: string | null;
+  language: string | null;
+  source_rating: number | null;
+  authors: string | null;
+  file_name: string | null;
+}
+
+export interface BookListResponse {
+  items: BookDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface BookFileDto {
+  id: number;
+  filename: string;
+  format: string;
+  size: number;
+}
+
+export interface BookDetailDto {
+  uuid: string;
+  title: string;
+  title_sort: string;
+  series: string | null;
+  series_index: number | null;
+  publisher: string | null;
+  pubdate: string | null;
+  language: string | null;
+  source_rating: number | null;
+  authors: string | null;
+  file_name: string | null;
+  files: BookFileDto[];
+}
+
+export interface SearchHitDto {
+  uuid: string;
+  title: string;
+  title_sort: string;
+  series: string | null;
+  series_index: number | null;
+  publisher: string | null;
+  pubdate: string | null;
+  language: string | null;
+  source_rating: number | null;
+  authors: string | null;
+  file_name: string | null;
+  rank: number;
+  snippet: string;
+}
+
+export interface FacetCountDto {
+  name: string;
+  count: number;
+}
+
+export interface SearchFacetsDto {
+  authors: FacetCountDto[];
+  series: FacetCountDto[];
+  languages: FacetCountDto[];
+  formats: FacetCountDto[];
+}
+
+export interface SearchResponse {
+  items: SearchHitDto[];
+  total: number;
+  limit: number;
+  offset: number;
+  facets: SearchFacetsDto;
+}
+
+export interface ShelfDto {
+  uuid: string;
+  name: string;
+  shared: boolean;
+  book_count: number;
+}
+
+export interface ShelfDetailDto {
+  uuid: string;
+  name: string;
+  shared: boolean;
+  book_count: number;
+  books: BookDto[];
+}
+
+export interface MissingItemDto {
+  book_uuid: string;
+  title: string;
+  file_id: number;
+  filename: string;
+  missing_since: string | null;
+  collection_uuid: string;
+  collection_name: string;
+}
+
+export interface MissingResponse {
+  items: MissingItemDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface DuplicateFileDto {
+  book_uuid: string;
+  title: string;
+  file_id: number;
+  filename: string;
+  format: string;
+  collection_uuid: string;
+  collection_name: string;
+}
+
+export interface DuplicateGroupDto {
+  content_hash: string;
+  book_count: number;
+  file_count: number;
+  files: DuplicateFileDto[];
+}
+
+export interface DuplicatesResponse {
+  groups: DuplicateGroupDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface MergeResponse {
+  survivor_uuid: string;
+  merged_from: string[];
+}
+
+export interface SplitResponse {
+  source_uuid: string;
+  new_book_uuid: string;
+  file_ids: number[];
+}

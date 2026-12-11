@@ -1,0 +1,242 @@
+// Response validation at the trust boundary (plan §10.2).
+//
+// Every JSON payload is checked with a type guard before the app
+// trusts it: an unexpected shape fails closed (ApiShapeError)
+// instead of rendering unvalidated data.
+
+import type {
+  BookDetailDto,
+  BookDto,
+  BookListResponse,
+  CollectionDto,
+  CurrentUser,
+  DuplicateFileDto,
+  DuplicateGroupDto,
+  DuplicatesResponse,
+  MergeResponse,
+  MissingItemDto,
+  MissingResponse,
+  SearchFacetsDto,
+  SearchHitDto,
+  SearchResponse,
+  ShelfDetailDto,
+  ShelfDto,
+  SplitResponse,
+} from "./api_dto.js";
+import {
+  isBoolean,
+  isBookFileDto,
+  isFacetCountDto,
+  isNullableNumber,
+  isNullableString,
+  isNumber,
+  isRecord,
+  isString,
+  type UnknownRecord,
+} from "./api_primitives.js";
+
+function isCurrentUser(value: unknown): value is CurrentUser {
+  return (
+    isRecord(value) &&
+    isString(value["username"]) &&
+    isString(value["role"]) &&
+    isNullableString(value["display_name"])
+  );
+}
+
+function isCollectionDto(value: unknown): value is CollectionDto {
+  return (
+    isRecord(value) &&
+    isString(value["uuid"]) &&
+    isString(value["name"]) &&
+    isString(value["mode"]) &&
+    isString(value["level"]) &&
+    isNumber(value["book_count"])
+  );
+}
+
+function baseBookFields(value: UnknownRecord): boolean {
+  return (
+    isString(value["uuid"]) &&
+    isString(value["title"]) &&
+    isString(value["title_sort"]) &&
+    isNullableString(value["series"]) &&
+    isNullableNumber(value["series_index"]) &&
+    isNullableString(value["publisher"]) &&
+    isNullableString(value["pubdate"]) &&
+    isNullableString(value["language"]) &&
+    isNullableNumber(value["source_rating"]) &&
+    isNullableString(value["authors"]) &&
+    isNullableString(value["file_name"])
+  );
+}
+
+function isBookDto(value: unknown): value is BookDto {
+  return isRecord(value) && baseBookFields(value);
+}
+
+function isBookDetailDto(value: unknown): value is BookDetailDto {
+  return (
+    isRecord(value) &&
+    baseBookFields(value) &&
+    Array.isArray(value["files"]) &&
+    value["files"].every(isBookFileDto)
+  );
+}
+
+function isSearchHitDto(value: unknown): value is SearchHitDto {
+  return (
+    isRecord(value) &&
+    baseBookFields(value) &&
+    isNumber(value["rank"]) &&
+    isString(value["snippet"])
+  );
+}
+
+function isSearchFacetsDto(value: unknown): value is SearchFacetsDto {
+  if (!isRecord(value)) return false;
+  for (const key of ["authors", "series", "languages", "formats"]) {
+    const facets = value[key];
+    if (!Array.isArray(facets) || !facets.every(isFacetCountDto)) return false;
+  }
+  return true;
+}
+
+function isSearchResponse(value: unknown): value is SearchResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["items"]) &&
+    value["items"].every(isSearchHitDto) &&
+    isNumber(value["total"]) &&
+    isNumber(value["limit"]) &&
+    isNumber(value["offset"]) &&
+    isSearchFacetsDto(value["facets"])
+  );
+}
+
+function isBookListResponse(value: unknown): value is BookListResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["items"]) &&
+    value["items"].every(isBookDto) &&
+    isNumber(value["total"]) &&
+    isNumber(value["limit"]) &&
+    isNumber(value["offset"])
+  );
+}
+
+function baseShelfFields(value: UnknownRecord): boolean {
+  return (
+    isString(value["uuid"]) &&
+    isString(value["name"]) &&
+    isBoolean(value["shared"]) &&
+    isNumber(value["book_count"])
+  );
+}
+
+function isShelfDto(value: unknown): value is ShelfDto {
+  return isRecord(value) && baseShelfFields(value);
+}
+
+function isShelfDetailDto(value: unknown): value is ShelfDetailDto {
+  return (
+    isRecord(value) &&
+    baseShelfFields(value) &&
+    Array.isArray(value["books"]) &&
+    value["books"].every(isBookDto)
+  );
+}
+
+function isMissingItemDto(value: unknown): value is MissingItemDto {
+  return (
+    isRecord(value) &&
+    isString(value["book_uuid"]) &&
+    isString(value["title"]) &&
+    isNumber(value["file_id"]) &&
+    isString(value["filename"]) &&
+    isNullableString(value["missing_since"]) &&
+    isString(value["collection_uuid"]) &&
+    isString(value["collection_name"])
+  );
+}
+
+function isMissingResponse(value: unknown): value is MissingResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["items"]) &&
+    value["items"].every(isMissingItemDto) &&
+    isNumber(value["total"]) &&
+    isNumber(value["limit"]) &&
+    isNumber(value["offset"])
+  );
+}
+
+function isDuplicateFileDto(value: unknown): value is DuplicateFileDto {
+  return (
+    isRecord(value) &&
+    isString(value["book_uuid"]) &&
+    isString(value["title"]) &&
+    isNumber(value["file_id"]) &&
+    isString(value["filename"]) &&
+    isString(value["format"]) &&
+    isString(value["collection_uuid"]) &&
+    isString(value["collection_name"])
+  );
+}
+
+function isDuplicateGroupDto(value: unknown): value is DuplicateGroupDto {
+  return (
+    isRecord(value) &&
+    isString(value["content_hash"]) &&
+    isNumber(value["book_count"]) &&
+    isNumber(value["file_count"]) &&
+    Array.isArray(value["files"]) &&
+    value["files"].every(isDuplicateFileDto)
+  );
+}
+
+function isDuplicatesResponse(value: unknown): value is DuplicatesResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["groups"]) &&
+    value["groups"].every(isDuplicateGroupDto) &&
+    isNumber(value["total"]) &&
+    isNumber(value["limit"]) &&
+    isNumber(value["offset"])
+  );
+}
+
+function isMergeResponse(value: unknown): value is MergeResponse {
+  return (
+    isRecord(value) &&
+    isString(value["survivor_uuid"]) &&
+    Array.isArray(value["merged_from"]) &&
+    value["merged_from"].every(isString)
+  );
+}
+
+function isSplitResponse(value: unknown): value is SplitResponse {
+  return (
+    isRecord(value) &&
+    isString(value["source_uuid"]) &&
+    isString(value["new_book_uuid"]) &&
+    Array.isArray(value["file_ids"]) &&
+    value["file_ids"].every(isNumber)
+  );
+}
+
+/** Guard registry: path → validator, shared with the client. */
+export const guards = {
+  isCurrentUser,
+  isCollectionDto,
+  isBookDto,
+  isBookDetailDto,
+  isSearchResponse,
+  isBookListResponse,
+  isShelfDto,
+  isShelfDetailDto,
+  isMissingResponse,
+  isDuplicatesResponse,
+  isMergeResponse,
+  isSplitResponse,
+};

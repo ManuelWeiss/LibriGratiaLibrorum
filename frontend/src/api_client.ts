@@ -1,0 +1,183 @@
+// API client: transport, the `Api` interface, and error rendering.
+// Response shapes live in `api_dto.ts`, validators in `api_guards.ts`.
+
+import type {
+  BookDetailDto,
+  BookListResponse,
+  CollectionDto,
+  CurrentUser,
+  DuplicatesResponse,
+  MergeResponse,
+  MissingResponse,
+  SearchResponse,
+  ShelfDetailDto,
+  ShelfDto,
+  SplitResponse,
+} from "./api_dto.js";
+import {
+  ApiProblemError,
+  ApiShapeError,
+  isProblemDetails,
+  UnauthorizedError,
+} from "./api_errors.js";
+import { guards } from "./api_guards.js";
+
+/** Called on any 401 so the app can send the user to /login. */
+export interface ApiClientHooks {
+  onUnauthorized?: () => void;
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (text.length === 0) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new ApiShapeError("$");
+  }
+}
+
+async function requestJson(
+  hooks: ApiClientHooks,
+  path: string,
+  init: RequestInit,
+  guard: (value: unknown) => boolean,
+  guardPath: string,
+): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch {
+    throw new ApiProblemError(0, "network_error", "could not reach the server");
+  }
+  if (response.status === 401) {
+    hooks.onUnauthorized?.();
+    throw new UnauthorizedError();
+  }
+  if (response.status === 204) return null;
+  const data = await readJson(response);
+  if (!response.ok) {
+    if (isProblemDetails(data)) {
+      throw new ApiProblemError(response.status, data.title, data.detail);
+    }
+    throw new ApiProblemError(response.status, "error", `request failed (${response.status})`);
+  }
+  if (!guard(data)) throw new ApiShapeError(guardPath);
+  return data;
+}
+
+function paginationQuery(limit: number, offset: number): string {
+  return `limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`;
+}
+
+export interface Api {
+  login(username: string, password: string): Promise<CurrentUser>;
+  logout(): Promise<void>;
+  me(): Promise<CurrentUser>;
+  listCollections(): Promise<CollectionDto[]>;
+  listBooks(limit: number, offset: number): Promise<BookListResponse>;
+  getBook(uuid: string): Promise<BookDetailDto>;
+  search(q: string, limit: number, offset: number): Promise<SearchResponse>;
+  listShelves(): Promise<ShelfDto[]>;
+  createShelf(name: string, shared: boolean): Promise<ShelfDto>;
+  getShelf(uuid: string): Promise<ShelfDetailDto>;
+  deleteShelf(uuid: string): Promise<void>;
+  addShelfBook(shelfUuid: string, bookUuid: string): Promise<void>;
+  addShelfBooks(shelfUuid: string, bookUuids: string[]): Promise<void>;
+  removeShelfBook(shelfUuid: string, bookUuid: string): Promise<void>;
+  listMissing(limit: number, offset: number): Promise<MissingResponse>;
+  listDuplicates(limit: number, offset: number): Promise<DuplicatesResponse>;
+  mergeBooks(bookUuids: string[], into?: string): Promise<MergeResponse>;
+  splitBook(uuid: string, fileIds: number[]): Promise<SplitResponse>;
+}
+
+export function createApi(hooks: ApiClientHooks = {}): Api {
+  async function json<T>(
+    path: string,
+    init: RequestInit,
+    guard: (value: unknown) => value is T,
+    guardPath: string,
+  ): Promise<T> {
+    return (await requestJson(hooks, path, init, guard, guardPath)) as T;
+  }
+
+  return {
+    login: (username, password) =>
+      json(
+        "/api/v1/auth/login",
+        { method: "POST", body: JSON.stringify({ username, password }) },
+        guards.isCurrentUser,
+        "$",
+      ),
+    logout: async () => {
+      await requestJson(hooks, "/api/v1/auth/logout", { method: "POST" }, () => true, "$");
+    },
+    me: () => json("/api/v1/auth/me", { method: "GET" }, guards.isCurrentUser, "$"),
+    listCollections: () =>
+      json("/api/v1/collections", { method: "GET" }, (value): value is CollectionDto[] => Array.isArray(value) && value.every(guards.isCollectionDto), "$"),
+    listBooks: (limit, offset) =>
+      json(`/api/v1/books?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isBookListResponse, "$"),
+    getBook: (uuid) =>
+      json(`/api/v1/books/${encodeURIComponent(uuid)}`, { method: "GET" }, guards.isBookDetailDto, "$"),
+    search: (q, limit, offset) =>
+      json(`/api/v1/search?q=${encodeURIComponent(q)}&${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isSearchResponse, "$"),
+    listShelves: () =>
+      json("/api/v1/shelves", { method: "GET" }, (value): value is ShelfDto[] => Array.isArray(value) && value.every(guards.isShelfDto), "$"),
+    createShelf: (name, shared) =>
+      json("/api/v1/shelves", { method: "POST", body: JSON.stringify({ name, shared }) }, guards.isShelfDto, "$"),
+    getShelf: (uuid) =>
+      json(`/api/v1/shelves/${encodeURIComponent(uuid)}`, { method: "GET" }, guards.isShelfDetailDto, "$"),
+    deleteShelf: async (uuid) => {
+      await requestJson(hooks, `/api/v1/shelves/${encodeURIComponent(uuid)}`, { method: "DELETE" }, () => true, "$");
+    },
+    addShelfBook: async (shelfUuid, bookUuid) => {
+      await requestJson(hooks, `/api/v1/shelves/${encodeURIComponent(shelfUuid)}/books`, { method: "POST", body: JSON.stringify({ book_uuid: bookUuid }) }, () => true, "$");
+    },
+    addShelfBooks: async (shelfUuid, bookUuids) => {
+      await requestJson(hooks, `/api/v1/shelves/${encodeURIComponent(shelfUuid)}/books/batch`, { method: "POST", body: JSON.stringify({ book_uuids: bookUuids }) }, () => true, "$");
+    },
+    removeShelfBook: async (shelfUuid, bookUuid) => {
+      await requestJson(hooks, `/api/v1/shelves/${encodeURIComponent(shelfUuid)}/books/${encodeURIComponent(bookUuid)}`, { method: "DELETE" }, () => true, "$");
+    },
+    listMissing: (limit, offset) =>
+      json(`/api/v1/books/missing?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isMissingResponse, "$"),
+    listDuplicates: (limit, offset) =>
+      json(`/api/v1/duplicates?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isDuplicatesResponse, "$"),
+    mergeBooks: (bookUuids, into) =>
+      json(
+        "/api/v1/books/merge",
+        {
+          method: "POST",
+          body: JSON.stringify(
+            into === undefined ? { book_uuids: bookUuids } : { book_uuids: bookUuids, into },
+          ),
+        },
+        guards.isMergeResponse,
+        "$",
+      ),
+    splitBook: (uuid, fileIds) =>
+      json(
+        `/api/v1/books/${encodeURIComponent(uuid)}/split`,
+        { method: "POST", body: JSON.stringify({ file_ids: fileIds }) },
+        guards.isSplitResponse,
+        "$",
+      ),
+  };
+}
+
+/** Human-readable text for any client error (problem detail verbatim). */
+export function describeError(error: unknown): string {
+  if (error instanceof UnauthorizedError) return "Your session has expired. Please log in again.";
+  if (error instanceof ApiProblemError) return error.detail || error.title;
+  if (error instanceof ApiShapeError) return "The server returned an unexpected response.";
+  if (error instanceof Error) return error.message;
+  return "Something went wrong.";
+}
