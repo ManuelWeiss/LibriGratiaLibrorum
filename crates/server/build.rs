@@ -21,7 +21,11 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // Runtime env, NOT env!(): the compiled build script is reused
+    // across worktrees sharing a target dir, and env!() would bake in
+    // whichever checkout compiled it first (stale absolute paths).
+    let manifest =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let dist = manifest.join("../../frontend/dist");
     let placeholder = manifest.join("../../frontend/placeholder");
     println!("cargo:rerun-if-changed={}", placeholder.display());

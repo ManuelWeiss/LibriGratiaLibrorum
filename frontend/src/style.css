@@ -134,6 +134,23 @@ a {
   gap: 0.5rem;
 }
 
+.login-hero {
+  max-width: 640px;
+  margin: 2rem auto 0;
+  text-align: center;
+}
+
+.login-hero-img {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border);
+  display: block;
+}
+
+.login-title {
+  margin: 1rem 0 0;
+}
+
 .form-card input,
 .searchbar input,
 .inline-form input,

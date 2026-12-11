@@ -7,6 +7,46 @@ existing ebook collections in place — without moving, renaming, or writing to
 any file in read-only collections. Built in Rust (axum + SQLite) as a single
 static binary with an embedded web UI.
 
+## Quick start
+
+Prerequisites: Rust toolchain (stable), Node 26+ (LTS, frontend build only).
+
+```sh
+git clone https://github.com/ManuelWeiss/LibrisGratiaLibris.git
+cd LibrisGratiaLibris
+cd frontend && npm ci && npm run build && cd ..  # real SPA; skip for the placeholder page
+cargo build --release
+export LIBRIS_DATA_DIR=~/.libris-data
+./target/release/libris --data-dir $LIBRIS_DATA_DIR user add <name> --admin --password-stdin
+./target/release/libris --data-dir $LIBRIS_DATA_DIR collection-add /path/to/ebooks --name main --mode readonly
+./target/release/libris --data-dir $LIBRIS_DATA_DIR scan main
+LIBRIS_BIND_ADDR=127.0.0.1:8080 ./target/release/libris-server
+```
+
+Open `http://127.0.0.1:8080` and log in as the user just created.
+There is no default username/password — the first admin is created
+with `libris user add` above (`--password-stdin` reads the password
+without echoing it into shell history; omit `--admin` for a regular
+user). Point `--mode readonly` (the default) at an existing library:
+the server never writes into readonly collections.
+
+With Docker Compose (see `docker-compose.example.yml` and
+`docs/deployment.md`):
+
+```sh
+cp config.example.toml config.toml  # adjust as needed
+docker compose up -d --build
+# Create the first admin inside the container's /data:
+echo "secret-password" | docker compose run --rm --entrypoint libris libris \
+  --data-dir /data user add <name> --admin --password-stdin
+# Then register + scan a mounted collection the same way:
+docker compose run --rm --entrypoint libris libris --data-dir /data \
+  collection-add /collections/main --name main --mode readonly
+docker compose run --rm --entrypoint libris libris --data-dir /data scan main
+```
+
+Then open the published port and log in as the created user.
+
 Highlights of the design:
 
 - **Collections you already have** — register folders as read-only or managed
