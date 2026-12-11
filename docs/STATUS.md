@@ -429,18 +429,15 @@ two-step); `frontend/dist/` is git-ignored.
 
 All planned slices merged (HTTP skeleton, auth, detail/downloads/covers,
 matrix-rest, OPDS+SSE, embedded SPA, Docker image + drill) plus the API
-contract-test suite (landed below). In flight: `opencode/small-ones`
-(relation edits, OPDS pagination + search, spec tightening, Dockerfile
-frontend stage). Deliberately deferred past v1: shelf sharing (needs a
-`shelf_shares` table; view-vs-grant decision recorded — sharing must
-never confer access, collection membership stays the only grant).
-Next up after the small ones: real-usage dogfooding, then UI
-end-to-end tests (browser-driven login → browse → download flows),
-then the queued follow-ups: relation edits
-(authors/tags/identifiers) in the metadata patch (if the small-ones
-slice leaves fields out), merge/split execution
-(§11 lifecycle, separate slice), OPDS pagination/search descriptors
-(if left over), outbox retention + webhook delivery (HMAC, EgressGuard, retries).
+contract-test suite (landed below) and the small follow-ups batch
+(landed below: relation edits, OPDS pagination + OpenSearch, spec
+tightening, Docker SPA). Deliberately deferred past v1: shelf sharing
+(needs a `shelf_shares` table; view-vs-grant decision recorded —
+sharing must never confer access, collection membership stays the
+only grant). Next up: real-usage dogfooding, then UI end-to-end tests
+(browser-driven login → browse → download flows), then the queued
+follow-ups: merge/split execution (§11 lifecycle, separate slice),
+outbox retention + webhook delivery (HMAC, EgressGuard, retries).
 
 ## Phase 3 — API contract tests over the OpenAPI spec (landed, `opencode/contract-tests`)
 
@@ -559,6 +556,79 @@ Shippable backend container, plan §§10.3, 8.6 (`Dockerfile`,
   `scripts/backup-restore-drill.sh` re-run green locally (seed 3 →
   scan → login → backup → wipe → restore → reindex → zeros →
   DRILL GREEN).
+
+## Phase 3 — Small follow-ups batch (landed, `opencode/small-ones`)
+
+Four scoped items from the contract/OPDS/Docker hardening leftovers.
+All three relation fields are backed by the formats/storage layer, so
+none had to be left out (see below).
+
+| Surface | Behaviour |
+|---|---|
+| `PATCH /api/v1/books/{uuid}` + `POST /api/v1/books/bulk-edit` (relations) | `BookPatch` gains `authors` (list of names in order, OPF creators → `book_authors`), `tags` (list, OPF subjects → `book_tags`), `identifiers` (scheme → value map, OPF identifiers → `identifiers`). Absent = unchanged, explicit `null` or empty list/map clears; lists/maps are full replacements (trimmed, de-duplicated, ≤100 entries; entry ≤ `max_field_len`, schemes ≤128). Same gates as scalars: write on ≥1 collection of the book (403 read-only, identical 404 invisible/nonexistent), Calibre-locked aliases mirror the importer (`authors`/`author`/`author_sort`, `tags`/`tag`, `identifiers`/`identifier` plus `isbn`-scheme carrying locked) reject 422 `locked_field`, corrupt locks fail closed, all-or-nothing per object (single tx + outbox; bulk checks visibility/writability then locked before any write, 422 `not_editable` generic). `BookDetailDto` (PATCH response and `GET` detail) now carries `tags: string[]` + `identifiers: object` with the legacy `authors: string\|null` joined in position order, so edits round-trip. FTS follows automatically via the `book_authors`/`book_tags` triggers in the same tx |
+| OPDS pagination + OpenSearch | `GET /opds/collections/{uuid}` takes `limit`/`offset` exactly like `GET /api/v1/books` (default 50, max 200, clamped; non-numeric → 400 `invalid_input` after auth). Filter-before-paginate: `opensearch:totalResults` is the post-filter per-collection total (never global), plus `startIndex`/`itemsPerPage` and `rel="next"`/`previous"` links. New `GET /opds/opensearch.xml` (`application/opensearchdescription+xml`, same OPDS auth, static; template points at `GET /api/v1/search?q={searchTerms}`), linked from the navigation feed via `rel="search"`. Same paths, extended contract tests; the new path has its own `CONTRACT_MAP` entry + test |
+| Spec tightening (behaviour/spec decisions, no silent behaviour change) | Served reality kept; spec now says it precisely: `ProblemDetails` errors `application/problem+json` (was `application/json`); OPDS 200s `application/atom+xml; charset=utf-8` (was `text/plain`); `/api/v1/events` 200 `text/event-stream` (was `text/plain`); OpenSearch 200 `application/opensearchdescription+xml`; downloads declare all three sniffed types (`application/epub+zip`, `application/x-mobipocket-ebook`, `application/octet-stream`) with an EPUB example; covers declare `image/png` with an example; tiny XML/SSE examples added. Locked by `spec_media_types_are_accurate` against the served spec |
+| Docker frontend stage | `node:22-bookworm-slim` stage runs `npm ci && npm run build`; the Rust builder copies `dist/` to `frontend/dist` before `cargo build --release` so `rust-embed` embeds the real SPA (no runtime `/srv/frontend` copy — the binary serves from its embed). `docs/deployment.md` updated (multi-stage order, `GET /` serves the app). Backup/restore procedure unchanged |
+
+### Verification
+
+- 166 tests passing (2026-12-11, suite's own lines): api 2, auth 7,
+  calibre 6, cli 8, collfs 11, core 2, formats 13, jobs 4, scanner 19,
+  server 84 (54 + 30 `contract::*`), storage 10; zero clippy warnings,
+  fmt clean. New/changed tests: single-edit relations (set/replace,
+  clear via empty, absent-preserves, `authors`/`tags`/`identifiers`/`isbn`
+  locks 422, wrong-typed/empty entries 400) + bulk relations (happy re-read,
+  all-or-nothing with good book untouched, locked-tags batch 422 zero writes);
+  OPDS pagination (total 6 post-filter, disjoint pages, next/previous,
+  clamp 200, bad `limit` 400, unauthenticated beats bad pagination) +
+  OpenSearch document (200 content type, `ShortName`, search template,
+  401 + challenge) + navigation search link; contract patch/bulk/detail
+  with `tags`/`identifiers` schema assertions + negative shapes with a true
+  unknown field + `spec_media_types_are_accurate` (content keys for
+  SSE/OPDS/OpenSearch/cover/download/problem+json, examples present,
+  `BookPatch` array/object nullable, detail fields present).
+- Live server run (drill-restored DB, 3 books): `PATCH
+  {"authors":["Drill Author","Second Author"],"tags":["drill","live"],
+  "identifiers":{"isbn":"978-live-001"}}` → 200 with `"authors": "Drill
+  Author, Second Author"`, `"tags": ["drill","live"]`,
+  `"identifiers": {"isbn": "978-live-001"}`; OPDS acquisition
+  `?limit=2&offset=0` → `totalResults 3, itemsPerPage 2, rel="next" …offset=2`,
+  `?offset=2` → `Drill Book 3` + `rel="previous"`; OPDS entry now shows both
+  `<dc:creator>` values; `/opds/opensearch.xml` 200
+  `application/opensearchdescription+xml` with `ShortName` + REST template,
+  unauthenticated 401 `problem+json` + `Basic, Bearer`; `/openapi.json`
+  download content keys `['application/epub+zip',
+  'application/octet-stream', 'application/x-mobipocket-ebook']`, cover
+  `['image/png']`, patch 422 `['application/problem+json']`.
+- Real `docker build -t librisgratialibris:latest .` green (frontend
+  `npm ci`/`npm run build` + builder `cargo build --release --locked`
+  6m14s in-image + build-smoke `config ok`). Image checks:
+  `GET /` 200 `text/html` with `<script type="module"
+  src="/assets/index-CJn00RbB.js">` (real bundle, no placeholder text),
+  hashed asset 200 `text/javascript; charset=utf-8`, deep link
+  `/books/some-uuid` 200 HTML, `/openapi.json` lists
+  `/opds/opensearch.xml`.
+- Drills: native `scripts/backup-restore-drill.sh` green (scan
+  `added=3` → rescan zeros → `/healthz`+`/readyz` 200 → login → backup →
+  wipe → restore → `integrity_check: ok` → rescan zeros → DRILL GREEN);
+  Docker drill green against the rebuilt image (named `/data` volume,
+  `chmod 555` collection mounted `:ro`, `LIBRIS_BIND_ADDR=0.0.0.0:8080`
+  published port: `/healthz`/`readyz` 200, SPA + OpenSearch live, login,
+  backup to `/data/backups/db-2026-12-11.sqlite`, wipe + restore `0600`,
+  `reindex` ok, rescan zeros, reboot `/healthz` + login intact; container
+  uid 10001, health `healthy`).
+- Spec mismatch list shrank: `ProblemDetails`, OPDS, SSE, downloads/covers
+  media labels are fixed and asserted (see `contract.rs` module docs).
+  Remaining documented gaps: binary bodies still carry the `Vec<u8>`
+  `array<integer>` placeholder schema (now under accurate content types —
+  no utoipa spelling for `format: binary`); wrong-method 405s served but
+  undeclared; `POST /api/v1/auth/login` tolerates unknown fields while
+  shelf/patch/bulk DTOs reject them; oversized bodies collapse 413 → 400.
+- Fields left out of the relation edit: none. Authors, tags, and
+  identifiers all have formats (`RawMetadata`: creators/subjects/identifiers)
+  + storage (`book_authors`/`book_tags`/`identifiers` + scanner linkage)
+  backing, so all three landed. Non-goals untouched: shelf sharing,
+  merge/split, outbox retention/webhooks, UI tests — still open (see Next).
 
 ## Deferred
 
