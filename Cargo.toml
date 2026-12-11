@@ -53,6 +53,11 @@ utoipa = "5"
 base64 = "0.22"
 http-body-util = "0.1"
 rust-embed = "8"
+# Tests-only: validates contract responses against the served OpenAPI
+# schemas. No default features: schemas reference only internal
+# `#/components/schemas/...` pointers, so no HTTP/file retrieval is
+# needed (validators are built `.offline()` in tests).
+jsonschema = { version = "0.65", default-features = false }
 
 argon2 = "0.6"
 password-hash = "0.6"

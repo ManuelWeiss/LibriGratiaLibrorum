@@ -39,6 +39,7 @@ tempfile.workspace = true
 tower.workspace = true
 sqlx.workspace = true
 http-body-util.workspace = true
+jsonschema.workspace = true
 
 [lints]
 workspace = true
