@@ -1,5 +1,8 @@
 mod app;
 mod config;
+// API contract tests over the served OpenAPI spec (see `contract.rs`).
+#[cfg(test)]
+mod contract;
 mod events;
 mod frontend;
 mod opds;

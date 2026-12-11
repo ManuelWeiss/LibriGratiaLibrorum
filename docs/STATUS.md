@@ -428,14 +428,78 @@ two-step); `frontend/dist/` is git-ignored.
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
 All planned slices merged (HTTP skeleton, auth, detail/downloads/covers,
-matrix-rest, OPDS+SSE, embedded SPA, Docker image + drill). Next up:
-API contract tests (OpenAPI-based request/response validation in CI) +
+matrix-rest, OPDS+SSE, embedded SPA, Docker image + drill) plus the API
+contract-test suite (landed below). Next up:
 UI end-to-end tests (browser-driven login → browse → download flows),
 then the queued follow-ups: shelf sharing (needs a `shelf_shares`
 table — currently own-only by design), relation edits
 (authors/tags/identifiers) in the metadata patch, merge/split execution
 (§11 lifecycle, separate slice), OPDS pagination/search descriptors,
 outbox retention + webhook delivery (HMAC, EgressGuard, retries).
+
+## Phase 3 — API contract tests over the OpenAPI spec (landed, `opencode/contract-tests`)
+
+New suite `crates/server/src/contract.rs` (28 tests) plus the
+`jsonschema` dev-dependency (workspace `Cargo.toml`, `default-features =
+false`; validators built `.offline()` from the served components, so
+after `cargo fetch` the suite runs under `cargo test --offline`).
+Tests only — no handler, DTO, or router behaviour changed. The
+contract under test is the *served* `GET /openapi.json` fetched
+through the live router at test time, never a hand-copied spec.
+
+| Surface | Behaviour |
+|---|---|
+| Coverage | `CONTRACT_MAP` (method × spec path → contract test name) checked **both ways** against the parsed served spec: a spec operation without a map entry, or a stale map entry, fails with the offending operation named. The served bytes are also asserted identical to `ApiDoc::openapi()` (locks the `/openapi.json` handler to the derive). |
+| Served-route locking | Wrong-method probes for **every** spec path: each must answer `405 problem+json` (a dropped route would fall through to the `404` fallback; the embedded-SPA root and `/openapi.json` itself are the only documented served routes outside the spec). |
+| Per-operation schemas | Every JSON 200/201/4xx/5xx body is validated against the schema the served spec declares for that (path, method, status) — including nested `$ref`s, array roots (`/collections`, `/shelves`), and every `ProblemDetails`. The answered status itself must be one the spec declares for the operation. 204s assert empty bodies; binary/XML/SSE 200s assert the promised `Content-Type` and bytes instead (see spec notes). |
+| Authz core | All authenticated-route credential failures (no credential, dead/expired session, garbage/expired/revoked/out-of-scope tokens, malformed/`Basic`-on-REST `Authorization`, disabled-owner token, and `Basic`-over-plain-HTTP-without-LAN-opt-in on OPDS) are byte-identical `401 unauthenticated problem+json`; login failures (unknown / wrong / disabled) are byte-identical `401 invalid_credentials`. Invisible vs nonexistent is byte-identical `404 not_found` on **every** per-object route (detail, download, cover, OPDS acquisition, shelf get/delete, shelf add-book, PATCH) and `422 not_editable` on bulk-edit; counts/facets/shelf-counts re-verified post-filter. |
+| Negative shapes | Wrong types, missing required fields, unknown fields, oversized field (>64 KB) and oversized body (>2 MB) all → `400 problem+json` (never `500`, never HTML); unknown `/api/*` routes → `404` with the exact `application/problem+json` content type. |
+
+Spec-vs-server findings (reported, not "fixed" — tests-only slice;
+the server is right in each case, the spec labels are coarse
+utoipa defaults): `ProblemDetails` is declared `application/json`
+but correctly served as `application/problem+json`; OPDS 200s are
+declared `text/plain` but correctly served as
+`application/atom+xml; charset=utf-8`; `/api/v1/events` 200 is
+declared `text/plain` but correctly served as `text/event-stream`;
+download/cover 200s use a `Vec<u8>` (`array<integer>`) schema
+placeholder while MIME is sniffed content; wrong-method `405`s are
+served but undeclared; `POST /api/v1/auth/login` tolerates unknown
+fields while shelf/patch/bulk DTOs (`additionalProperties: false`)
+reject them; oversized bodies collapse Axum's `413` into uniform
+`400 invalid_input`. Tightening the spec descriptions is a follow-up
+slice that would need a behaviour/spec decision, not a silent edit.
+
+### Verification
+
+- 163 tests passing (2026-12-11, suite's own lines): api 2, auth 7,
+  calibre 6, cli 8, collfs 11, core 2, formats 13, jobs 4, scanner 19,
+  server 81 (53 existing + **28 new** `contract::*`), storage 10; zero
+  clippy warnings, fmt clean; `cargo fetch` then
+  `cargo test --offline -p libris-server` green (the new dep is
+  fetched + lock-pinned, validators need no network).
+- Mutation proof (temporary breakage, red, then reverted): returning
+  `BookListResponse` as hand-built JSON with `"total": "1"` (string)
+  instead of the integer fails the contract suite with
+  `get /api/v1/books 200 OK body must validate against served
+  schema: ["\"1\" is not of type \"integer\""]` (the same breakage
+  trips the pre-existing value assertion with the less precise
+  `left: String("2") right: 2`). After revert, `books_list_contract`
+  is green again. A `mutation_breakage_turns_suite_red` canary test
+  in the suite pins the same property permanently (required
+  `CurrentUser.username` removal fails `"username" is a required
+  property`).
+- Live run (loopback, no DB needed for the spec surface): `/healthz`
+  200 `application/json`; `/openapi.json` lists the same 24 operations
+  the coverage map covers; unauthenticated `/api/v1/auth/me` 401
+  `{"type":"about:blank","title":"unauthenticated","status":401,...}`;
+  `/api/v1/does-not-exist` 404 `application/problem+json`;
+  `POST /healthz` 405 `application/problem+json` + `Allow: GET,HEAD`.
+- Review gate before merge: full `contract.rs` read; gates re-run on
+  the final tree (163/0); no production-code diff (only
+  `Cargo.toml`/`crates/server/Cargo.toml`/`src/main.rs` test-gated
+  module registration + the new suite itself).
+
 ## Phase 3 — Docker image + backup/restore drill (merged, reviewed)
 
 Shippable backend container, plan §§10.3, 8.6 (`Dockerfile`,
