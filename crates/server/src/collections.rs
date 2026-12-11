@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_auth::CollectionDto;
-use crate::errors::{db_unavailable, internal_error};
-use crate::session::authenticated_user;
+use crate::errors::internal_error;
+use crate::session::authenticated_db;
 use crate::state::AppState;
 
 #[utoipa::path(
@@ -25,13 +25,9 @@ pub(crate) async fn list_collections(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db) = match authenticated_db(&state, &headers).await {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     let is_admin = ctx.is_admin();
     let rows = match db.visible_collections(ctx.user_id, is_admin).await {

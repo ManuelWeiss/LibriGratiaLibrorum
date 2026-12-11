@@ -350,24 +350,36 @@ impl DbAuthz {
         }
     }
 
-    pub async fn can_read_collection(
+    /// Shared collection-access check behind the read/write helpers:
+    /// scope gate, then admin bypass, then the stored grant.
+    async fn access_allows(
         &self,
         ctx: &AuthnContext,
         collection_id: i64,
+        scope: &str,
+        accepted: &[&str],
     ) -> Result<bool, AuthError> {
-        if !self.scope_allows(ctx, "read") {
+        if !self.scope_allows(ctx, scope) {
             return Ok(false);
         }
         if ctx.is_admin() {
             return Ok(true);
         }
-        Ok(matches!(
-            self.db
-                .get_access(collection_id, ctx.user_id)
-                .await?
-                .as_deref(),
-            Some("read") | Some("write")
-        ))
+        Ok(self
+            .db
+            .get_access(collection_id, ctx.user_id)
+            .await?
+            .as_deref()
+            .is_some_and(|grant| accepted.contains(&grant)))
+    }
+
+    pub async fn can_read_collection(
+        &self,
+        ctx: &AuthnContext,
+        collection_id: i64,
+    ) -> Result<bool, AuthError> {
+        self.access_allows(ctx, collection_id, "read", &["read", "write"])
+            .await
     }
 
     pub async fn can_write_collection(
@@ -375,19 +387,8 @@ impl DbAuthz {
         ctx: &AuthnContext,
         collection_id: i64,
     ) -> Result<bool, AuthError> {
-        if !self.scope_allows(ctx, "write") {
-            return Ok(false);
-        }
-        if ctx.is_admin() {
-            return Ok(true);
-        }
-        Ok(matches!(
-            self.db
-                .get_access(collection_id, ctx.user_id)
-                .await?
-                .as_deref(),
-            Some("write")
-        ))
+        self.access_allows(ctx, collection_id, "write", &["write"])
+            .await
     }
 
     pub fn can_manage_users(&self, ctx: &AuthnContext) -> bool {

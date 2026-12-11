@@ -18,16 +18,7 @@ async fn authz_unauthenticated_identical_across_failure_reasons() {
     // -- Login surface: unknown / wrong / disabled share ONE 401 body.
     let mut login_bodies: Vec<Vec<u8>> = Vec::new();
     for (username, password) in [("ghost", "correct-horse-123"), ("alice", "wrong-horse-123")] {
-        let body = serde_json::json!({"username": username, "password": password}).to_string();
-        let (s, h, b) = send(
-            fx.app.clone(),
-            "POST",
-            "/api/v1/auth/login",
-            None,
-            None,
-            Some(&body),
-        )
-        .await;
+        let (s, h, b) = login_request(fx.app.clone(), username, password).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED, "{username}");
         let v = assert_problem(&spec, &h, &b, s);
         assert_eq!(v["title"], "invalid_credentials");
@@ -37,17 +28,7 @@ async fn authz_unauthenticated_identical_across_failure_reasons() {
     seed_user(&fx.db, "disabled", "correct-horse-123", "user").await;
     let disabled = fx.db.get_user_by_name("disabled").await.unwrap();
     fx.db.disable_user(disabled.id, true).await.unwrap();
-    let body =
-        serde_json::json!({"username": "disabled", "password": "correct-horse-123"}).to_string();
-    let (s, h, b) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/auth/login",
-        None,
-        None,
-        Some(&body),
-    )
-    .await;
+    let (s, h, b) = login_request(fx.app.clone(), "disabled", "correct-horse-123").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED, "disabled login");
     let v = assert_problem(&spec, &h, &b, s);
     assert_eq!(v["title"], "invalid_credentials");

@@ -902,3 +902,56 @@ dependency, or API change; `CONTRACT_MAP` byte-identical.
   warnings (`clippy --workspace --all-targets -- -D warnings`), fmt
   clean. No other crate touched; no new deps.
 
+## Phase 3 — jscpd dedup, server+auth scope (pure refactor, `opencode/dedup`)
+
+`jscpd` became a gate (`lgl-gates`: `jscpd crates --min-lines 10
+--min-tokens 50 --threshold 5`). Baseline on main was
+124 clones / 1,768 duplicated lines (6.14%) workspace-wide, of which
+76 clones / 1,056 lines (7.68%) in this slice's scope
+(`crates/server` minus `opds*`, plus `crates/auth`). This slice
+eliminates every clone inside the scope by extracting shared
+helpers — no behaviour, API, dependency, or spec change
+(`openapi.json` is byte-identical before/after, verified by diff;
+`CONTRACT_MAP` unchanged).
+
+| Surface | Sharing |
+|---|---|
+| Production auth/query (`session.rs` + `errors.rs`) | `authenticated_db` (cookie/bearer + db in one step), `authenticated_writer` / `authenticated_writer_db` (write scope ± db), `authenticated_page` (auth → pagination → db for the `BookListQuery` listings, same order), `db_ref`, `query_params` + `json_body` (uniform 400 `invalid_input` extractor failures). Adopted by `collections`, `book_detail`, `cover`, `shelves`, `shelf_books`, `bulk_edit`, `merge`, `split`, `edit`, `books`, `listings`, `download`, `events`. The listings→`opds_acquisition` cross-boundary clone disappears on this side |
+| Production detail builder (`book_detail.rs`) | `detail_response` (files + `detail_relations` + `BookDetailDto`) shared by `GET` detail and `PATCH` (per-handler file-lookup log message preserved via a parameter) |
+| Production book mapping (`books.rs` / `search.rs`) | `list_books` maps through `book_dto` (was an inline copy); `search_hit_dto` builds the core via a destructured `BookDto` then `SearchHitDto` (FTS rank/snippet) |
+| Production DTOs (`dto_books.rs` / `dto_search.rs`) | `book_core_struct!` macro defines the 10 shared book fields once; `BookDto`, `BookDetailDto`, `SearchHitDto` invoke it with their own suffix fields (file-name docs/examples and trailing fields unchanged, so serde order + OpenAPI schema unchanged) |
+| Production stream (`channel_stream.rs`+, `download.rs` / `events.rs`) | One `ChannelStream<E>` mpsc `Stream` impl shared by the download fd chunks and the SSE frames |
+| `crates/auth` | `DbAuthz::access_allows` behind `can_read_collection` / `can_write_collection` (scope, admin, grant) |
+| Test client consolidation (`test_support.rs` + `contract_client.rs` + `test_extra.rs` + `test_build.rs`) | One canonical `on_req`/`oneshot` request builder (incl. raw-`Authorization` `send_with_authorization`); `contract_client::*` delegates to it; `test_extra::get_with_raw_auth` delegates to it; shared `events_response` + `sse_text(stop_on)` behind both SSE readers (contract reader keeps its status/content-type asserts + stop-on-`book.metadata_edited`); `frontend_tests` own mini-client replaced by the same helpers |
+| Test fixtures (`test_library.rs`, `test_files.rs`, `test_matrix.rs`, `contract_fixtures.rs`) | `seed_library_users` + `two_private_collections` + `alice_bob_cookies` shared by all five two-user fixtures (roots/levels stay per-fixture); `contract_fixtures` re-exports the shared app/user/token/byte builders and delegates, keeping the contract `Fx` shape |
+| Test builders (`test_extra.rs` / `test_build.rs` / `contract_http.rs`++) | `get_json` / `search_json` / `assert_single_hit` (app + contract search), `assert_problem_title`, `add_zebra_nights`, `second_present_file`, `add_to_shelf` / `delete_expect` (shelves/split), `post_json_value` / `download_expect` / `download_file`, `login_request`, `create_shelf` (contract + batch + `make_shelf`), `lock_book`, `send_json_ok` / `send_json_problem` / `patch_ok` / `patch_problem` / `opds_collection_text` (new `contract_http.rs`, split from `contract_spec.rs` to stay under the 250-line cap) |
+
+### Verification
+
+- 178 tests passing (suite's own lines): api 2, auth 7, calibre 6,
+  cli 8, collfs 11, core 2, formats 13, jobs 4, scanner 20,
+  server 92, storage 13 — counts identical to main (refactor only:
+  every assertion still executes; `assert_single_hit`,
+  `assert_problem_title`, `send_json_ok`/`problem`, and
+  `sse_text` carry the same checks). Zero clippy warnings
+  (`clippy --workspace --all-targets -- -D warnings`), fmt clean.
+- `jscpd` scope (`crates/server` minus `opds*` + `crates/auth`,
+  88 files): 76 clones / 1,056 duplicated lines (7.68%) → **0 clones
+  / 0 lines (0.00%)**. Workspace `jscpd crates --min-lines 10
+  --min-tokens 50 --threshold 5` (119 files): 124 clones / 1,768
+  lines (6.14%) → **47 clones / 698 lines (2.47%), exit 0** — the
+  remaining clones are all in the excluded crates/ignored files
+  (`storage` ~1,000-line clones land with the `split-rest` slice;
+  the two cross-boundary pairs `listings`↔`opds_acquisition` and
+  `contract_files_tests`↔`opds_feed_tests` are gone on this side, so
+  the parallel slice can drop its copies). No test was weakened or
+  deleted; no `#[ignore]` added; the only new `#[allow]` is a
+  `too_many_arguments` on the 8-arg contract helper with the same
+  shape as the pre-existing test-client allows.
+- `openapi.json` served by the built binary is byte-identical
+  before/after (45,834 bytes, `cmp` clean); `CONTRACT_MAP`
+  unchanged. No file over 250 lines in `crates/server` (verified);
+  `crates/auth/src/lib.rs` stays 670 lines as on main (out of
+  server-split scope; only its internal `can_read/write` pair was
+  factored).
+

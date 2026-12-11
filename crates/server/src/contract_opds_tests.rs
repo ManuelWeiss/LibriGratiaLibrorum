@@ -4,6 +4,7 @@ use axum::http::{StatusCode, header};
 
 use crate::contract_client::*;
 use crate::contract_fixtures::*;
+use crate::contract_http::*;
 use crate::contract_spec::*;
 
 #[tokio::test]
@@ -85,15 +86,13 @@ async fn opds_acquisition_contract() {
         .await
         .unwrap();
     // Default page carries both books + post-filter total 2.
-    let (s, _, body) = get_with_cookie(
+    let text = opds_collection_text(
+        &spec,
         fx.app.clone(),
-        &format!("/opds/collections/{}", fx.bob_coll_uuid),
+        &fx.bob_coll_uuid,
         Some(&fx.bob_cookie),
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_declared_status(&spec, "get", "/opds/collections/{uuid}", s);
-    let text = String::from_utf8_lossy(&body).into_owned();
     assert!(
         text.contains("<opensearch:totalResults>2</opensearch:totalResults>"),
         "{text}"
@@ -139,15 +138,13 @@ async fn opds_acquisition_contract() {
         )
         .await
         .unwrap();
-    let (s, _, body) = get_with_cookie(
+    let text = opds_collection_text(
+        &spec,
         fx.app.clone(),
-        &format!("/opds/collections/{}", fx.bob_coll_uuid),
+        &fx.bob_coll_uuid,
         Some(&fx.bob_cookie),
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_declared_status(&spec, "get", "/opds/collections/{uuid}", s);
-    let text = String::from_utf8_lossy(&body).into_owned();
     assert!(
         text.contains("<dc:title>untitled-book.epub</dc:title>"),
         "{text}"

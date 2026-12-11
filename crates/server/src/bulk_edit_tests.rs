@@ -2,9 +2,18 @@
 
 use axum::http::StatusCode;
 
+use crate::test_build::post_json_value;
 use crate::test_extra::detail_json;
 use crate::test_matrix::matrix_fixture;
 use crate::test_support::*;
+
+async fn bulk_post(
+    app: axum::Router,
+    cookie: Option<&str>,
+    body: &serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    post_json_value(app, "/api/v1/books/bulk-edit", cookie, body).await
+}
 
 #[tokio::test]
 async fn bulk_edit_is_all_or_nothing() {
@@ -13,19 +22,9 @@ async fn bulk_edit_is_all_or_nothing() {
     let body = serde_json::json!({
         "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
         "patch": {"language": "fr"}
-    })
-    .to_string();
-    let (s, _, body) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/books/bulk-edit",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
     assert_eq!(s, StatusCode::OK);
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["updated"], 2);
     for uuid in [&fx.alice_zebra_uuid, &fx.alice_second_uuid] {
         let v = detail_json(fx.app.clone(), uuid, &fx.alice_cookie).await;
@@ -36,19 +35,9 @@ async fn bulk_edit_is_all_or_nothing() {
     let body = serde_json::json!({
         "uuids": [fx.alice_zebra_uuid, fx.bob_zebra_uuid],
         "patch": {"language": "de"}
-    })
-    .to_string();
-    let (s, _, b) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/books/bulk-edit",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["title"], "not_editable");
     let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
     assert_eq!(v["language"], "fr", "failed batch must not partially write");
@@ -58,19 +47,9 @@ async fn bulk_edit_is_all_or_nothing() {
     let body = serde_json::json!({
         "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
         "patch": {"tags": ["bulk-tag"], "identifiers": {"uuid": "bulk-id"}}
-    })
-    .to_string();
-    let (s, _, body) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/books/bulk-edit",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
     assert_eq!(s, StatusCode::OK);
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["updated"], 2);
     for uuid in [&fx.alice_zebra_uuid, &fx.alice_second_uuid] {
         let v = detail_json(fx.app.clone(), uuid, &fx.alice_cookie).await;
@@ -81,19 +60,9 @@ async fn bulk_edit_is_all_or_nothing() {
     let body = serde_json::json!({
         "uuids": [fx.alice_zebra_uuid, fx.bob_zebra_uuid],
         "patch": {"tags": ["should-not-land"]}
-    })
-    .to_string();
-    let (s, _, b) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/books/bulk-edit",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["title"], "not_editable");
     let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
     assert_eq!(
@@ -105,22 +74,10 @@ async fn bulk_edit_is_all_or_nothing() {
     let body = serde_json::json!({
         "uuids": [fx.alice_zebra_uuid, NONEXISTENT_UUID],
         "patch": {"language": "de"}
-    })
-    .to_string();
-    let (s, _, b) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/books/bulk-edit",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&b).unwrap()["title"],
-        "not_editable"
-    );
+    assert_eq!(v["title"], "not_editable");
     // Locked field anywhere rejects the whole batch, zero writes.
     sqlx::query("UPDATE books SET metadata_locked_json = ? WHERE id = ?")
         .bind(r#"["title"]"#)
@@ -131,22 +88,10 @@ async fn bulk_edit_is_all_or_nothing() {
     let body = serde_json::json!({
         "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
         "patch": {"title": "Bulk Title"}
-    })
-    .to_string();
-    let (s, _, b) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/books/bulk-edit",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&b).unwrap()["title"],
-        "locked_field"
-    );
+    assert_eq!(v["title"], "locked_field");
     let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
     assert_eq!(v["title"], "Alice Zebra", "locked batch wrote nothing");
     // A locked relation on any book rejects the whole batch too.
@@ -159,22 +104,10 @@ async fn bulk_edit_is_all_or_nothing() {
     let body = serde_json::json!({
         "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
         "patch": {"tags": ["locked-tag"]}
-    })
-    .to_string();
-    let (s, _, b) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/books/bulk-edit",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&b).unwrap()["title"],
-        "locked_field"
-    );
+    assert_eq!(v["title"], "locked_field");
     let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
     assert_eq!(
         v["tags"],
@@ -186,36 +119,16 @@ async fn bulk_edit_is_all_or_nothing() {
         serde_json::json!([]),
         serde_json::json!(vec![NONEXISTENT_UUID; 101]),
     ] {
-        let body = serde_json::json!({"uuids": uuids, "patch": {"language": "de"}}).to_string();
-        let (s, _, b) = send(
-            fx.app.clone(),
-            "POST",
-            "/api/v1/books/bulk-edit",
-            Some(&fx.alice_cookie),
-            None,
-            Some(&body),
-        )
-        .await;
+        let body = serde_json::json!({"uuids": uuids, "patch": {"language": "de"}});
+        let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&b).unwrap()["title"],
-            "invalid_input"
-        );
+        assert_eq!(v["title"], "invalid_input");
     }
     // Unauthenticated is 401.
     let body = serde_json::json!({
         "uuids": [fx.alice_zebra_uuid],
         "patch": {"language": "de"}
-    })
-    .to_string();
-    let (s, _, _) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/books/bulk-edit",
-        None,
-        None,
-        Some(&body),
-    )
-    .await;
+    });
+    let (s, _) = bulk_post(fx.app.clone(), None, &body).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }

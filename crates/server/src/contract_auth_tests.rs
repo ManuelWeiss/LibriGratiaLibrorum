@@ -11,17 +11,8 @@ async fn login_contract() {
     let fx = fixture().await;
     let spec = served_spec(fx.app.clone()).await;
     // Happy path: 200 CurrentUser (schema-valid) + session cookie.
-    let body =
-        serde_json::json!({"username": "alice", "password": "alice-password-123"}).to_string();
-    let (status, headers, resp) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/auth/login",
-        None,
-        None,
-        Some(&body),
-    )
-    .await;
+    let (status, headers, resp) =
+        login_request(fx.app.clone(), "alice", "alice-password-123").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(content_type(&headers).as_deref(), Some("application/json"));
     assert_valid_response_body(&spec, "post", "/api/v1/auth/login", status, &resp);
@@ -47,16 +38,7 @@ async fn login_contract() {
     // Failure: 401 ProblemDetails (wrong password). Byte-identity across
     // failure reasons is asserted in
     // `authz_unauthenticated_identical_across_failure_reasons`.
-    let body = serde_json::json!({"username": "alice", "password": "wrong-horse-123"}).to_string();
-    let (status, headers, resp) = send(
-        fx.app.clone(),
-        "POST",
-        "/api/v1/auth/login",
-        None,
-        None,
-        Some(&body),
-    )
-    .await;
+    let (status, headers, resp) = login_request(fx.app.clone(), "alice", "wrong-horse-123").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let v = assert_problem(&spec, &headers, &resp, status);
     assert_eq!(v["title"], "invalid_credentials");

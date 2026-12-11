@@ -83,18 +83,14 @@ async fn single_edit_locked_readonly_and_invisible() {
         .execute(fx.db.pool())
         .await
         .unwrap();
-    let body = serde_json::json!({"authors": ["New Author"]}).to_string();
-    let (s, _, b) = send(
+    let (s, v) = patch_book(
         fx.app.clone(),
-        "PATCH",
-        &format!("/api/v1/books/{}", fx.alice_second_uuid),
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &fx.alice_second_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"authors": ["New Author"]}),
     )
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["title"], "locked_field");
     // `isbn` lock covers an identifiers edit carrying that scheme.
     sqlx::query("UPDATE books SET metadata_locked_json = ? WHERE id = ?")
@@ -103,18 +99,14 @@ async fn single_edit_locked_readonly_and_invisible() {
         .execute(fx.db.pool())
         .await
         .unwrap();
-    let body = serde_json::json!({"identifiers": {"isbn": "978-2"}}).to_string();
-    let (s, _, b) = send(
+    let (s, v) = patch_book(
         fx.app.clone(),
-        "PATCH",
-        &format!("/api/v1/books/{}", fx.alice_second_uuid),
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &fx.alice_second_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"identifiers": {"isbn": "978-2"}}),
     )
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["title"], "locked_field");
     // Invalid patches are 400: empty title, empty patch, unknown field,
     // wrong-typed relation, empty relation entry.
@@ -148,18 +140,14 @@ async fn single_edit_locked_readonly_and_invisible() {
         .execute(fx.db.pool())
         .await
         .unwrap();
-    let body = serde_json::json!({"title": "New Title"}).to_string();
-    let (s, _, b) = send(
+    let (s, v) = patch_book(
         fx.app.clone(),
-        "PATCH",
-        &format!("/api/v1/books/{}", fx.alice_second_uuid),
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &fx.alice_second_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"title": "New Title"}),
     )
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["title"], "locked_field");
     assert_eq!(v["status"], 422);
     let v = detail_json(fx.app.clone(), &fx.alice_second_uuid, &fx.alice_cookie).await;

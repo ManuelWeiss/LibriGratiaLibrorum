@@ -3,18 +3,32 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct BookDto {
-    pub uuid: String,
-    pub title: String,
-    pub title_sort: String,
-    pub series: Option<String>,
-    pub series_index: Option<f64>,
-    pub publisher: Option<String>,
-    pub pubdate: Option<String>,
-    pub language: Option<String>,
-    pub source_rating: Option<i64>,
-    pub authors: Option<String>,
+/// Define one book DTO sharing the core book fields (list / detail /
+/// search hits carry the same nine-on-the-wire fields; each DTO adds
+/// its own trailing fields). The field list is written once here so
+/// the fold stays in lockstep (serde order, utoipa schema, and the
+/// mapping helpers in `books` / `search`).
+macro_rules! book_core_struct {
+    ($name:ident, { $($extra:tt)* }) => {
+        #[derive(Debug, Clone, Serialize, ToSchema)]
+        pub struct $name {
+            pub uuid: String,
+            pub title: String,
+            pub title_sort: String,
+            pub series: Option<String>,
+            pub series_index: Option<f64>,
+            pub publisher: Option<String>,
+            pub pubdate: Option<String>,
+            pub language: Option<String>,
+            pub source_rating: Option<i64>,
+            pub authors: Option<String>,
+            $($extra)*
+        }
+    };
+}
+pub(crate) use book_core_struct;
+
+book_core_struct!(BookDto, {
     /// Display fallback for books with no metadata: basename (never a
     /// path) of the first `present` file the caller may read (same
     /// `collection_access` rule as the list filter — the lookup is
@@ -23,7 +37,7 @@ pub struct BookDto {
     /// `title || file_name || "Untitled"`.
     #[schema(example = "metadata-less-book.epub")]
     pub file_name: Option<String>,
-}
+});
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct BookListResponse {
@@ -51,18 +65,7 @@ pub struct BookFileDto {
     pub size: i64,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct BookDetailDto {
-    pub uuid: String,
-    pub title: String,
-    pub title_sort: String,
-    pub series: Option<String>,
-    pub series_index: Option<f64>,
-    pub publisher: Option<String>,
-    pub pubdate: Option<String>,
-    pub language: Option<String>,
-    pub source_rating: Option<i64>,
-    pub authors: Option<String>,
+book_core_struct!(BookDetailDto, {
     /// Display fallback, same rule as [`BookDto::file_name`]: basename
     /// (never a path) of the first `present` file the caller may read,
     /// or `null` when none is readable. Clients render
@@ -75,4 +78,4 @@ pub struct BookDetailDto {
     pub identifiers: std::collections::BTreeMap<String, String>,
     /// Only files the caller may read (present + readable collection).
     pub files: Vec<BookFileDto>,
-}
+});

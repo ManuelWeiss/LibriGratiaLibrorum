@@ -2,21 +2,17 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::HeaderMap;
+use axum::response::Response;
 use lgl_api::ProblemDetails;
 
-use crate::book_detail::detail_relations;
-use crate::books::{book_dto, file_basename};
-use crate::dto_books::{BookDetailDto, BookFileDto};
+use crate::book_detail::detail_response;
+use crate::dto_books::BookDetailDto;
 use crate::dto_edit::BookPatch;
 use crate::edit_model::merged_patch;
 use crate::edit_validate::{load_for_edit, locked_check, patched_field_names, validate_patch};
-use crate::errors::{
-    db_unavailable, forbidden_response, internal_error, not_found_response, problem,
-    require_write_scope,
-};
-use crate::session::authenticated_user;
+use crate::errors::{forbidden_response, internal_error, json_body, not_found_response};
+use crate::session::{authenticated_writer, db_ref};
 use crate::state::AppState;
 
 #[utoipa::path(
@@ -41,30 +37,20 @@ pub(crate) async fn patch_book(
     Path(uuid): Path<String>,
     body: Result<Json<BookPatch>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
+    let ctx = match authenticated_writer(&state, &headers).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let Json(patch) = match body {
+    let patch = match json_body(body, "patch body rejected") {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "patch body rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid request body",
-            );
-        }
+        Err(resp) => return resp,
     };
     if let Err(resp) = validate_patch(&patch) {
         return resp;
     }
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     let loaded = match load_for_edit(db, ctx.user_id, ctx.is_admin(), &uuid).await {
         Ok(v) => v,
@@ -118,44 +104,12 @@ pub(crate) async fn patch_book(
             return internal_error();
         }
     };
-    let files = match db
-        .visible_book_files(ctx.user_id, ctx.is_admin(), row.id)
-        .await
-    {
-        Ok(files) => files,
-        Err(e) => {
-            tracing::warn!(error = %e, "patched book files failed");
-            return internal_error();
-        }
-    };
-    let (authors, tags, identifiers) = match detail_relations(db, row.id).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let base = book_dto(row);
-    Json(BookDetailDto {
-        uuid: base.uuid,
-        title: base.title,
-        title_sort: base.title_sort,
-        series: base.series,
-        series_index: base.series_index,
-        publisher: base.publisher,
-        pubdate: base.pubdate,
-        language: base.language,
-        source_rating: base.source_rating,
-        authors,
-        file_name: base.file_name,
-        tags,
-        identifiers,
-        files: files
-            .into_iter()
-            .map(|f| BookFileDto {
-                id: f.id,
-                filename: file_basename(&f.rel_path_raw).to_string(),
-                format: f.format,
-                size: f.size,
-            })
-            .collect(),
-    })
-    .into_response()
+    detail_response(
+        db,
+        ctx.user_id,
+        ctx.is_admin(),
+        "patched book files failed",
+        row,
+    )
+    .await
 }
