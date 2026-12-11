@@ -2,7 +2,7 @@
 
 Image for `libris-server` + `libris` CLI with the embedded SPA. The
 frontend stage builds the real app (`npm ci && npm run build` on
-`node:22-bookworm-slim`) and the Rust build embeds the resulting
+`node:26-trixie-slim`) and the Rust build embeds the resulting
 `dist/` via `rust-embed` (see `Dockerfile` header) — no separate
 frontend volume or runtime asset copy is needed; `GET /` serves the
 app and client routes fall back to `index.html` from the binary
@@ -15,10 +15,10 @@ docker build -t librisgratialibris:latest .
 ```
 
 Multi-stage: frontend (`npm ci && npm run build` on
-`node:22-bookworm-slim`) → `cargo build --release --locked` on
-`rust:1-bookworm` (the builder copies the built `dist/` to
+`node:26-trixie-slim`) → `cargo build --release --locked` on
+`rust:1-trixie` (the builder copies the built `dist/` to
 `frontend/dist` before `cargo build` so `rust-embed` embeds the real
-app, not the committed placeholder), then a `debian:bookworm-slim`
+app, not the committed placeholder), then a `debian:trixie-slim`
 runtime containing only the two binaries
 (`/usr/local/bin/libris`, `/usr/local/bin/libris-server`),
 `ca-certificates`, and `curl` (used by the `HEALTHCHECK`).

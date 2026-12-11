@@ -17,7 +17,7 @@
 # this stage. Debian slim gives full parity with the tested environment.
 
 # ---- stage 1: frontend ----
-FROM node:22-bookworm-slim AS frontend
+FROM node:26-trixie-slim AS frontend
 WORKDIR /src
 # Install deps first so this layer caches unless the lockfile changes.
 COPY frontend/package.json frontend/package-lock.json ./
@@ -26,7 +26,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # ---- stage 2: build ----
-FROM rust:1-bookworm AS builder
+FROM rust:1-trixie AS builder
 WORKDIR /src
 # The real SPA bundle, built above, lands where `rust-embed` and
 # `build.rs` look for it (`crates/server/../../frontend/dist`).
@@ -39,7 +39,7 @@ COPY crates/ ./crates/
 RUN cargo build --release --locked
 
 # ---- stage 3: runtime ----
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
