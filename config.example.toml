@@ -19,4 +19,8 @@ trusted_proxies = []
 
 https_enforced = true
 # DANGER (LAN dev only): allow HTTP Basic over plain HTTP.
+# CONSTRAINT: setting this to true REQUIRES https_enforced = false —
+# the server refuses to start otherwise ("allow_basic_over_http_lan
+# requires https_enforced=false"). Only enable both-off on a trusted
+# LAN; never expose such an instance to the internet.
 allow_basic_over_http_lan = false
