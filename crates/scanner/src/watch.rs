@@ -31,7 +31,7 @@
 //! Log lines never contain file contents.
 
 use super::{ScanOptions, ScanReport, scan_collection};
-use libris_storage::Db;
+use lgl_storage::Db;
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch};
 use std::path::{Path, PathBuf};
@@ -67,7 +67,7 @@ impl Default for WatchOptions {
 /// - paths under `cache_dir` (the path itself included; an empty
 ///   `cache_dir` ignores nothing),
 /// - paths with any component starting with `.` (hidden files/dirs),
-/// - temp/partial leaf names: `*.part`, `*.tmp`, `*.libris-tmp-*`
+/// - temp/partial leaf names: `*.part`, `*.tmp`, `*.lgl-tmp-*`
 ///   (case-insensitive).
 ///
 /// Everything else triggers a rescan, whatever the extension or event kind:
@@ -92,7 +92,7 @@ fn path_triggers(path: &Path, cache_dir: &Path) -> bool {
         Some(n) => n,
         None => return true,
     };
-    !(name.ends_with(".part") || name.ends_with(".tmp") || name.contains(".libris-tmp-"))
+    !(name.ends_with(".part") || name.ends_with(".tmp") || name.contains(".lgl-tmp-"))
 }
 
 /// Run one non-deep [`scan_collection`] for `collection`.
@@ -258,7 +258,7 @@ async fn scan_and_log(db: &Db, collection: &str, cache_dir: &Path, via: &str) {
 mod tests {
     use super::*;
     use crate::ScanOutcome;
-    use libris_core::CollectionMode;
+    use lgl_core::CollectionMode;
 
     #[test]
     fn empty_batch_never_rescans() {
@@ -364,12 +364,12 @@ mod tests {
         let temp = [
             "/lib/book.epub.part",
             "/lib/book.tmp",
-            "/lib/book.libris-tmp-12345",
-            "/lib/book.libris-tmp-abc.epub",
+            "/lib/book.lgl-tmp-12345",
+            "/lib/book.lgl-tmp-abc.epub",
             "/lib/BOOK.PART",
             "/lib/Book.TMP",
-            "/lib/Book.Libris-TMP-1",
-            "/lib/.libris-tmp-1",
+            "/lib/Book.LGL-TMP-1",
+            "/lib/.lgl-tmp-1",
         ];
         for case in temp {
             assert!(
@@ -383,7 +383,7 @@ mod tests {
             "/lib/book.stmp",
             "/lib/part",
             "/lib/tmp",
-            "/lib/book.libris-tmp",
+            "/lib/book.lgl-tmp",
             "/lib/book.PARTX",
             // Temp-looking *directory* with a normal file inside.
             "/lib/dir.tmp/book.epub",

@@ -1,4 +1,4 @@
-# LibrisGratiaLibris — read-only web UI (frontend slice 1)
+# Libri gratia librorum — read-only web UI (frontend slice 1)
 
 A small embedded SPA over the read-only API (`/api/v1/...`):
 
@@ -27,7 +27,7 @@ cargo build
 - `npm run build` = `tsc --noEmit && vite build` (typecheck + bundle).
 - `npm run typecheck` = `tsc --noEmit` only.
 - `npm run dev` = Vite dev server with `/api`, `/healthz`, `/readyz`
-  proxied to `http://127.0.0.1:8080` (run `libris-server` alongside).
+  proxied to `http://127.0.0.1:8080` (run `lgl-server` alongside).
 
 ## Clean-checkout `cargo build`
 
@@ -50,7 +50,7 @@ placeholder sources in `frontend/placeholder/` are committed.
   pre-sanitised server-side and still shown as text).
 - CSP-compatible: production `index.html` has no inline scripts or
   styles (external module + stylesheet only), no `eval`/`new Function`.
-- Session cookie only: the `libris_session` HttpOnly cookie is the sole
+- Session cookie only: the `lgl_session` HttpOnly cookie is the sole
   credential — no tokens in `localStorage`/`sessionStorage`, no
   `Authorization` header from the browser. Client state is in-memory
   and re-fetched (`GET /api/v1/auth/me`) on every load.

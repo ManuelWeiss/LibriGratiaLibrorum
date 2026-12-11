@@ -2,17 +2,17 @@
 description: Run the backup/restore drill natively and (when Docker is available) inside the image; produce the transcript.
 ---
 
-# libris-drill
+# lgl-drill
 
 `scripts/backup-restore-drill.sh` is the drill. It takes env knobs
-(`DATA_DIR`, `LIB_DIR`, `BACKUP`, `BIND_ADDR`, `LIBRIS_BIN`,
-`LIBRIS_SERVER_BIN`) and asserts every step itself (`set -euo
+(`DATA_DIR`, `LIB_DIR`, `BACKUP`, `BIND_ADDR`, `LGL_BIN`,
+`LGL_SERVER_BIN`) and asserts every step itself (`set -euo
 pipefail` + `fail`); a green run ends with `DRILL GREEN`.
 
 ## Native run (always)
 
 ```sh
-cargo build -p libris-server -p libris-cli
+cargo build -p lgl-server -p lgl-cli
 PATH=$PWD/target/debug:$PATH DATA_DIR=/tmp/drill/data LIB_DIR=/tmp/drill/lib \
   BACKUP=/tmp/drill/backup.sqlite BIND_ADDR=127.0.0.1:18XXX \
   bash scripts/backup-restore-drill.sh
@@ -21,7 +21,7 @@ PATH=$PWD/target/debug:$PATH DATA_DIR=/tmp/drill/data LIB_DIR=/tmp/drill/lib \
 ## Docker run (only if `docker ps` works)
 
 ```sh
-docker build -t librisgratialibris:latest .
+docker build -t lgl:latest .
 # drill inside the image via --entrypoint, or compose per docs/deployment.md
 ```
 

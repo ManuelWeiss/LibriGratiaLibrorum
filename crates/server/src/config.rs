@@ -1,4 +1,4 @@
-//! Server configuration: TOML file + `LIBRIS_` env overrides.
+//! Server configuration: TOML file + `LGL_` env overrides.
 //!
 //! Security-relevant defaults (plan section 3):
 //! - `bind_addr` defaults to loopback only; LAN/public exposure is opt-in.
@@ -69,16 +69,16 @@ impl AppConfig {
             let file: Self = toml::from_str(&text)?;
             cfg = file;
         }
-        if let Ok(v) = std::env::var("LIBRIS_BIND_ADDR") {
+        if let Ok(v) = std::env::var("LGL_BIND_ADDR") {
             cfg.bind_addr = v;
         }
-        if let Ok(v) = std::env::var("LIBRIS_DATA_DIR") {
+        if let Ok(v) = std::env::var("LGL_DATA_DIR") {
             cfg.data_dir = PathBuf::from(v);
         }
-        if let Ok(v) = std::env::var("LIBRIS_BASE_URL") {
+        if let Ok(v) = std::env::var("LGL_BASE_URL") {
             cfg.base_url = Some(v);
         }
-        if let Ok(v) = std::env::var("LIBRIS_READER_BASE_URL") {
+        if let Ok(v) = std::env::var("LGL_READER_BASE_URL") {
             cfg.reader_base_url = Some(v);
         }
         Ok(cfg)

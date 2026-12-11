@@ -1,5 +1,5 @@
 [package]
-name = "libris-calibre"
+name = "lgl-calibre"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,15 +12,15 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 unicode-normalization.workspace = true
-libris-storage.workspace = true
-libris-core.workspace = true
+lgl-storage.workspace = true
+lgl-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio.workspace = true
 zip.workspace = true
-libris-scanner.workspace = true
-libris-formats.workspace = true
+lgl-scanner.workspace = true
+lgl-formats.workspace = true
 
 [lints]
 workspace = true

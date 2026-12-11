@@ -1,18 +1,18 @@
 //! Admin CLI: collections, scans, inspection, integrity, backup.
 
 use clap::{Parser, Subcommand};
-use libris_core::CollectionMode;
-use libris_jobs::{HandlerError, JobHandler, JobKind, JobOutcome, Worker, idempotency_key};
-use libris_scanner::watch::{WatchOptions, Watcher};
-use libris_scanner::{ScanOutcome, ScanReport};
-use libris_storage::{Db, JobRow, MemberRow, SearchHit, TokenRow, UserRow};
+use lgl_core::CollectionMode;
+use lgl_jobs::{HandlerError, JobHandler, JobKind, JobOutcome, Worker, idempotency_key};
+use lgl_scanner::watch::{WatchOptions, Watcher};
+use lgl_scanner::{ScanOutcome, ScanReport};
+use lgl_storage::{Db, JobRow, MemberRow, SearchHit, TokenRow, UserRow};
 use std::path::{Path, PathBuf};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(name = "libris", about = "LibrisGratiaLibris admin CLI")]
+#[command(name = "lgl", about = "Libri gratia librorum admin CLI")]
 struct Cli {
-    /// Data directory (db.sqlite, cache/). Env LIBRIS_DATA_DIR, default ./data.
+    /// Data directory (db.sqlite, cache/). Env LGL_DATA_DIR, default ./data.
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -21,7 +21,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Cmd {
-    /// Validate server config (delegates to libris-server).
+    /// Validate server config (delegates to lgl-server).
     ConfigCheck {
         #[arg(long)]
         config: Option<String>,
@@ -188,7 +188,7 @@ fn data_dir(cli: &Cli) -> PathBuf {
     if let Some(d) = &cli.data_dir {
         return d.clone();
     }
-    if let Ok(v) = std::env::var("LIBRIS_DATA_DIR") {
+    if let Ok(v) = std::env::var("LGL_DATA_DIR") {
         return PathBuf::from(v);
     }
     PathBuf::from("./data")
@@ -201,14 +201,14 @@ fn rt() -> tokio::runtime::Runtime {
         .expect("tokio runtime")
 }
 
-fn open_db(dir: &PathBuf) -> anyhow::Result<libris_storage::Db> {
+fn open_db(dir: &PathBuf) -> anyhow::Result<lgl_storage::Db> {
     if let Some(parent) = dir.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::create_dir_all(dir)?;
-    Ok(rt().block_on(libris_storage::Db::open(&dir.join("db.sqlite")))?)
+    Ok(rt().block_on(lgl_storage::Db::open(&dir.join("db.sqlite")))?)
 }
 
 #[derive(Debug)]
@@ -229,12 +229,12 @@ impl JobHandler for CliHandler {
                     .ok_or_else(|| HandlerError::permanent("missing collection"))?
                     .to_string();
                 let deep = v.get("deep").and_then(|d| d.as_bool()).unwrap_or(false);
-                let opts = libris_scanner::ScanOptions {
+                let opts = lgl_scanner::ScanOptions {
                     deep,
                     cache_dir: self.data_dir.join("cache"),
                     ..Default::default()
                 };
-                let rep = libris_scanner::scan_collection(&self.db, &collection, &opts)
+                let rep = lgl_scanner::scan_collection(&self.db, &collection, &opts)
                     .await
                     .map_err(|e| HandlerError::retry(e.to_string()))?;
                 if matches!(rep.outcome, ScanOutcome::Aborted | ScanOutcome::Failed) {
@@ -281,7 +281,7 @@ async fn user_add(
     if is_first {
         println!("first user: granted admin");
     }
-    let hash = libris_auth::hash_password(password)?;
+    let hash = lgl_auth::hash_password(password)?;
     let row = db.create_user(username, display_name, &hash, role).await?;
     println!(
         "user {} id={} uuid={} role={}",
@@ -337,8 +337,8 @@ async fn token_mint(
         }
     }
     let user = db.get_user_by_name(username).await?;
-    let (presented, prefix, token_hash) = libris_auth::mint_token();
-    let expires_at = expires_days.map(libris_auth::expiry_after_days);
+    let (presented, prefix, token_hash) = lgl_auth::mint_token();
+    let expires_at = expires_days.map(lgl_auth::expiry_after_days);
     let scopes_json = serde_json::to_string(effective)?;
     let row = db
         .create_token(
@@ -491,12 +491,12 @@ async fn scan_inline(
     collection: &str,
     deep: bool,
 ) -> anyhow::Result<ScanReport> {
-    let opts = libris_scanner::ScanOptions {
+    let opts = lgl_scanner::ScanOptions {
         deep,
         cache_dir: data_dir.join("cache"),
         ..Default::default()
     };
-    let rep = libris_scanner::scan_collection(db, collection, &opts).await?;
+    let rep = lgl_scanner::scan_collection(db, collection, &opts).await?;
     println!(
         "scan {collection}: {:?} gen={} added={} updated={} moved={} restored={} missing={}",
         rep.outcome, rep.generation, rep.added, rep.updated, rep.moved, rep.restored, rep.missing
@@ -592,7 +592,7 @@ async fn calibre_import(
     collection: &str,
     calibre_db: &Path,
     dry_run: bool,
-) -> anyhow::Result<libris_calibre::CalibreReport> {
+) -> anyhow::Result<lgl_calibre::CalibreReport> {
     let _ = data_dir;
     let coll = match db.get_collection_by_name(collection).await {
         Ok(c) => c,
@@ -604,8 +604,8 @@ async fn calibre_import(
             }
         }
     };
-    let opts = libris_calibre::CalibreImportOptions { dry_run };
-    let rep = libris_calibre::import_collection(db, coll.id, calibre_db, &opts).await?;
+    let opts = lgl_calibre::CalibreImportOptions { dry_run };
+    let rep = lgl_calibre::import_collection(db, coll.id, calibre_db, &opts).await?;
     println!(
         "calibre import {}: seen={} matched={} filled={} skipped={}",
         if dry_run { "(dry-run)" } else { "" },
@@ -644,7 +644,7 @@ fn main() -> anyhow::Result<()> {
     let dir = data_dir(&cli);
     match cli.cmd {
         Cmd::ConfigCheck { .. } => {
-            println!("use `libris-server --check-config [--config FILE]` to validate config");
+            println!("use `lgl-server --check-config [--config FILE]` to validate config");
         }
         Cmd::CollectionAdd { path, name, mode } => {
             let mode = match mode.as_str() {
@@ -704,7 +704,7 @@ fn main() -> anyhow::Result<()> {
             ))?;
         }
         Cmd::Inspect { file } => {
-            use libris_formats::{FormatHandler, ParseLimits};
+            use lgl_formats::{FormatHandler, ParseLimits};
             use std::io::Read as _;
             let path = PathBuf::from(&file);
             let mut f = std::fs::File::open(&path)?;
@@ -718,8 +718,8 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             let limits = ParseLimits::default();
-            let epub = libris_formats::epub::EpubHandler::new(limits.clone());
-            let mobi = libris_formats::mobi::MobiHandler::new(limits.clone());
+            let epub = lgl_formats::epub::EpubHandler::new(limits.clone());
+            let mobi = lgl_formats::mobi::MobiHandler::new(limits.clone());
             let (kind, md, cover, toc) = if epub.probe(&head[..n]) {
                 let md = epub.extract_metadata(&mut f)?;
                 let cover = epub.extract_cover(&mut f)?.map(|c| c.mime);
@@ -916,7 +916,7 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libris_core::CollectionMode;
+    use lgl_core::CollectionMode;
 
     async fn test_db() -> (tempfile::TempDir, Db, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -986,8 +986,8 @@ mod tests {
         let prefix = row.prefix.clone().unwrap();
         let stored = db.get_token_by_prefix(&prefix).await.unwrap().unwrap();
         assert_eq!(stored.id, row.id);
-        let body = presented.strip_prefix("libris_").unwrap();
-        assert!(libris_auth::secret_matches(body, &stored.token_hash));
+        let body = presented.strip_prefix("lgl_").unwrap();
+        assert!(lgl_auth::secret_matches(body, &stored.token_hash));
         let toks = token_list(&db, &data_dir, "alice").await.unwrap();
         assert_eq!(toks.len(), 1);
         assert_eq!(toks[0].name, "my-token");
@@ -1202,9 +1202,9 @@ mod tests {
 
     #[test]
     fn expiry_after_days_is_future() {
-        let e = libris_auth::expiry_after_days(7);
+        let e = lgl_auth::expiry_after_days(7);
         assert_eq!(e.len(), 19);
-        let e_now = libris_auth::expiry_after_days(0);
+        let e_now = lgl_auth::expiry_after_days(0);
         assert_eq!(e_now.len(), 19);
         assert!(e > e_now);
     }

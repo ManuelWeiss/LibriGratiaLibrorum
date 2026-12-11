@@ -1,4 +1,4 @@
-# LibrisGratiaLibris — Merged Implementation Plan
+# Libri gratia librorum — Merged Implementation Plan
 
 Status: v1 merged plan (supersedes Draft v2 roadmap)
 Sources merged:

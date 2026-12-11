@@ -1,5 +1,5 @@
-# LibrisGratiaLibris example config. Copy to config.toml and adjust.
-# Env overrides: LIBRIS_BIND_ADDR, LIBRIS_DATA_DIR, LIBRIS_BASE_URL, LIBRIS_READER_BASE_URL.
+# Libri gratia librorum example config. Copy to config.toml and adjust.
+# Env overrides: LGL_BIND_ADDR, LGL_DATA_DIR, LGL_BASE_URL, LGL_READER_BASE_URL.
 
 # Loopback by default. Expose via reverse proxy or explicit Docker -p.
 bind_addr = "127.0.0.1:8080"

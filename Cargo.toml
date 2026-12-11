@@ -67,15 +67,15 @@ subtle = "2"
 notify = "9"
 notify-debouncer-mini = "0.8"
 
-libris-core = { version = "0.1.0", path = "crates/core" }
-libris-collfs = { version = "0.1.0", path = "crates/collfs" }
-libris-formats = { version = "0.1.0", path = "crates/formats" }
-libris-storage = { version = "0.1.0", path = "crates/storage" }
-libris-scanner = { version = "0.1.0", path = "crates/scanner" }
-libris-auth = { version = "0.1.0", path = "crates/auth" }
-libris-jobs = { version = "0.1.0", path = "crates/jobs" }
-libris-calibre = { version = "0.1.0", path = "crates/calibre" }
-libris-api = { version = "0.1.0", path = "crates/api" }
+lgl-core = { version = "0.1.0", path = "crates/core" }
+lgl-collfs = { version = "0.1.0", path = "crates/collfs" }
+lgl-formats = { version = "0.1.0", path = "crates/formats" }
+lgl-storage = { version = "0.1.0", path = "crates/storage" }
+lgl-scanner = { version = "0.1.0", path = "crates/scanner" }
+lgl-auth = { version = "0.1.0", path = "crates/auth" }
+lgl-jobs = { version = "0.1.0", path = "crates/jobs" }
+lgl-calibre = { version = "0.1.0", path = "crates/calibre" }
+lgl-api = { version = "0.1.0", path = "crates/api" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
