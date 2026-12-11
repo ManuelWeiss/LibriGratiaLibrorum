@@ -11,54 +11,21 @@ async fn split_state_follows_the_file_and_shelves_stay() {
     let fx = matrix_fixture().await;
     let zebra_id = book_id_by_uuid(&fx.db, &fx.alice_zebra_uuid).await;
     // A second present file on the zebra book.
-    let f2 = fx
-        .db
-        .insert_file(
-            zebra_id,
-            fx.alice_coll_id,
-            "zebra-extra.epub",
-            "zebra-extra.epub",
-            "epub",
-            10,
-            1,
-            "fp-merge-split-extra",
-            None,
-        )
-        .await
-        .unwrap();
-    let f1_id: i64 = sqlx::query_scalar("SELECT id FROM book_files WHERE book_id = ? AND id != ?")
-        .bind(zebra_id)
-        .bind(f2.id)
-        .fetch_one(fx.db.pool())
-        .await
-        .unwrap();
+    let (f2, f1_id) = crate::test_extra::second_present_file(
+        &fx.db,
+        zebra_id,
+        fx.alice_coll_id,
+        "fp-merge-split-extra",
+    )
+    .await;
     // Shelf on the source (must stay with the source).
-    let body = serde_json::json!({"name": "Split Shelf"}).to_string();
-    let (s, _, b) = send(
+    let shelf_uuid = crate::test_extra::make_shelf(
         fx.app.clone(),
-        "POST",
-        "/api/v1/shelves",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &fx.alice_cookie,
+        "Split Shelf",
+        &fx.alice_zebra_uuid,
     )
     .await;
-    assert_eq!(s, StatusCode::CREATED);
-    let shelf_uuid = serde_json::from_slice::<serde_json::Value>(&b).unwrap()["uuid"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let body = serde_json::json!({"book_uuid": fx.alice_zebra_uuid}).to_string();
-    let (s, _, _) = send(
-        fx.app.clone(),
-        "POST",
-        &format!("/api/v1/shelves/{shelf_uuid}/books"),
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
-    assert_eq!(s, StatusCode::NO_CONTENT);
     // Per-user state: alice read f2 (uuid spelling), bob read f1
     // (id spelling), admin has no file reference (must stay).
     let alice = fx.db.get_user_by_name("alice").await.unwrap();

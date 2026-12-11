@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::dto_books::book_core_struct;
+
 #[derive(Debug, Clone, Default, Deserialize, IntoParams, ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct SearchQuery {
@@ -11,18 +13,7 @@ pub struct SearchQuery {
     pub offset: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct SearchHitDto {
-    pub uuid: String,
-    pub title: String,
-    pub title_sort: String,
-    pub series: Option<String>,
-    pub series_index: Option<f64>,
-    pub publisher: Option<String>,
-    pub pubdate: Option<String>,
-    pub language: Option<String>,
-    pub source_rating: Option<i64>,
-    pub authors: Option<String>,
+book_core_struct!(SearchHitDto, {
     /// Display fallback, same rule as [`crate::dto_books::BookDto::file_name`]: basename
     /// (never a path) of the first `present` file the caller may read,
     /// or `null` when none is readable.
@@ -30,7 +21,7 @@ pub struct SearchHitDto {
     pub file_name: Option<String>,
     pub rank: f64,
     pub snippet: String,
-}
+});
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct FacetCountDto {

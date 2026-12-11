@@ -83,35 +83,28 @@ async fn shelf_isolation_between_users() {
 
     // Add: alice adds her own book; bob cannot add to alice's shelf
     // (identical 404), nor add alice's invisible book to his own shelf.
-    let body = serde_json::json!({"book_uuid": fx.alice_zebra_uuid}).to_string();
-    let (s, _, _) = send(
+    let (s, _) = crate::test_extra::add_to_shelf(
         fx.app.clone(),
-        "POST",
-        &format!("/api/v1/shelves/{shelf_uuid}/books"),
+        &shelf_uuid,
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &fx.alice_zebra_uuid,
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     // Idempotent re-add.
-    let (s, _, _) = send(
+    let (s, _) = crate::test_extra::add_to_shelf(
         fx.app.clone(),
-        "POST",
-        &format!("/api/v1/shelves/{shelf_uuid}/books"),
+        &shelf_uuid,
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &fx.alice_zebra_uuid,
     )
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
-    let (s, _, _) = send(
+    let (s, _) = crate::test_extra::add_to_shelf(
         fx.app.clone(),
-        "POST",
-        &format!("/api/v1/shelves/{shelf_uuid}/books"),
+        &shelf_uuid,
         Some(&fx.bob_cookie),
-        None,
-        Some(&body),
+        &fx.alice_zebra_uuid,
     )
     .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "bob cannot add to alice's shelf");
@@ -129,14 +122,11 @@ async fn shelf_isolation_between_users() {
     assert_eq!(s, StatusCode::CREATED);
     let bob_shelf: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let bob_shelf_uuid = bob_shelf["uuid"].as_str().unwrap().to_string();
-    let body = serde_json::json!({"book_uuid": fx.alice_zebra_uuid}).to_string();
-    let (s, _, b) = send(
+    let (s, b) = crate::test_extra::add_to_shelf(
         fx.app.clone(),
-        "POST",
-        &format!("/api/v1/shelves/{bob_shelf_uuid}/books"),
+        &bob_shelf_uuid,
         Some(&fx.bob_cookie),
-        None,
-        Some(&body),
+        &fx.alice_zebra_uuid,
     )
     .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
@@ -155,57 +145,42 @@ async fn shelf_isolation_between_users() {
 
     // Remove: bob cannot remove from alice's shelf (404); alice
     // removes (204, owner detail empty again); removal is idempotent.
-    let (s, _, _) = send(
+    crate::test_extra::delete_expect(
         fx.app.clone(),
-        "DELETE",
         &format!("/api/v1/shelves/{shelf_uuid}/books/{}", fx.alice_zebra_uuid),
         Some(&fx.bob_cookie),
-        None,
-        None,
+        StatusCode::NOT_FOUND,
     )
     .await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
-    let (s, _, _) = send(
+    crate::test_extra::delete_expect(
         fx.app.clone(),
-        "DELETE",
         &format!("/api/v1/shelves/{shelf_uuid}/books/{}", fx.alice_zebra_uuid),
         Some(&fx.alice_cookie),
-        None,
-        None,
+        StatusCode::NO_CONTENT,
     )
     .await;
-    assert_eq!(s, StatusCode::NO_CONTENT);
-    let (s, _, _) = send(
+    crate::test_extra::delete_expect(
         fx.app.clone(),
-        "DELETE",
         &format!("/api/v1/shelves/{shelf_uuid}/books/{}", fx.alice_zebra_uuid),
         Some(&fx.alice_cookie),
-        None,
-        None,
+        StatusCode::NO_CONTENT,
     )
     .await;
-    assert_eq!(s, StatusCode::NO_CONTENT, "remove is idempotent");
     // Delete shelf: bob 404, alice 204, then owner read is 404.
-    let (s, _, _) = send(
+    crate::test_extra::delete_expect(
         fx.app.clone(),
-        "DELETE",
         &format!("/api/v1/shelves/{shelf_uuid}"),
         Some(&fx.bob_cookie),
-        None,
-        None,
+        StatusCode::NOT_FOUND,
     )
     .await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
-    let (s, _, _) = send(
+    crate::test_extra::delete_expect(
         fx.app.clone(),
-        "DELETE",
         &format!("/api/v1/shelves/{shelf_uuid}"),
         Some(&fx.alice_cookie),
-        None,
-        None,
+        StatusCode::NO_CONTENT,
     )
     .await;
-    assert_eq!(s, StatusCode::NO_CONTENT);
     let (s, _, _) = get_with_cookie(
         fx.app.clone(),
         &format!("/api/v1/shelves/{shelf_uuid}"),

@@ -1,9 +1,9 @@
 //! The [`matrix_fixture`] builder (search/shelves/edit/merge matrix).
 
 use axum::Router;
-use lgl_core::CollectionMode;
 
-use crate::test_support::{cookie_from, db_app, login_ok, seed_user};
+use crate::test_library::{alice_bob_cookies, seed_library_users, two_private_collections};
+use crate::test_support::db_app;
 
 pub(crate) struct MatrixFixture {
     pub(crate) _dir: tempfile::TempDir,
@@ -21,36 +21,10 @@ pub(crate) struct MatrixFixture {
 
 pub(crate) async fn matrix_fixture() -> MatrixFixture {
     let (dir, db, app) = db_app(true).await;
-    let alice = seed_user(&db, "alice", "alice-password-123", "user").await;
-    let bob = seed_user(&db, "bob", "bob-password-123", "user").await;
-    seed_user(&db, "admin", "admin-password-123", "admin").await;
-    let alice_coll = db
-        .create_collection(
-            "alice-priv",
-            "/lib/alice",
-            CollectionMode::Readonly,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-    let bob_coll = db
-        .create_collection(
-            "bob-priv",
-            "/lib/bob",
-            CollectionMode::Readonly,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
+    let (alice, bob, _admin) = seed_library_users(&db).await;
     // Alice may write her collection; bob only reads his.
-    db.grant_access(alice_coll.id, alice.id, "write", Some("test"))
-        .await
-        .unwrap();
-    db.grant_access(bob_coll.id, bob.id, "read", Some("test"))
-        .await
-        .unwrap();
+    let (alice_coll, bob_coll) =
+        two_private_collections(&db, &alice, &bob, "/lib/alice", "/lib/bob", "write", "read").await;
     let zed = db.ensure_author("Zed Author").await.unwrap();
 
     async fn add(
@@ -177,10 +151,7 @@ pub(crate) async fn matrix_fixture() -> MatrixFixture {
     )
     .await;
 
-    let (ah, _) = login_ok(app.clone(), "alice", "alice-password-123").await;
-    let alice_cookie = cookie_from(&ah);
-    let (bh, _) = login_ok(app.clone(), "bob", "bob-password-123").await;
-    let bob_cookie = cookie_from(&bh);
+    let (alice_cookie, bob_cookie) = alice_bob_cookies(app.clone()).await;
     MatrixFixture {
         _dir: dir,
         db,

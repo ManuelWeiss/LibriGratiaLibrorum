@@ -2,7 +2,7 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
@@ -11,8 +11,8 @@ use crate::dto_books::BookListQuery;
 use crate::dto_search::{
     DuplicateFileDto, DuplicateGroupDto, DuplicatesResponse, MissingItemDto, MissingResponse,
 };
-use crate::errors::{db_unavailable, internal_error, parse_pagination, problem};
-use crate::session::authenticated_user;
+use crate::errors::internal_error;
+use crate::session::authenticated_page;
 use crate::state::AppState;
 
 #[utoipa::path(
@@ -32,25 +32,17 @@ pub(crate) async fn list_missing(
     headers: HeaderMap,
     query: Result<Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db, (limit, offset)) = match authenticated_page(
+        &state,
+        &headers,
+        query,
+        "missing pagination rejected",
+        "invalid pagination parameters",
+    )
+    .await
+    {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let params = match query {
-        Ok(q) => q.0,
-        Err(e) => {
-            tracing::warn!(error = %e, "missing pagination rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid pagination parameters",
-            );
-        }
-    };
-    let (limit, offset) = parse_pagination(params.limit, params.offset);
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     let (rows, total) = match db
         .list_visible_missing(ctx.user_id, ctx.is_admin(), limit, offset)
@@ -100,25 +92,17 @@ pub(crate) async fn list_duplicates(
     headers: HeaderMap,
     query: Result<Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db, (limit, offset)) = match authenticated_page(
+        &state,
+        &headers,
+        query,
+        "duplicates pagination rejected",
+        "invalid pagination parameters",
+    )
+    .await
+    {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let params = match query {
-        Ok(q) => q.0,
-        Err(e) => {
-            tracing::warn!(error = %e, "duplicates pagination rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid pagination parameters",
-            );
-        }
-    };
-    let (limit, offset) = parse_pagination(params.limit, params.offset);
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     let (groups, total) = match db
         .list_visible_duplicate_groups(ctx.user_id, ctx.is_admin(), limit, offset)

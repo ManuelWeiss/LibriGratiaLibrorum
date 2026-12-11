@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 
 use crate::contract_client::*;
 use crate::contract_fixtures::*;
+use crate::contract_http::*;
 use crate::contract_spec::*;
 
 #[tokio::test]
@@ -33,19 +34,16 @@ async fn split_contract() {
         .unwrap();
     // Happy split: 200 with the new book uuid (not 204 — the caller
     // needs the new identity without an extra read).
-    let body = serde_json::json!({"file_ids": [second_file.id]}).to_string();
-    let (status, _, resp) = send(
+    let v = send_json_ok(
+        &spec,
         fx.app.clone(),
-        "POST",
+        "post",
+        "/api/v1/books/{uuid}/split",
         &format!("/api/v1/books/{}/split", fx.alice_book_uuid),
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &serde_json::json!({"file_ids": [second_file.id]}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_valid_response_body(&spec, "post", "/api/v1/books/{uuid}/split", status, &resp);
-    let v: serde_json::Value = serde_json::from_slice(&resp).unwrap();
     assert_eq!(v["source_uuid"], fx.alice_book_uuid);
     assert_ne!(v["new_book_uuid"], fx.alice_book_uuid);
     assert_eq!(v["file_ids"], serde_json::json!([second_file.id]));
@@ -70,19 +68,17 @@ async fn split_contract() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["files"].as_array().unwrap().len(), 1);
     // Splitting the last remaining file is 422 (must leave one).
-    let body = serde_json::json!({"file_ids": [fx.alice_file_id]}).to_string();
-    let (s, h, b) = send(
+    send_json_problem(
+        &spec,
         fx.app.clone(),
         "POST",
         &format!("/api/v1/books/{}/split", fx.alice_book_uuid),
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &serde_json::json!({"file_ids": [fx.alice_file_id]}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
     )
     .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v = assert_problem(&spec, &h, &b, s);
-    assert_eq!(v["title"], "not_editable");
     // Cross-user split is the same generic 422 (bob's book is invisible
     // to alice). Bob's book gets a second file so the remaining-file
     // rule cannot mask the authz failure.
@@ -110,47 +106,41 @@ async fn split_contract() {
         )
         .await
         .unwrap();
-    let body = serde_json::json!({"file_ids": [bob_second.id]}).to_string();
-    let (s, h, b) = send(
+    send_json_problem(
+        &spec,
         fx.app.clone(),
         "POST",
         &format!("/api/v1/books/{}/split", fx.bob_book_uuid),
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &serde_json::json!({"file_ids": [bob_second.id]}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
     )
     .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v = assert_problem(&spec, &h, &b, s);
-    assert_eq!(v["title"], "not_editable");
     // Unknown file id is the same generic 422 (no oracle).
-    let body = serde_json::json!({"file_ids": [999999]}).to_string();
-    let (s, h, b) = send(
+    send_json_problem(
+        &spec,
         fx.app.clone(),
         "POST",
         &format!("/api/v1/books/{}/split", fx.alice_book_uuid),
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &serde_json::json!({"file_ids": [999999]}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
     )
     .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v = assert_problem(&spec, &h, &b, s);
-    assert_eq!(v["title"], "not_editable");
     // Empty list is 400; unauthenticated is 401.
-    let body = serde_json::json!({"file_ids": []}).to_string();
-    let (s, h, b) = send(
+    send_json_problem(
+        &spec,
         fx.app.clone(),
         "POST",
         &format!("/api/v1/books/{}/split", fx.alice_book_uuid),
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &serde_json::json!({"file_ids": []}),
+        StatusCode::BAD_REQUEST,
+        "invalid_input",
     )
     .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    let v = assert_problem(&spec, &h, &b, s);
-    assert_eq!(v["title"], "invalid_input");
     let body = serde_json::json!({"file_ids": [second_file.id]}).to_string();
     let (s, h, b) = send(
         fx.app,

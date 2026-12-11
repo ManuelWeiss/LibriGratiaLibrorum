@@ -38,24 +38,6 @@ async fn shelf_books_batch_contract() {
         .await
         .unwrap();
 
-    async fn create_shelf(app: Router, cookie: &str, name: &str) -> String {
-        let body = serde_json::json!({"name": name}).to_string();
-        let (status, _, resp) = send(
-            app,
-            "POST",
-            "/api/v1/shelves",
-            Some(cookie),
-            None,
-            Some(&body),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED);
-        serde_json::from_slice::<serde_json::Value>(&resp).unwrap()["uuid"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    }
-
     async fn shelf_books(app: Router, cookie: &str, shelf: &str) -> serde_json::Value {
         let (status, _, body) =
             get_with_cookie(app, &format!("/api/v1/shelves/{shelf}"), Some(cookie)).await;

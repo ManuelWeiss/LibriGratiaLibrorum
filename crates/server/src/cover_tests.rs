@@ -3,6 +3,7 @@
 use axum::http::StatusCode;
 
 use crate::test_build::png_bytes;
+use crate::test_extra::assert_problem_title;
 use crate::test_files::file_fixture;
 use crate::test_support::*;
 
@@ -84,10 +85,5 @@ async fn cover_missing_cache_file_is_503() {
     )
     .await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        h.get("content-type").and_then(|v| v.to_str().ok()),
-        Some("application/problem+json")
-    );
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
-    assert_eq!(v["title"], "file_unavailable");
+    assert_problem_title(&h, &b, "file_unavailable");
 }

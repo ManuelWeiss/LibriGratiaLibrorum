@@ -95,19 +95,15 @@ async fn merge_applies_conflict_shelf_and_progress_rules() {
     )
     .await;
     // Merge, default survivor = first listed.
-    let body =
-        serde_json::json!({"book_uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid]}).to_string();
-    let (s, _, b) = send(
+    let body = serde_json::json!({"book_uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid]});
+    let (s, v) = crate::test_build::post_json_value(
         fx.app.clone(),
-        "POST",
         "/api/v1/books/merge",
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &body,
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["survivor_uuid"], fx.alice_zebra_uuid);
     assert_eq!(v["merged_from"], serde_json::json!([fx.alice_second_uuid]));
     // Conflict outcomes: the newer loser wins title/language/
@@ -227,17 +223,14 @@ async fn merge_applies_conflict_shelf_and_progress_rules() {
     .unwrap();
     assert!(payload.contains(&fx.alice_zebra_uuid), "{payload}");
     // Repeat is the generic 422 with no second audit row.
-    let (s, _, b) = send(
+    let (s, v) = crate::test_build::post_json_value(
         fx.app.clone(),
-        "POST",
         "/api/v1/books/merge",
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &body,
     )
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["title"], "not_editable");
     assert_eq!(outbox_count(&fx.db, "book.merged").await, 1);
 }
