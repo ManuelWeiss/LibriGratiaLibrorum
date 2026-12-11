@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    {
+      "action": "shell",
+      "resource": "git push*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git push origin main*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git push origin HEAD:main*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git checkout -B main*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git branch -D main*",
+      "effect": "deny"
+    }
+  ]
+}
