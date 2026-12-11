@@ -157,6 +157,17 @@ export interface DuplicatesResponse {
   offset: number;
 }
 
+export interface MergeResponse {
+  survivor_uuid: string;
+  merged_from: string[];
+}
+
+export interface SplitResponse {
+  source_uuid: string;
+  new_book_uuid: string;
+  file_ids: number[];
+}
+
 export interface ProblemDetails {
   type: string;
   title: string;
@@ -417,6 +428,25 @@ function isDuplicatesResponse(value: unknown): value is DuplicatesResponse {
   );
 }
 
+function isMergeResponse(value: unknown): value is MergeResponse {
+  return (
+    isRecord(value) &&
+    isString(value["survivor_uuid"]) &&
+    Array.isArray(value["merged_from"]) &&
+    value["merged_from"].every(isString)
+  );
+}
+
+function isSplitResponse(value: unknown): value is SplitResponse {
+  return (
+    isRecord(value) &&
+    isString(value["source_uuid"]) &&
+    isString(value["new_book_uuid"]) &&
+    Array.isArray(value["file_ids"]) &&
+    value["file_ids"].every(isNumber)
+  );
+}
+
 // ---- Client ----
 
 /** Called on any 401 so the app can send the user to /login. */
@@ -492,6 +522,8 @@ export interface Api {
   removeShelfBook(shelfUuid: string, bookUuid: string): Promise<void>;
   listMissing(limit: number, offset: number): Promise<MissingResponse>;
   listDuplicates(limit: number, offset: number): Promise<DuplicatesResponse>;
+  mergeBooks(bookUuids: string[], into?: string): Promise<MergeResponse>;
+  splitBook(uuid: string, fileIds: number[]): Promise<SplitResponse>;
 }
 
 export function createApi(hooks: ApiClientHooks = {}): Api {
@@ -546,6 +578,25 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json(`/api/v1/books/missing?${paginationQuery(limit, offset)}`, { method: "GET" }, isMissingResponse, "$"),
     listDuplicates: (limit, offset) =>
       json(`/api/v1/duplicates?${paginationQuery(limit, offset)}`, { method: "GET" }, isDuplicatesResponse, "$"),
+    mergeBooks: (bookUuids, into) =>
+      json(
+        "/api/v1/books/merge",
+        {
+          method: "POST",
+          body: JSON.stringify(
+            into === undefined ? { book_uuids: bookUuids } : { book_uuids: bookUuids, into },
+          ),
+        },
+        isMergeResponse,
+        "$",
+      ),
+    splitBook: (uuid, fileIds) =>
+      json(
+        `/api/v1/books/${encodeURIComponent(uuid)}/split`,
+        { method: "POST", body: JSON.stringify({ file_ids: fileIds }) },
+        isSplitResponse,
+        "$",
+      ),
   };
 }
 
