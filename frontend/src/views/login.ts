@@ -26,10 +26,21 @@ export async function renderLogin(host: HTMLElement, ctx: ViewCtx): Promise<void
   password.required = true;
   password.type = "password";
 
+  const brand = h(
+    "div",
+    { class: "login-hero" },
+    h("img", {
+      src: "/login-library.jpg",
+      alt: "Grand library reading hall",
+      class: "login-hero-img",
+    }),
+    h("h1", { class: "login-title" }, "Libris Gratia Libris"),
+  );
+
   const form = h(
     "form",
     { class: "card form-card", method: "post" },
-    h("h1", {}, "Log in"),
+    h("h2", {}, "Log in"),
     h("label", { for: "login-username" }, "Username"),
     h("div", {}, username),
     h("label", { for: "login-password" }, "Password"),
@@ -57,6 +68,6 @@ export async function renderLogin(host: HTMLElement, ctx: ViewCtx): Promise<void
     })();
   });
 
-  host.append(form);
+  host.append(brand, form);
   username.focus();
 }
