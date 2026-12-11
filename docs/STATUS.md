@@ -902,3 +902,91 @@ dependency, or API change; `CONTRACT_MAP` byte-identical.
   warnings (`clippy --workspace --all-targets -- -D warnings`), fmt
   clean. No other crate touched; no new deps.
 
+## Phase 3 — Merge/split UI (frontend only) (landed, `opencode/merge-split-ui`)
+
+Frontend-only slice over the live merge/split backend (`crates/*`
+untouched — owned by the parallel `opencode/split-rest` slice; this
+slice touches only `frontend/` + this file). No new dependencies;
+reuses `displayTitle`, `h`/`errorBanner`/`infoBanner` helpers and the
+existing styles (`.bulk-bar`, `.inline-form`, `.btn`/`.btn-primary`/
+`.btn-danger`, `.muted`/`.card`/`.table`) — `style.css` and
+`package.json` unchanged.
+
+| Surface | Behaviour |
+|---|---|
+| `frontend/src/api.ts` (`mergeBooks` / `splitBook` + guards) | `mergeBooks(bookUuids, into?)` → `POST /api/v1/books/merge` `{book_uuids, into?}` → `MergeResponse {survivor_uuid, merged_from}`; `splitBook(uuid, fileIds)` → `POST /api/v1/books/{uuid}/split` `{file_ids}` → `SplitResponse {source_uuid, new_book_uuid, file_ids}`. Both 200 bodies are type-guarded at the boundary like every other DTO (fail-closed `ApiShapeError`), and errors flow through the existing typed errors: 401 → `UnauthorizedError` → the app-level hook navigates to `/login`, every other non-2xx → `ApiProblemError` with the RFC 9457 title + detail, which `describeError` renders verbatim in the views' error banners |
+| Duplicates view (`frontend/src/views/duplicates.ts`) | Checkbox per book (one checkbox cell per file row, but keyed by `book_uuid`: all rows of a book in the group share one state, and the distinct-book list dedupes by first appearance). Per-group "Merge selected" bar: live count + the survivor label + the button, which stays disabled until ≥2 distinct books are selected. Clicking it opens an inline confirm step (existing helpers, no `window.confirm`) stating the merge rule — authors and files are unioned, locked metadata wins, and the other books are hidden into the survivor — with Cancel / Confirm merge. Success navigates to `/books/{survivor_uuid}`; errors banner the problem detail and keep the selection for retry. Groups carrying a single book (one book, several identical files) render the read-only table plus a muted note — there is nothing to merge (the server needs ≥2 distinct books). |
+| Book detail files table (`frontend/src/views/book.ts`) | Checkbox per file + a bar with the live count and "Split selected into new book". The button is disabled unless ≥1 file is selected AND ≥1 file remains on the source (counted over the files the table shows — the present files the caller may read; the server 422 is the backstop for any count the client cannot see). Selecting all files shows the hint "At least one file must stay on this book." and keeps the button disabled (clicking would also be refused client-side). There is no confirm step for split (the button is the explicit act, and it disables during the request so a double-click cannot fire twice); success navigates to `/books/{new_book_uuid}` and errors banner the problem detail. The same all-files-selected refusal guards the request itself, so the server 422 path stays reachable if state races. |
+
+UX decisions (documented in code, not just here): survivor =
+**first selected book in listed order** (group order as listed,
+not click order), shown in the bar as "Survivor: … (first
+selected)" and sent explicitly as `into` with the uuids in listed
+order, so the server's first-listed default agrees — chosen over a
+survivor picker as the simpler clear UX (a picker adds a control
+without adding clarity for duplicate groups where the listed first
+book is the obvious survivor). Merge is per-group (never merges
+books across different hashes), selection is page-scoped and
+cleared on every re-render/pagination (same rule as the library
+bulk bar), and any checkbox change dismisses an open confirm so
+its snapshot cannot go stale. The server is the authority for every
+rule (≥2 distinct books, ≤20, ≥1 file remaining, write on every
+affected collection): the client only pre-checks what the table
+shows and relies on the 422 otherwise, never hiding the server's
+problem detail.
+
+### Verification
+
+- Rust side unchanged (`git diff crates/` empty), but the `lgl-gates`
+  trio was still run on the final tree: `cargo fmt --check` clean,
+  `cargo clippy --workspace --all-targets -- -D warnings` zero
+  warnings, `cargo test --workspace` 178 passed / 0 failed
+  (api 2, auth 7, calibre 6, cli 8, collfs 11, core 2,
+  formats 13, jobs 4, scanner 20, server 92, storage 13).
+- Live curl run (loopback `127.0.0.1:8099`; CLI admin `alice`,
+  scanned EPUBs; the scanner joins byte-identical files into one
+  book, so a second distinct-book duplicate needed one SQL-seeded
+  book sharing the hash — the same technique as the test fixtures
+  — giving a real `book_count: 2, file_count: 3` group). These are
+  the exact request/response shapes the client was written against:
+  merge single book → `400 invalid_input` (`merging needs at
+  least 2 distinct books`); merge without auth → `401
+  unauthenticated`; split all files of a book → `422 not_editable`
+  (`one or more books are not editable`); merge happy (`{book_uuids:
+  [a, b], into: a}`) → `200 {"survivor_uuid": "aaaaaaaa-…-000001",
+  "merged_from": ["01a26718-…-38737"]}`, loser re-read `404
+  not_found`, survivor detail 3 files with unioned `authors: "Dup
+  Author"`; split file `2` → `200 {"source_uuid": "01a26718-…-271a",
+  "new_book_uuid": "01a26718-f181-70f4-bdda-40a83cd44fa6",
+  "file_ids": [2]}`, source keeps file `1`, new book holds file
+  `2`; repeat split of the moved file → `422 not_editable` again
+  (no duplicate book, as documented server-side).
+- **Frontend build note: this environment has no Node toolchain,
+  so `tsc --noEmit` / `vite build` were NOT run** — the stack has
+  `node`/`npm`/`tsc`/`vite` all absent, and no other JS toolchain
+  exists on the box. The new TypeScript was hand-verified against
+  the existing `h`/`ViewCtx`/client contracts (every import used,
+  contextual types match the `Api` interface, the `json<T>` guard
+  shapes mirror the handler DTOs in `dto_edit.rs`, successful
+  navigation reuses `ctx.router.navigate`), follows only existing
+  patterns (library bulk-bar checkboxes, shelves async banners),
+  and keeps both view files under the 250-line spirit of the cap
+  (`duplicates.ts` 210, `book.ts` 176; `api.ts` grows 559 → 610,
+  same single-file client pattern as before). **Real-bundle
+  verification (typecheck + build + browser pass of the merge and
+  split flows) is the reviewer's job** and remains the one
+  unverified surface.
+- Left as noticed (not changed): the frontend `BookDetailDto` does
+  not name the server's `tags`/`identifiers` fields yet (guards
+  tolerate the extras); the split "remaining" count can only see
+  the caller's readable files, so it is stricter than the server's
+  all-present-files count when a book also has present files in
+  unreadable collections — the server 422 stays authoritative
+  there, by design.
+
+Next (this slice's remainder): a real-bundle browser pass of the
+two new flows (login → duplicates merge → survivor; book split →
+new book), then the still-open follow-ups: metadata-edit UI
+(PATCH/bulk-edit relations), move/copy + delete book (server not
+yet built), outbox retention + webhooks, and UI e2e.
+

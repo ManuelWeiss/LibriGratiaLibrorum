@@ -1,11 +1,176 @@
 // Exact-duplicate groups (same full content hash on ≥2 present
-// files). Read-only: merging is a later slice, not this UI.
+// files) with merge: checkbox per book, a per-group "Merge
+// selected" bar, an inline confirm step, then navigate to the
+// survivor. Selection is page-scoped (cleared on every re-render,
+// like the library view).
 
 import { describeError } from "../api.js";
+import type { DuplicateFileDto, DuplicateGroupDto } from "../api.js";
 import type { ViewCtx } from "../view.js";
 import { clear, displayTitle, emptyState, errorBanner, h, loading, shortHash } from "../ui.js";
 
 const PAGE_SIZE = 50;
+
+function duplicateTitle(file: DuplicateFileDto): string {
+  return displayTitle({ title: file.title, file_name: file.filename });
+}
+
+/** Distinct books in the group, in first-appearance (listed) order. */
+function distinctBooks(group: DuplicateGroupDto): Array<{ uuid: string; title: string }> {
+  const seen = new Set<string>();
+  const books: Array<{ uuid: string; title: string }> = [];
+  for (const file of group.files) {
+    if (seen.has(file.book_uuid)) continue;
+    seen.add(file.book_uuid);
+    books.push({ uuid: file.book_uuid, title: duplicateTitle(file) });
+  }
+  return books;
+}
+
+/**
+ * One duplicate group card: file table + merge bar.
+ *
+ * Survivor UX (the simpler option, documented): the survivor is
+ * the first selected book in listed order (group order, not
+ * click order). It is sent explicitly as `into` with the uuids
+ * in listed order, so the server default (first listed) agrees.
+ * A book with several files in the group shares one checkbox
+ * state across all its rows.
+ */
+function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
+  const books = distinctBooks(group);
+  const mergeable = books.length >= 2;
+  const selected = new Set<string>();
+  const entries: Array<{ uuid: string; box: HTMLInputElement }> = [];
+  const status = h("div", {});
+  const confirmSlot = h("div", {});
+  const count = h("span", { class: "muted" }, "0 selected");
+  const survivorLabel = h("span", { class: "muted" }, "");
+  const mergeBtn = h("button", { type: "button", class: "btn btn-primary" }, "Merge selected");
+  mergeBtn.disabled = true;
+
+  function selectedInOrder(): Array<{ uuid: string; title: string }> {
+    return books.filter((book) => selected.has(book.uuid));
+  }
+
+  function sync(): void {
+    const chosen = selectedInOrder();
+    count.textContent = `${chosen.length} selected`;
+    const survivor = chosen[0];
+    survivorLabel.textContent =
+      chosen.length >= 2 && survivor ? `Survivor: ${survivor.title} (first selected)` : "";
+    mergeBtn.disabled = chosen.length < 2;
+    // A checkbox change invalidates any open confirm snapshot.
+    clear(confirmSlot);
+  }
+
+  const table = h("table", { class: "table" });
+  const tbody = h("tbody", {});
+  for (const file of group.files) {
+    const titleLink = document.createElement("a");
+    titleLink.href = `/books/${encodeURIComponent(file.book_uuid)}`;
+    titleLink.textContent = duplicateTitle(file);
+    titleLink.dataset.route = "";
+    if (mergeable) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.setAttribute("aria-label", `Select ${duplicateTitle(file)} for merge`);
+      box.addEventListener("change", () => {
+        if (box.checked) {
+          selected.add(file.book_uuid);
+        } else {
+          selected.delete(file.book_uuid);
+        }
+        for (const entry of entries) entry.box.checked = selected.has(entry.uuid);
+        sync();
+      });
+      entries.push({ uuid: file.book_uuid, box });
+      tbody.append(
+        h(
+          "tr",
+          {},
+          h("td", {}, box),
+          h("td", {}, titleLink),
+          h("td", {}, file.filename),
+          h("td", {}, file.format),
+          h("td", {}, file.collection_name),
+        ),
+      );
+    } else {
+      tbody.append(
+        h(
+          "tr",
+          {},
+          h("td", {}, titleLink),
+          h("td", {}, file.filename),
+          h("td", {}, file.format),
+          h("td", {}, file.collection_name),
+        ),
+      );
+    }
+  }
+  table.append(
+    mergeable
+      ? h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Book"), h("th", {}, "File"), h("th", {}, "Format"), h("th", {}, "Collection")))
+      : h("thead", {}, h("tr", {}, h("th", {}, "Book"), h("th", {}, "File"), h("th", {}, "Format"), h("th", {}, "Collection"))),
+    tbody,
+  );
+
+  const section = h(
+    "section",
+    { class: "card dup-group" },
+    h("h2", {}, `Hash ${shortHash(group.content_hash)}`),
+    h("p", { class: "muted" }, `${group.book_count} books · ${group.file_count} files`),
+    table,
+  );
+
+  if (!mergeable) {
+    section.append(h("p", { class: "muted" }, "Only one book carries this hash — there is nothing to merge."));
+    return section;
+  }
+
+  mergeBtn.addEventListener("click", () => {
+    const chosen = selectedInOrder();
+    if (chosen.length < 2) return;
+    const survivor = chosen[0];
+    if (!survivor) return;
+    clear(status);
+    clear(confirmSlot);
+    const text = `Merge ${chosen.length} books into "${survivor.title}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
+    const cancelBtn = h("button", { type: "button", class: "btn" }, "Cancel");
+    const confirmBtn = h("button", { type: "button", class: "btn btn-danger" }, "Confirm merge");
+    cancelBtn.addEventListener("click", () => {
+      clear(confirmSlot);
+    });
+    confirmBtn.addEventListener("click", () => {
+      void (async () => {
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        mergeBtn.disabled = true;
+        clear(status);
+        try {
+          const uuids = chosen.map((book) => book.uuid);
+          const result = await ctx.api.mergeBooks(uuids, survivor.uuid);
+          ctx.router.navigate(`/books/${encodeURIComponent(result.survivor_uuid)}`);
+        } catch (error) {
+          clear(confirmSlot);
+          status.append(errorBanner(describeError(error)));
+          sync();
+        }
+      })();
+    });
+    confirmSlot.append(
+      h("div", { class: "bulk-bar" }, h("p", {}, text), h("div", { class: "inline-form" }, cancelBtn, confirmBtn)),
+    );
+  });
+
+  section.append(
+    h("div", { class: "bulk-bar inline-form" }, count, survivorLabel, mergeBtn),
+    status,
+    confirmSlot,
+  );
+  return section;
+}
 
 export async function renderDuplicates(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   let offset = 0;
@@ -24,37 +189,7 @@ export async function renderDuplicates(host: HTMLElement, ctx: ViewCtx): Promise
         return;
       }
       for (const group of page.groups) {
-        const table = h("table", { class: "table" });
-        const tbody = h("tbody", {});
-        for (const file of group.files) {
-          const titleLink = document.createElement("a");
-          titleLink.href = `/books/${encodeURIComponent(file.book_uuid)}`;
-          titleLink.textContent = displayTitle({ title: file.title, file_name: file.filename });
-          titleLink.dataset.route = "";
-          tbody.append(
-            h(
-              "tr",
-              {},
-              h("td", {}, titleLink),
-              h("td", {}, file.filename),
-              h("td", {}, file.format),
-              h("td", {}, file.collection_name),
-            ),
-          );
-        }
-        table.append(
-          h("thead", {}, h("tr", {}, h("th", {}, "Book"), h("th", {}, "File"), h("th", {}, "Format"), h("th", {}, "Collection"))),
-          tbody,
-        );
-        body.append(
-          h(
-            "section",
-            { class: "card dup-group" },
-            h("h2", {}, `Hash ${shortHash(group.content_hash)}`),
-            h("p", { class: "muted" }, `${group.book_count} books · ${group.file_count} files`),
-            table,
-          ),
-        );
+        body.append(buildGroupCard(group, ctx));
       }
       const total = page.total;
       const from = offset + 1;

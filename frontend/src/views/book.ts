@@ -1,5 +1,5 @@
 // Book detail: metadata, cover, readable files with download links,
-// and "add to shelf" (shelf endpoints only).
+// "split selected into new book", and "add to shelf".
 
 import { ApiProblemError, describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
@@ -53,9 +53,40 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
   if (detail.files.length === 0) {
     filesSection.append(errorBanner("No readable files for this book."));
   } else {
+    const totalFiles = detail.files.length;
+    const selectedFiles = new Set<number>();
+    const splitStatus = h("div", {});
+    const splitCount = h("span", { class: "muted" }, "0 selected");
+    const splitHint = h("span", { class: "muted" }, "");
+    const splitBtn = h("button", { type: "button", class: "btn btn-primary" }, "Split selected into new book");
+    splitBtn.disabled = true;
+
+    function syncSplit(): void {
+      splitCount.textContent = `${selectedFiles.size} selected`;
+      const remaining = totalFiles - selectedFiles.size;
+      // Client-side enforcement of the server rule: the split must
+      // leave at least one file on the source. Counted over the
+      // files this table shows (the present files the caller may
+      // read); the server 422 is the backstop.
+      splitBtn.disabled = selectedFiles.size === 0 || remaining < 1;
+      splitHint.textContent =
+        selectedFiles.size > 0 && remaining < 1 ? "At least one file must stay on this book." : "";
+    }
+
     const table = h("table", { class: "table" });
     const tbody = h("tbody", {});
     for (const file of detail.files) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.setAttribute("aria-label", `Select ${file.filename} to split`);
+      box.addEventListener("change", () => {
+        if (box.checked) {
+          selectedFiles.add(file.id);
+        } else {
+          selectedFiles.delete(file.id);
+        }
+        syncSplit();
+      });
       const download = document.createElement("a");
       download.href = `/api/v1/books/${encodeURIComponent(detail.uuid)}/files/${file.id}/download`;
       download.textContent = `Download ${file.filename}`;
@@ -64,6 +95,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
         h(
           "tr",
           {},
+          h("td", {}, box),
           h("td", {}, file.filename),
           h("td", {}, file.format),
           h("td", {}, formatSize(file.size)),
@@ -72,10 +104,33 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
       );
     }
     table.append(
-      h("thead", {}, h("tr", {}, h("th", {}, "File"), h("th", {}, "Format"), h("th", {}, "Size"), h("th", {}, ""))),
+      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "File"), h("th", {}, "Format"), h("th", {}, "Size"), h("th", {}, ""))),
       tbody,
     );
-    filesSection.append(table);
+    splitBtn.addEventListener("click", () => {
+      const ids = detail.files.filter((file) => selectedFiles.has(file.id)).map((file) => file.id);
+      if (ids.length === 0) return;
+      if (detail.files.length - ids.length < 1) {
+        splitStatus.replaceChildren(errorBanner("At least one file must stay on this book."));
+        return;
+      }
+      void (async () => {
+        clear(splitStatus);
+        splitBtn.disabled = true;
+        try {
+          const result = await ctx.api.splitBook(detail.uuid, ids);
+          ctx.router.navigate(`/books/${encodeURIComponent(result.new_book_uuid)}`);
+        } catch (error) {
+          splitStatus.append(errorBanner(describeError(error)));
+          syncSplit();
+        }
+      })();
+    });
+    filesSection.append(
+      table,
+      h("div", { class: "bulk-bar inline-form" }, splitCount, splitHint, splitBtn),
+      splitStatus,
+    );
   }
 
   const shelfSection = h("section", { class: "add-shelf" }, h("h2", {}, "Add to shelf"));
