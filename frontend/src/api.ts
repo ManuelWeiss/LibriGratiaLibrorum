@@ -33,6 +33,7 @@ export interface BookDto {
   language: string | null;
   source_rating: number | null;
   authors: string | null;
+  file_name: string | null;
 }
 
 export interface BookListResponse {
@@ -60,6 +61,7 @@ export interface BookDetailDto {
   language: string | null;
   source_rating: number | null;
   authors: string | null;
+  file_name: string | null;
   files: BookFileDto[];
 }
 
@@ -74,6 +76,7 @@ export interface SearchHitDto {
   language: string | null;
   source_rating: number | null;
   authors: string | null;
+  file_name: string | null;
   rank: number;
   snippet: string;
 }
@@ -258,7 +261,8 @@ function baseBookFields(value: UnknownRecord): boolean {
     isNullableString(value["pubdate"]) &&
     isNullableString(value["language"]) &&
     isNullableNumber(value["source_rating"]) &&
-    isNullableString(value["authors"])
+    isNullableString(value["authors"]) &&
+    isNullableString(value["file_name"])
   );
 }
 

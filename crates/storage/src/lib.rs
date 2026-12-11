@@ -268,7 +268,10 @@ impl Db {
                         b.source_rating,
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-                          WHERE ba.book_id = b.id) AS authors
+                          WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                          WHERE bf2.book_id = b.id AND bf2.status = 'present'
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw
                  FROM books b
                  LEFT JOIN series s ON s.id = b.series_id
                  LEFT JOIN publishers p ON p.id = b.publisher_id
@@ -303,7 +306,12 @@ impl Db {
                         b.source_rating,
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-                          WHERE ba.book_id = b.id) AS authors
+                          WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                           JOIN collection_access ca2 ON ca2.collection_id = bf2.collection_id
+                          WHERE bf2.book_id = b.id AND bf2.status = 'present'
+                            AND ca2.user_id = ? AND ca2.level IN ('read', 'write')
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw
                  FROM books b
                  LEFT JOIN series s ON s.id = b.series_id
                  LEFT JOIN publishers p ON p.id = b.publisher_id
@@ -314,6 +322,7 @@ impl Db {
                           AND ca.user_id = ? AND ca.level IN ('read', 'write'))
                  ORDER BY b.title_sort, b.id LIMIT ? OFFSET ?",
             )
+            .bind(user_id)
             .bind(user_id)
             .bind(limit)
             .bind(offset)
@@ -342,7 +351,10 @@ impl Db {
                         b.source_rating,
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-                          WHERE ba.book_id = b.id) AS authors
+                          WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                          WHERE bf2.book_id = b.id AND bf2.status = 'present'
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw
                  FROM books b
                  LEFT JOIN series s ON s.id = b.series_id
                  LEFT JOIN publishers p ON p.id = b.publisher_id
@@ -362,7 +374,12 @@ impl Db {
                         b.source_rating,
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-                          WHERE ba.book_id = b.id) AS authors
+                          WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                           JOIN collection_access ca2 ON ca2.collection_id = bf2.collection_id
+                          WHERE bf2.book_id = b.id AND bf2.status = 'present'
+                            AND ca2.user_id = ? AND ca2.level IN ('read', 'write')
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw
                  FROM books b
                  LEFT JOIN series s ON s.id = b.series_id
                  LEFT JOIN publishers p ON p.id = b.publisher_id
@@ -372,6 +389,7 @@ impl Db {
                         WHERE bf.book_id = b.id AND bf.status = 'present'
                           AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
             )
+            .bind(user_id)
             .bind(book_uuid)
             .bind(user_id)
             .fetch_optional(&self.pool)
@@ -553,7 +571,11 @@ impl Db {
                         b.source_rating,
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-                          WHERE ba.book_id = b.id) AS authors
+                          WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                          WHERE bf2.book_id = b.id AND bf2.collection_id = ?
+                            AND bf2.status = 'present'
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw
                  FROM books b
                  LEFT JOIN series s ON s.id = b.series_id
                  LEFT JOIN publishers p ON p.id = b.publisher_id
@@ -563,6 +585,7 @@ impl Db {
                           AND bf.status = 'present')
                  ORDER BY b.title_sort, b.id LIMIT ? OFFSET ?",
             )
+            .bind(collection_id)
             .bind(collection_id)
             .bind(limit)
             .bind(offset)
@@ -592,7 +615,13 @@ impl Db {
                         b.source_rating,
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-                          WHERE ba.book_id = b.id) AS authors
+                          WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                           JOIN collection_access ca2 ON ca2.collection_id = bf2.collection_id
+                          WHERE bf2.book_id = b.id AND bf2.collection_id = ?
+                            AND bf2.status = 'present'
+                            AND ca2.user_id = ? AND ca2.level IN ('read', 'write')
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw
                  FROM books b
                  LEFT JOIN series s ON s.id = b.series_id
                  LEFT JOIN publishers p ON p.id = b.publisher_id
@@ -604,6 +633,8 @@ impl Db {
                           AND ca.user_id = ? AND ca.level IN ('read', 'write'))
                  ORDER BY b.title_sort, b.id LIMIT ? OFFSET ?",
             )
+            .bind(collection_id)
+            .bind(user_id)
             .bind(collection_id)
             .bind(user_id)
             .bind(limit)
@@ -817,6 +848,9 @@ impl Db {
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
                           WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                          WHERE bf2.book_id = b.id AND bf2.status = 'present'
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw,
                         m.rank, m.snippet
                  FROM matched m
                  JOIN books b ON b.id = m.book_id
@@ -868,6 +902,11 @@ impl Db {
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
                           WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                           JOIN collection_access ca2 ON ca2.collection_id = bf2.collection_id
+                          WHERE bf2.book_id = b.id AND bf2.status = 'present'
+                            AND ca2.user_id = ? AND ca2.level IN ('read', 'write')
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw,
                         m.rank, m.snippet
                  FROM matched m
                  JOIN books b ON b.id = m.book_id
@@ -876,6 +915,7 @@ impl Db {
                  ORDER BY m.rank, b.title_sort, b.id LIMIT ? OFFSET ?",
             )
             .bind(&fts)
+            .bind(user_id)
             .bind(user_id)
             .bind(limit)
             .bind(offset)
@@ -1427,7 +1467,10 @@ impl Db {
                         b.source_rating,
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-                          WHERE ba.book_id = b.id) AS authors
+                          WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                          WHERE bf2.book_id = b.id AND bf2.status = 'present'
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw
                  FROM shelf_books sb
                  JOIN books b ON b.id = sb.book_id
                  LEFT JOIN series s ON s.id = b.series_id
@@ -1449,7 +1492,12 @@ impl Db {
                         b.source_rating,
                         (SELECT GROUP_CONCAT(a.name, ', ')
                            FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-                          WHERE ba.book_id = b.id) AS authors
+                          WHERE ba.book_id = b.id) AS authors,
+                        (SELECT bf2.rel_path_raw FROM book_files bf2
+                           JOIN collection_access ca2 ON ca2.collection_id = bf2.collection_id
+                          WHERE bf2.book_id = b.id AND bf2.status = 'present'
+                            AND ca2.user_id = ? AND ca2.level IN ('read', 'write')
+                          ORDER BY bf2.id LIMIT 1) AS first_file_rel_path_raw
                  FROM shelf_books sb
                  JOIN books b ON b.id = sb.book_id
                  LEFT JOIN series s ON s.id = b.series_id
@@ -1461,6 +1509,7 @@ impl Db {
                           AND ca.user_id = ? AND ca.level IN ('read', 'write'))
                  ORDER BY sb.position, b.title_sort, b.id",
             )
+            .bind(user_id)
             .bind(shelf_id)
             .bind(user_id)
             .fetch_all(&self.pool)
@@ -2579,6 +2628,12 @@ pub struct VisibleBookRow {
     pub language: Option<String>,
     pub source_rating: Option<i64>,
     pub authors: Option<String>,
+    /// Raw stored relative path of the first `present` file the caller
+    /// may read (filter-then-first in SQL, same `collection_access` rule
+    /// as the list filter — never a global pick), `None` when the caller
+    /// can read no file of the book. The server turns this into the
+    /// `file_name` basename; the raw path is never exposed.
+    pub first_file_rel_path_raw: Option<String>,
 }
 
 /// One readable present file of a visible book (detail file list).
@@ -2625,6 +2680,10 @@ pub struct SearchRow {
     pub language: Option<String>,
     pub source_rating: Option<i64>,
     pub authors: Option<String>,
+    /// Same filter-then-first raw path as
+    /// [`VisibleBookRow::first_file_rel_path_raw`]: the first `present`
+    /// file the caller may read, `None` when none is readable.
+    pub first_file_rel_path_raw: Option<String>,
     pub rank: f64,
     pub snippet: String,
 }

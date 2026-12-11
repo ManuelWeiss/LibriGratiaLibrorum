@@ -860,6 +860,8 @@ async fn books_list_contract() {
     assert_eq!(v["total"], 1);
     assert_eq!(v["items"].as_array().unwrap().len(), 1);
     assert_eq!(v["items"][0]["title"], "Alice Zebra");
+    // Filename fallback: basename of the first readable present file.
+    assert_eq!(v["items"][0]["file_name"], "alice.epub");
     assert_eq!(v["limit"], 50);
     assert_eq!(v["offset"], 0);
     // Pagination echoes requested limit/offset exactly.
@@ -894,6 +896,7 @@ async fn book_detail_contract() {
     assert_eq!(v["authors"], "Zed Author");
     assert_eq!(v["tags"], serde_json::json!([]));
     assert_eq!(v["identifiers"], serde_json::json!({}));
+    assert_eq!(v["file_name"], "bob.epub");
     assert_eq!(v["files"].as_array().unwrap().len(), 1);
     assert_eq!(v["files"][0]["filename"], "bob.epub");
     assert!(v.get("files").is_some());
@@ -931,6 +934,7 @@ async fn book_patch_contract() {
     let v: serde_json::Value = serde_json::from_slice(&resp).unwrap();
     assert_eq!(v["title"], "Alice Zebra Revised");
     assert_eq!(v["language"], "de");
+    assert_eq!(v["file_name"], "alice.epub");
     // Relation edit (authors/tags/identifiers full replacement) is
     // schema-valid and round-trips through the detail response.
     let body = serde_json::json!({
@@ -1157,6 +1161,7 @@ async fn search_contract() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["total"], 1);
     assert_eq!(v["items"][0]["title"], "Alice Zebra");
+    assert_eq!(v["items"][0]["file_name"], "alice.epub");
     assert_eq!(v["facets"]["authors"][0]["count"], 1);
     // Missing/empty/oversized q are 400 problem+json.
     for uri in [
@@ -1352,6 +1357,7 @@ async fn shelves_contract() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["book_count"], 1);
     assert_eq!(v["books"][0]["uuid"], fx.alice_book_uuid);
+    assert_eq!(v["books"][0]["file_name"], "alice.epub");
     // Remove: 204. Delete: 204. Detail after: 404.
     let (status, _, _) = send(
         fx.app.clone(),
@@ -1904,6 +1910,24 @@ async fn spec_media_types_are_accurate() {
         detail["properties"].get("identifiers").is_some(),
         "{detail}"
     );
+    // Filename fallback is in every book-carrying schema: nullable
+    // string with a filename example. The happy-path schema
+    // validations in `books_list_contract` / `search_contract` /
+    // `shelves_contract` / `book_detail_contract` enforce the served
+    // values against these schemas (same routes, map unchanged).
+    for schema_name in ["BookDto", "SearchHitDto", "BookDetailDto"] {
+        let schema = &spec["components"]["schemas"][schema_name];
+        let prop = &schema["properties"]["file_name"];
+        assert_eq!(
+            prop["type"],
+            serde_json::json!(["string", "null"]),
+            "{schema_name}.file_name type: {schema}"
+        );
+        assert_eq!(
+            prop["example"], "metadata-less-book.epub",
+            "{schema_name}.file_name example: {schema}"
+        );
+    }
 }
 
 // ================= coverage + served-route locking =================
