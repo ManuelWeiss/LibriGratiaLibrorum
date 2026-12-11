@@ -305,6 +305,14 @@ pub struct BookDto {
     pub language: Option<String>,
     pub source_rating: Option<i64>,
     pub authors: Option<String>,
+    /// Display fallback for books with no metadata: basename (never a
+    /// path) of the first `present` file the caller may read (same
+    /// `collection_access` rule as the list filter — the lookup is
+    /// filtered before the pick, never a global first file), or `null`
+    /// when the caller can read no file of the book. Clients render
+    /// `title || file_name || "Untitled"`.
+    #[schema(example = "metadata-less-book.epub")]
+    pub file_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -345,6 +353,12 @@ pub struct BookDetailDto {
     pub language: Option<String>,
     pub source_rating: Option<i64>,
     pub authors: Option<String>,
+    /// Display fallback, same rule as [`BookDto::file_name`]: basename
+    /// (never a path) of the first `present` file the caller may read,
+    /// or `null` when none is readable. Clients render
+    /// `title || file_name || "Untitled"`.
+    #[schema(example = "metadata-less-book.epub")]
+    pub file_name: Option<String>,
     /// Tags for the book, ordered by name (empty when none).
     pub tags: Vec<String>,
     /// Identifiers for the book as a scheme → value map (empty when none).
@@ -373,6 +387,11 @@ pub struct SearchHitDto {
     pub language: Option<String>,
     pub source_rating: Option<i64>,
     pub authors: Option<String>,
+    /// Display fallback, same rule as [`BookDto::file_name`]: basename
+    /// (never a path) of the first `present` file the caller may read,
+    /// or `null` when none is readable.
+    #[schema(example = "metadata-less-book.epub")]
+    pub file_name: Option<String>,
     pub rank: f64,
     pub snippet: String,
 }
@@ -1150,6 +1169,7 @@ async fn list_books(
     let items: Vec<BookDto> = rows
         .into_iter()
         .map(|r| BookDto {
+            file_name: book_file_name(r.first_file_rel_path_raw.as_deref()),
             uuid: r.uuid,
             title: r.title,
             title_sort: r.title_sort,
@@ -1173,6 +1193,7 @@ async fn list_books(
 
 fn book_dto(r: lgl_storage::VisibleBookRow) -> BookDto {
     BookDto {
+        file_name: book_file_name(r.first_file_rel_path_raw.as_deref()),
         uuid: r.uuid,
         title: r.title,
         title_sort: r.title_sort,
@@ -1229,6 +1250,17 @@ async fn detail_relations(
 /// through `SecureCollectionFs` with the stored raw/norm pair).
 pub(crate) fn file_basename(rel_path_raw: &str) -> &str {
     rel_path_raw.rsplit('/').next().unwrap_or(rel_path_raw)
+}
+
+/// `file_name` display fallback from the storage row's first readable
+/// file's raw path: basename only (the raw path is never exposed), or
+/// `None` when the caller can read no file (or the stored name is
+/// empty, which the scanner never writes).
+fn book_file_name(first_file_rel_path_raw: Option<&str>) -> Option<String> {
+    first_file_rel_path_raw
+        .map(file_basename)
+        .map(str::to_string)
+        .filter(|name| !name.is_empty())
 }
 
 #[utoipa::path(
@@ -1288,6 +1320,7 @@ async fn book_detail(
         language: base.language,
         source_rating: base.source_rating,
         authors,
+        file_name: base.file_name,
         tags,
         identifiers,
         files: files
@@ -1630,6 +1663,7 @@ async fn search_books(
     let items: Vec<SearchHitDto> = rows
         .into_iter()
         .map(|r| SearchHitDto {
+            file_name: book_file_name(r.first_file_rel_path_raw.as_deref()),
             uuid: r.uuid,
             title: r.title,
             title_sort: r.title_sort,
@@ -2627,6 +2661,7 @@ async fn patch_book(
         language: base.language,
         source_rating: base.source_rating,
         authors,
+        file_name: base.file_name,
         tags,
         identifiers,
         files: files
@@ -3713,6 +3748,278 @@ mod tests {
         let books: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(books["total"], 3, "admin total: {books}");
         assert_eq!(books["items"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn book_file_name_is_first_visible_basename_on_list_search_and_shelf() {
+        // Helper: basename only (never a path), empty/none -> None.
+        assert_eq!(
+            book_file_name(Some("deep/nested/no-metadata.epub")),
+            Some("no-metadata.epub".to_string())
+        );
+        assert_eq!(
+            book_file_name(Some("plain.epub")),
+            Some("plain.epub".to_string())
+        );
+        assert_eq!(book_file_name(None), None);
+        assert_eq!(book_file_name(Some("")), None);
+
+        let (_dir, db, app) = db_app(true).await;
+        let alice = seed_user(&db, "alice", "alice-password-123", "user").await;
+        let bob = seed_user(&db, "bob", "bob-password-123", "user").await;
+        seed_user(&db, "admin", "admin-password-123", "admin").await;
+        let alice_coll = db
+            .create_collection(
+                "alice-priv",
+                "/lib/alice",
+                CollectionMode::Readonly,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        let bob_coll = db
+            .create_collection(
+                "bob-priv",
+                "/lib/bob",
+                CollectionMode::Readonly,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+        db.grant_access(alice_coll.id, alice.id, "read", Some("test"))
+            .await
+            .unwrap();
+        db.grant_access(bob_coll.id, bob.id, "read", Some("test"))
+            .await
+            .unwrap();
+        // Metadata-less book (empty title) in a nested path: the
+        // fallback must be the basename, never the path.
+        let nometa = db
+            .insert_book("", "", None, None, None, None, None)
+            .await
+            .unwrap();
+        db.insert_file(
+            nometa.id,
+            alice_coll.id,
+            "deep/nested/no-metadata.epub",
+            "deep/nested/no-metadata.epub",
+            "epub",
+            1,
+            1,
+            "fp-nometa",
+            None,
+        )
+        .await
+        .unwrap();
+        // Shared book: one file per private collection. Filter-before-
+        // lookup means each user must get their own file, not the
+        // global first one.
+        let both = db
+            .insert_book("Both Worlds", "both worlds", None, None, None, None, None)
+            .await
+            .unwrap();
+        db.insert_file(
+            both.id,
+            alice_coll.id,
+            "both-a.epub",
+            "both-a.epub",
+            "epub",
+            1,
+            1,
+            "fp-ba",
+            None,
+        )
+        .await
+        .unwrap();
+        db.insert_file(
+            both.id,
+            bob_coll.id,
+            "both-b.epub",
+            "both-b.epub",
+            "epub",
+            1,
+            1,
+            "fp-bb",
+            None,
+        )
+        .await
+        .unwrap();
+        let alice_zebra = db
+            .insert_book("Zebra Tale", "zebra tale", None, None, None, None, None)
+            .await
+            .unwrap();
+        db.insert_file(
+            alice_zebra.id,
+            alice_coll.id,
+            "zebra-tale.epub",
+            "zebra-tale.epub",
+            "epub",
+            1,
+            1,
+            "fp-zt",
+            None,
+        )
+        .await
+        .unwrap();
+        let bob_zebra = db
+            .insert_book("Bob Zebra", "bob zebra", None, None, None, None, None)
+            .await
+            .unwrap();
+        db.insert_file(
+            bob_zebra.id,
+            bob_coll.id,
+            "bob-zebra.epub",
+            "bob-zebra.epub",
+            "epub",
+            1,
+            1,
+            "fp-bz2",
+            None,
+        )
+        .await
+        .unwrap();
+
+        let (ah, _) = login_ok(app.clone(), "alice", "alice-password-123").await;
+        let alice_cookie = cookie_from(&ah);
+        let (bh, _) = login_ok(app.clone(), "bob", "bob-password-123").await;
+        let bob_cookie = cookie_from(&bh);
+
+        async fn list_files(
+            app: Router,
+            cookie: &str,
+        ) -> std::collections::BTreeMap<String, String> {
+            let (s, _, body) = get_with_cookie(app, "/api/v1/books", Some(cookie)).await;
+            assert_eq!(s, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let mut map = std::collections::BTreeMap::new();
+            for item in v["items"].as_array().unwrap() {
+                assert!(item.get("file_name").is_some(), "file_name present: {item}");
+                let file_name = item["file_name"].as_str().unwrap();
+                assert!(
+                    !file_name.contains('/'),
+                    "file_name is a basename, never a path: {file_name}"
+                );
+                map.insert(
+                    item["title"].as_str().unwrap().to_string(),
+                    file_name.to_string(),
+                );
+            }
+            map
+        }
+
+        let alice_files = list_files(app.clone(), &alice_cookie).await;
+        assert_eq!(
+            alice_files.get("").map(String::as_str),
+            Some("no-metadata.epub"),
+            "metadata-less book falls back to the basename: {alice_files:?}"
+        );
+        assert_eq!(
+            alice_files.get("Both Worlds").map(String::as_str),
+            Some("both-a.epub"),
+            "alice gets her own file of the shared book: {alice_files:?}"
+        );
+        assert_eq!(
+            alice_files.get("Zebra Tale").map(String::as_str),
+            Some("zebra-tale.epub"),
+            "{alice_files:?}"
+        );
+        let bob_files = list_files(app.clone(), &bob_cookie).await;
+        assert_eq!(
+            bob_files.get("Both Worlds").map(String::as_str),
+            Some("both-b.epub"),
+            "bob gets his own file, not the global first: {bob_files:?}"
+        );
+        assert_eq!(
+            bob_files.get("Bob Zebra").map(String::as_str),
+            Some("bob-zebra.epub"),
+            "{bob_files:?}"
+        );
+        assert_eq!(bob_files.len(), 2, "bob sees only his books: {bob_files:?}");
+        for leaked in ["both-a.epub", "no-metadata.epub", "zebra-tale.epub"] {
+            assert!(
+                !bob_files.values().any(|f| f == leaked),
+                "invisible file {leaked} must never leak via file_name: {bob_files:?}"
+            );
+        }
+        // Admin sees every book; the shared book's first file (by id)
+        // is the alice one, inserted first.
+        let (admin_h, _) = login_ok(app.clone(), "admin", "admin-password-123").await;
+        let admin_cookie = cookie_from(&admin_h);
+        let (s, _, body) = get_with_cookie(app.clone(), "/api/v1/books", Some(&admin_cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let admin_both = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["title"] == "Both Worlds")
+            .unwrap();
+        assert_eq!(admin_both["file_name"], "both-a.epub", "admin: {v}");
+
+        // Search carries the same filtered fallback.
+        for (cookie, expected) in [
+            (&alice_cookie, "zebra-tale.epub"),
+            (&bob_cookie, "bob-zebra.epub"),
+        ] {
+            let (s, _, body) =
+                get_with_cookie(app.clone(), "/api/v1/search?q=Zebra", Some(cookie)).await;
+            assert_eq!(s, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["total"], 1, "search post-filter: {v}");
+            assert_eq!(
+                v["items"][0]["file_name"], expected,
+                "search file_name: {v}"
+            );
+            assert!(
+                !v["items"][0]["file_name"].as_str().unwrap().contains('/'),
+                "search file_name is a basename: {v}"
+            );
+        }
+
+        // Shelf detail carries the same filtered fallback.
+        let body = serde_json::json!({"name": "Nometa Shelf"}).to_string();
+        let (s, _, body) = send(
+            app.clone(),
+            "POST",
+            "/api/v1/shelves",
+            Some(&alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED);
+        let shelf: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let shelf_uuid = shelf["uuid"].as_str().unwrap().to_string();
+        for book_uuid in [nometa.uuid.as_str(), both.uuid.as_str()] {
+            let body = serde_json::json!({"book_uuid": book_uuid}).to_string();
+            let (s, _, _) = send(
+                app.clone(),
+                "POST",
+                &format!("/api/v1/shelves/{shelf_uuid}/books"),
+                Some(&alice_cookie),
+                None,
+                Some(&body),
+            )
+            .await;
+            assert_eq!(s, StatusCode::NO_CONTENT);
+        }
+        let (s, _, body) = get_with_cookie(
+            app.clone(),
+            &format!("/api/v1/shelves/{shelf_uuid}"),
+            Some(&alice_cookie),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["book_count"], 2, "shelf: {v}");
+        assert_eq!(v["books"][0]["title"], "", "shelf order: {v}");
+        assert_eq!(
+            v["books"][0]["file_name"], "no-metadata.epub",
+            "metadata-less shelf item falls back to the basename: {v}"
+        );
+        assert_eq!(v["books"][1]["file_name"], "both-a.epub", "shelf: {v}");
     }
 
     #[tokio::test]

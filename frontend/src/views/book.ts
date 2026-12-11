@@ -3,7 +3,7 @@
 
 import { ApiProblemError, describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, errorBanner, formatSize, h, infoBanner, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, loading, seriesLabel } from "../ui.js";
 
 export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   const uuid = ctx.match.params["uuid"] ?? "";
@@ -30,8 +30,9 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
     a.textContent = text;
     return a;
   };
+  const title = displayTitle(detail);
   const meta: Array<[string, string | HTMLElement]> = [];
-  meta.push(["Title", detail.title]);
+  meta.push(["Title", title]);
   // Authors arrive as one joined string ("Last, First" form), which
   // cannot be split reliably — link the whole value as one search,
   // exactly like clicking the author facet in the library view.
@@ -113,7 +114,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
   }
 
   host.append(
-    h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${detail.title}`), h("div", {}, h("h1", {}, detail.title), dl)),
+    h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`), h("div", {}, h("h1", {}, title), dl)),
     filesSection,
     shelfSection,
   );
