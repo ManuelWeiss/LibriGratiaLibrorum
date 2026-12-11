@@ -1,8 +1,8 @@
-# LibrisGratiaLibris backend + embedded SPA image.
+# Libri gratia librorum backend + embedded SPA image.
 #
 # Multi-stage: frontend build -> Rust build -> minimal debian-slim
-# runtime with the two backend binaries only (libris, libris-server).
-# The SPA is embedded into `libris-server` at compile time via
+# runtime with the two backend binaries only (lgl, lgl-server).
+# The SPA is embedded into `lgl-server` at compile time via
 # `rust-embed` over `frontend/dist` (see `crates/server/src/frontend.rs`
 # and `crates/server/build.rs`): the frontend stage therefore runs
 # BEFORE the Rust builder and hands it a real `dist/`, so
@@ -43,27 +43,27 @@ FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && groupadd --system libris \
- && useradd --system --no-create-home --uid 10001 --gid libris libris \
- && mkdir -p /data && chown libris:libris /data
+ && groupadd --system lgl \
+ && useradd --system --no-create-home --uid 10001 --gid lgl lgl \
+ && mkdir -p /data && chown lgl:lgl /data
 
-COPY --from=builder /src/target/release/libris /usr/local/bin/libris
-COPY --from=builder /src/target/release/libris-server /usr/local/bin/libris-server
+COPY --from=builder /src/target/release/lgl /usr/local/bin/lgl
+COPY --from=builder /src/target/release/lgl-server /usr/local/bin/lgl-server
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
-ENV LIBRIS_DATA_DIR=/data \
-    LIBRIS_BIND_ADDR=127.0.0.1:8080 \
+ENV LGL_DATA_DIR=/data \
+    LGL_BIND_ADDR=127.0.0.1:8080 \
     RUST_LOG=info
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
- && libris-server --check-config
+ && lgl-server --check-config
 
 # /data: db.sqlite, cache/ (disposable), optional config.toml. Collections
 # are mounted separately (readonly: see docker-compose.example.yml).
 VOLUME ["/data"]
 EXPOSE 8080
 
-USER libris
+USER lgl
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 # Default bind stays loopback; port publishing is the operator's choice.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

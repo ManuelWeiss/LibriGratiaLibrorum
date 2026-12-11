@@ -1,5 +1,5 @@
 [package]
-name = "libris-storage"
+name = "lgl-storage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
-libris-core.workspace = true
+lgl-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

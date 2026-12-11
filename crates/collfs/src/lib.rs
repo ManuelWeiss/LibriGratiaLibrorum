@@ -132,7 +132,7 @@ pub trait SecureCollectionFs: Send + Sync {
     /// Create a directory and all parents. Symlinked ancestors are rejected.
     fn create_dir_all(&self, dir: &RelativePath) -> Result<(), FsError>;
     /// Stream content into a temp file plus an atomic no-clobber rename.
-    /// Temp files use a `.libris-tmp-*.part` name the scanner ignores.
+    /// Temp files use a `.lgl-tmp-*.part` name the scanner ignores.
     /// Returns bytes written.
     fn write_stream(
         &self,
@@ -172,7 +172,7 @@ mod backend {
 
     fn tmp_name() -> String {
         format!(
-            ".libris-tmp-{}-{}.part",
+            ".lgl-tmp-{}-{}.part",
             std::process::id(),
             TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         )
@@ -579,7 +579,7 @@ mod backend {
             use std::sync::atomic::{AtomicU64, Ordering};
             static C: AtomicU64 = AtomicU64::new(0);
             parent.join(format!(
-                ".libris-tmp-{}-{}.part",
+                ".lgl-tmp-{}-{}.part",
                 std::process::id(),
                 C.fetch_add(1, Ordering::Relaxed)
             ))

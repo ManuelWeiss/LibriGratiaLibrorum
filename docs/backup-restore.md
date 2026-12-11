@@ -2,7 +2,7 @@
 
 ## What a backup contains
 
-`libris backup <out>` checkpoints the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`)
+`lgl backup <out>` checkpoints the WAL (`PRAGMA wal_checkpoint(TRUNCATE)`)
 and copies `db.sqlite` (plus `-wal`/`-shm` if still present). The result is a
 **single-file snapshot**: users, tokens, sessions, collections, books, files,
 FTS index, jobs, outbox, shelves — everything in the database.
@@ -35,15 +35,15 @@ server-side-encrypted object storage) and retain them off-host.
 ## Backup procedure
 
 ```sh
-# Docker (container keeps running the binary libris as CLI):
-docker compose stop libris        # or: docker stop libris
-docker compose run --rm --entrypoint libris libris \
+# Docker (container keeps running the binary lgl as CLI):
+docker compose stop lgl        # or: docker stop lgl
+docker compose run --rm --entrypoint lgl lgl \
   --data-dir /data backup /data/backups/db-$(date +%F).sqlite
-docker compose start libris
+docker compose start lgl
 ```
 
 Host flow is identical minus the `docker compose` wrapper
-(`libris --data-dir /data backup <out>`).
+(`lgl --data-dir /data backup <out>`).
 
 Before upgrading images or running a migration: **back up first** (migrations
 run automatically on server start via `Db::open`). Pair each backup with
@@ -53,28 +53,28 @@ the image tag it was taken under so rollback = restore + previous image.
 
 ```sh
 # 1. Stop the server.
-docker compose stop libris
+docker compose stop lgl
 
 # 2. Wipe the data volume's db files (keep backups + config).
-#    Named volume (the image ENTRYPOINT passes args to libris-server, so
-#    file ops need --entrypoint /bin/sh; default user is libris/10001,
+#    Named volume (the image ENTRYPOINT passes args to lgl-server, so
+#    file ops need --entrypoint /bin/sh; default user is lgl/10001,
 #    which owns /data):
-docker run --rm -v libris-data:/data --entrypoint /bin/sh <image> \
+docker run --rm -v lgl-data:/data --entrypoint /bin/sh <image> \
   -c 'rm -f /data/db.sqlite /data/db.sqlite-wal /data/db.sqlite-shm; rm -rf /data/cache'
 #    Bind mount: rm on the host path.
 
 # 3. Copy the snapshot back, lockdown perms.
 #    Named volume (restore from the on-volume copy left by the backup step,
 #    which writes /data/backups/db-<date>.sqlite — name the exact file):
-docker run --rm -v libris-data:/data --entrypoint /bin/sh <image> \
+docker run --rm -v lgl-data:/data --entrypoint /bin/sh <image> \
   -c 'cp /data/backups/db-<date>.sqlite /data/db.sqlite; chmod 0600 /data/db.sqlite'
 #    Bind mount: cp /path/to/db-*.sqlite /data/db.sqlite && chmod 0600 /data/db.sqlite
 #    (the restored files must end up owned by uid 10001, the image user).
 
 # 4. Verify integrity, then boot + rescan (expect zero deltas).
-docker compose run --rm --entrypoint libris libris --data-dir /data reindex
+docker compose run --rm --entrypoint lgl lgl --data-dir /data reindex
 docker compose up -d
-docker compose run --rm --entrypoint libris libris --data-dir /data scan main
+docker compose run --rm --entrypoint lgl lgl --data-dir /data scan main
 # expect: added=0 updated=0 moved=0 restored=0 missing=0
 curl -fsS http://127.0.0.1:8080/healthz   # {"status":"ok",...}
 ```
@@ -93,21 +93,21 @@ replaying. Never hand-edit the schema to "fix" a partial migration; restore
 1. Deploy the image; create the `/data` volume; mount collections at the
    **same** paths (`root_path` is stored in the DB).
 2. Copy the snapshot to `/data/db.sqlite`, `chmod 0600`.
-3. `libris reindex` → restart → `libris scan <collection>` → zeros.
+3. `lgl reindex` → restart → `lgl scan <collection>` → zeros.
 4. First-user/admin flow is unnecessary (users restored with the DB);
    verify login against the restored database.
 
 ## Drill
 
-Reproducible via `scripts/backup-restore-drill.sh` (needs `libris` +
-`libris-server` on `PATH`; in-container via `--entrypoint`, or native
+Reproducible via `scripts/backup-restore-drill.sh` (needs `lgl` +
+`lgl-server` on `PATH`; in-container via `--entrypoint`, or native
 against the release build — identical commands). The same drill was also
 run inside a bookworm (`debian:bookworm-slim`) rootfs with the runtime-stage
 contents copied in (binaries at `/usr/local/bin`, entrypoint, `/data`,
 read-only collection tree), proving glibc parity with what
 `docker build` ships, and against the real `docker build` image (named
 `/data` volume, `:ro` collection mount, published port via the explicit
-`LIBRIS_BIND_ADDR=0.0.0.0:8080` opt-in). All runs green, 2026-12-10,
+`LGL_BIND_ADDR=0.0.0.0:8080` opt-in). All runs green, 2026-12-10,
 branch `opencode/docker-image`.
 
 Bookworm-rootfs run (verbatim; collection mounted with `chmod 555` +
@@ -115,13 +115,13 @@ read-only files, scan/backup/restore/serve all operate under it):
 
 ```text
 ### A. glibc parity: ldd on bookworm inside ns
-/usr/local/bin/libris:
+/usr/local/bin/lgl:
 	linux-vdso.so.1 (0x00007a933e79b000)
 	libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007a933dbd7000)
 	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007a933daf7000)
 	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007a933d915000)
 	/lib64/ld-linux-x86-64.so.2 (0x00007a933e79d000)
-/usr/local/bin/libris-server:
+/usr/local/bin/lgl-server:
 	linux-vdso.so.1 (0x00007e31882db000)
 	libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007e3187b15000)
 	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007e3187a35000)
@@ -170,7 +170,7 @@ scan main: Completed gen=3 added=0 updated=0 moved=0 restored=0 missing=0
 DRILL GREEN
 ```
 
-Real-Docker run (`docker build -t librisgratialibris:latest .` exit 0,
+Real-Docker run (`docker build -t lgl:latest .` exit 0,
 171MB image; boot + restore against the shipped image with a named
 `/data` volume and a `chmod 555` collection tree mounted `:ro`):
 
@@ -189,16 +189,16 @@ user drilladmin id=1 uuid=01a26260-ecf3-74ea-9d2d-a983ca42ff6d role=admin
 ### 5. boot server container (published port needs explicit 0.0.0.0 bind opt-in)
 GET /healthz -> {"status":"ok","version":"0.1.0"}
 GET /readyz  -> {"status":"ok","version":"0.1.0"}
-container: libris-drill status=Up Less than a second (health: starting) ports=127.0.0.1:18080->8080/tcp
-health=healthy user=libris
+container: lgl-drill status=Up Less than a second (health: starting) ports=127.0.0.1:18080->8080/tcp
+health=healthy user=lgl
 ### 6. login + /me
 {"username":"drilladmin","role":"admin","display_name":null}
 ### 7. stop server, backup (checkpoint + copy), copy snapshot off-volume
 backup written to /data/backups/db-2026-12-10.sqlite
--rw-r--r-- 1 libris libris 278528 Dec 10 23:54 db-2026-12-10.sqlite
--rw-r--r-- 1 libris libris 278528 Dec 10 23:54 /out/backup.sqlite
+-rw-r--r-- 1 lgl lgl 278528 Dec 10 23:54 db-2026-12-10.sqlite
+-rw-r--r-- 1 lgl lgl 278528 Dec 10 23:54 /out/backup.sqlite
 ### 8. wipe db files + cache, restore, verify
--rw------- 1 libris libris 278528 Dec 10 23:54 /data/db.sqlite
+-rw------- 1 lgl lgl 278528 Dec 10 23:54 /data/db.sqlite
 integrity_check: ok
 scan main: Completed gen=3 added=0 updated=0 moved=0 restored=0 missing=0
 1 drilladmin admin disabled=false
@@ -209,17 +209,17 @@ DOCKER DRILL GREEN
 ```
 
 (Step 7 uses the documented `/data/backups/db-<date>.sqlite` path on a
-fresh volume — it succeeds only because `libris backup` creates missing
+fresh volume — it succeeds only because `lgl backup` creates missing
 parent dirs; before that fix it failed with `Error: No such file or
 directory`, which the Docker drill caught and the fix resolved.)
 
 Image checks around that run: `docker run --rm <image> --check-config`
 prints `config ok: bind=127.0.0.1:8080 data_dir=/data` (exit 0, also the
 build-smoke line); the runtime fs contains only
-`/usr/local/bin/libris`, `/usr/local/bin/libris-server`, and
+`/usr/local/bin/lgl`, `/usr/local/bin/lgl-server`, and
 `docker-entrypoint.sh` (no sources, no `/src`); the container process
 runs as uid 10001 (`docker exec <c> id` →
-`uid=10001(libris)`); the `HEALTHCHECK` (`curl -fsS
+`uid=10001(lgl)`); the `HEALTHCHECK` (`curl -fsS
 http://127.0.0.1:8080/healthz`) reports `healthy`, and `/proc/net/tcp`
 inside the container shows the sole listener as `127.0.0.1:8080` — with
 the default loopback bind a published port therefore yields no HTTP
@@ -228,4 +228,4 @@ documented in `docs/deployment.md`. The entrypoint's auto-config was
 verified both ways: with a `/data/config.toml:ro` mounted it is picked up
 and an invalid config fails validation (`Error: trusted_proxies is set but
 base_url is missing`, exit 1); without it, `--check-config` passes on
-defaults + `LIBRIS_` env.
+defaults + `LGL_` env.

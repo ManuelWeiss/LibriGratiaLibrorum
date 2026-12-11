@@ -1,5 +1,5 @@
 [package]
-name = "libris-auth"
+name = "lgl-auth"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,8 @@ description = "Users, sessions, tokens, AuthorizationService (Phase 2+). Phase 0
 [dependencies]
 serde.workspace = true
 uuid.workspace = true
-libris-core.workspace = true
-libris-storage.workspace = true
+lgl-core.workspace = true
+lgl-storage.workspace = true
 argon2.workspace = true
 password-hash.workspace = true
 rand.workspace = true

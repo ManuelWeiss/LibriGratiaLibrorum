@@ -73,7 +73,7 @@ function renderShell(root: HTMLElement): HTMLElement {
   const header = h("header", { class: "topbar" });
   const brand = document.createElement("a");
   brand.href = "/";
-  brand.textContent = "LibrisGratiaLibris";
+  brand.textContent = "Libri gratia librorum";
   brand.dataset.route = "";
   brand.className = "brand";
   header.append(brand);

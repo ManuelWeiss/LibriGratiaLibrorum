@@ -2,13 +2,13 @@
 //!
 //! - Passwords: argon2id PHC strings via [`hash_password`]/[`verify_password`].
 //! - Sessions: 32-byte secrets in cookies; only SHA-256 + prefix stored.
-//! - API tokens: `libris_<hex>` bearer secrets; only prefix + SHA-256 stored.
+//! - API tokens: `lgl_<hex>` bearer secrets; only prefix + SHA-256 stored.
 //! - [`DbAuthz`] implements file-level authorization: a book is visible iff
 //!   at least one of its files sits in a collection the actor may read.
 //!   Tokens can only narrow the owner's rights, never widen them.
 
 use argon2::Argon2;
-use libris_storage::{Db, StorageError};
+use lgl_storage::{Db, StorageError};
 use password_hash::phc::PasswordHash;
 use password_hash::{PasswordHasher, PasswordVerifier};
 use sha2::{Digest, Sha256};
@@ -20,7 +20,7 @@ pub const SESSION_IDLE_DAYS: i64 = 30;
 const SESSION_TOUCH_AFTER_DAYS: i64 = 29;
 /// Absolute session lifetime: sliding idle renewal never extends past this.
 pub const SESSION_ABSOLUTE_DAYS: i64 = 90;
-const TOKEN_PREFIX: &str = "libris_";
+const TOKEN_PREFIX: &str = "lgl_";
 const PREFIX_CHARS: usize = 12;
 const SESSION_PREFIX_CHARS: usize = 12;
 const TOKEN_TOUCH_AFTER_HOURS: i64 = 1;
@@ -88,7 +88,7 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 /// A syntactically valid PHC string that matches nothing. Verifying against
 /// it keeps unknown-user login timing indistinguishable from a real failure.
 pub fn dummy_hash() -> String {
-    // Generated once via hash_password("libris-dummy"); hard-coded so login
+    // Generated once via hash_password("lgl-dummy"); hard-coded so login
     // timing does not depend on hashing a fresh salt per request.
     "$argon2id$v=19$m=19456,t=2,p=1$8yj5f8x3Q0m2n7v6b1a2c3d$R7h2k9mN4pQ6sT8uV0wX1yZ3aB5cD7eF9g0h2"
         .to_string()
@@ -434,7 +434,7 @@ impl DbAuthz {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libris_core::CollectionMode;
+    use lgl_core::CollectionMode;
 
     async fn test_authz() -> (tempfile::TempDir, DbAuthz, i64, i64) {
         let dir = tempfile::tempdir().unwrap();
@@ -463,9 +463,9 @@ mod tests {
     #[test]
     fn token_mint_format() {
         let (presented, prefix, hash) = mint_token();
-        assert!(presented.starts_with("libris_"));
+        assert!(presented.starts_with("lgl_"));
         assert_eq!(prefix.len(), PREFIX_CHARS);
-        assert!(secret_matches(&presented["libris_".len()..], &hash));
+        assert!(secret_matches(&presented["lgl_".len()..], &hash));
         assert!(!secret_matches("tampered", &hash));
         assert!(split_token(&presented).is_some());
         assert!(split_token("bearer xyz").is_none());

@@ -1,4 +1,4 @@
-//! LibrisGratiaLibris domain core. No I/O: pure types, actor model, errors.
+//! Libri gratia librorum domain core. No I/O: pure types, actor model, errors.
 //!
 //! Everything depends on `core`; `core` depends on nothing I/O-related.
 

@@ -11,7 +11,7 @@
 //! datatypes, out-of-range values) are reported in [`CalibreReport::warnings`]
 //! rather than changing our schema.
 
-use libris_storage::Db;
+use lgl_storage::Db;
 use sqlx::{Row, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -618,7 +618,7 @@ async fn load_calibre_data(
 
 /// Import Calibre metadata into an already-scanned collection.
 ///
-/// `opts.dry_run` runs the whole import inside a [`libris_storage::Tx`] and
+/// `opts.dry_run` runs the whole import inside a [`lgl_storage::Tx`] and
 /// rolls it back instead of committing, so the report reflects what would be
 /// written without writing anything.
 pub async fn import_collection(
@@ -672,9 +672,8 @@ pub async fn import_collection(
     pool.close().await;
 
     let mut tx = db.transaction().await?;
-    let files: Vec<libris_storage::BookFileRow> =
-        tx.list_files_by_collection(collection_id).await?;
-    let mut by_dir: HashMap<String, Vec<libris_storage::BookFileRow>> = HashMap::new();
+    let files: Vec<lgl_storage::BookFileRow> = tx.list_files_by_collection(collection_id).await?;
+    let mut by_dir: HashMap<String, Vec<lgl_storage::BookFileRow>> = HashMap::new();
     for f in files {
         if f.status != "present" {
             continue;
@@ -731,7 +730,7 @@ pub async fn import_collection(
             ));
             continue;
         };
-        let mut matched_files: Vec<&libris_storage::BookFileRow> = candidates.iter().collect();
+        let mut matched_files: Vec<&lgl_storage::BookFileRow> = candidates.iter().collect();
         if let Some(expected) = data.stems.get(&b.id)
             && !expected.is_empty()
         {
@@ -975,9 +974,9 @@ pub async fn import_collection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libris_core::CollectionMode;
-    use libris_formats::ParseLimits;
-    use libris_scanner::{ScanOptions, scan_collection};
+    use lgl_core::CollectionMode;
+    use lgl_formats::ParseLimits;
+    use lgl_scanner::{ScanOptions, scan_collection};
     use std::path::PathBuf;
 
     fn test_opts(cache: &Path) -> ScanOptions {

@@ -34,7 +34,7 @@ export async function renderLogin(host: HTMLElement, ctx: ViewCtx): Promise<void
       alt: "Grand library reading hall",
       class: "login-hero-img",
     }),
-    h("h1", { class: "login-title" }, "Libris Gratia Libris"),
+    h("h1", { class: "login-title" }, "Libri gratia librorum"),
   );
 
   const form = h(
