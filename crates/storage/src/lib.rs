@@ -1558,6 +1558,39 @@ impl Db {
         Ok(ShelfBookAdd::Added)
     }
 
+    /// Add several visible books to an owned shelf, all-or-nothing in a
+    /// single transaction (idempotent: already-present books are no-ops).
+    /// The shelf check runs first; then every `book_uuid` must resolve to
+    /// a visible book under the same rule as [`Self::visible_book_detail`]
+    /// (≥1 `present` file in a readable collection; hidden excluded;
+    /// admins see all present books). If any uuid is invisible or
+    /// nonexistent, the transaction is dropped without committing, so
+    /// zero rows are written. The outcomes are returned distinctly here
+    /// but callers must answer them distinctly too: shelf misses are the
+    /// identical 404 and book misses are the generic 422 (bulk-edit
+    /// semantics, never naming the failing uuid).
+    pub async fn add_books_to_shelf(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        shelf_uuid: &str,
+        book_uuids: &[String],
+    ) -> Result<ShelfBookAdd, StorageError> {
+        let mut tx = self.transaction().await?;
+        match tx
+            .add_shelf_books(user_id, is_admin, shelf_uuid, book_uuids)
+            .await?
+        {
+            ShelfBookAdd::Added => {
+                tx.commit().await?;
+                Ok(ShelfBookAdd::Added)
+            }
+            // Uncommitted: dropping the tx rolls back, so a rejected
+            // batch cannot leave partial rows behind.
+            other => Ok(other),
+        }
+    }
+
     /// Remove a book from an owned shelf. Idempotent and oracle-free:
     /// returns false only when the shelf is not the caller's; removing
     /// a book that is not on the shelf (or does not exist at all) still
@@ -3201,6 +3234,77 @@ impl<'c> Tx<'c> {
             .await
             .map_err(db_err)?;
         Ok(())
+    }
+
+    /// Batch shelf insert inside this transaction. Checks and inserts
+    /// run on the same connection; the caller commits only on
+    /// [`ShelfBookAdd::Added`], so any other outcome rolls back with
+    /// zero writes. Every book is resolved before any insert, so a
+    /// single invisible/nonexistent uuid rejects the whole batch
+    /// without partial rows even before rollback.
+    pub async fn add_shelf_books(
+        &mut self,
+        user_id: i64,
+        is_admin: bool,
+        shelf_uuid: &str,
+        book_uuids: &[String],
+    ) -> Result<ShelfBookAdd, StorageError> {
+        let shelf_id: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM shelves WHERE uuid = ? AND user_id = ?")
+                .bind(shelf_uuid)
+                .bind(user_id)
+                .fetch_optional(&mut *self.tx)
+                .await
+                .map_err(db_err)?;
+        let Some(shelf_id) = shelf_id else {
+            return Ok(ShelfBookAdd::ShelfNotFound);
+        };
+        let mut book_ids: Vec<i64> = Vec::with_capacity(book_uuids.len());
+        for book_uuid in book_uuids {
+            let book_id: Option<i64> = if is_admin {
+                sqlx::query_scalar(
+                    "SELECT b.id FROM books b
+                     WHERE b.uuid = ? AND b.hidden = 0 AND EXISTS (
+                           SELECT 1 FROM book_files bf
+                            WHERE bf.book_id = b.id AND bf.status = 'present')",
+                )
+                .bind(book_uuid)
+                .fetch_optional(&mut *self.tx)
+                .await
+                .map_err(db_err)?
+            } else {
+                sqlx::query_scalar(
+                    "SELECT b.id FROM books b
+                     WHERE b.uuid = ? AND b.hidden = 0 AND EXISTS (
+                           SELECT 1 FROM book_files bf
+                             JOIN collection_access ca ON ca.collection_id = bf.collection_id
+                            WHERE bf.book_id = b.id AND bf.status = 'present'
+                              AND ca.user_id = ? AND ca.level IN ('read', 'write'))",
+                )
+                .bind(book_uuid)
+                .bind(user_id)
+                .fetch_optional(&mut *self.tx)
+                .await
+                .map_err(db_err)?
+            };
+            let Some(book_id) = book_id else {
+                return Ok(ShelfBookAdd::BookNotVisible);
+            };
+            book_ids.push(book_id);
+        }
+        for book_id in book_ids {
+            sqlx::query(
+                "INSERT OR IGNORE INTO shelf_books (shelf_id, book_id, position)
+                 SELECT ?, ?, COALESCE((SELECT MAX(position) FROM shelf_books WHERE shelf_id = ?), -1) + 1",
+            )
+            .bind(shelf_id)
+            .bind(book_id)
+            .bind(shelf_id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        }
+        Ok(ShelfBookAdd::Added)
     }
 
     async fn ensure_named(

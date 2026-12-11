@@ -16,7 +16,8 @@
 //!   `GET /api/v1/duplicates`: FTS search, missing-file and
 //!   duplicate-group listings, all filtered in SQL exactly like the book
 //!   list (totals and facet counts are post-filter; plan section 7).
-//! - `GET/POST /api/v1/shelves`, per-shelf book add/remove: per-user
+//! - `GET/POST /api/v1/shelves`, per-shelf book add/remove (single +
+//!   all-or-nothing batch): per-user
 //!   shelves, own rows only (no shelf-share mechanism exists yet — the
 //!   `shared` flag is stored but grants nothing; another user's shelf
 //!   uuid is an identical 404, never 403).
@@ -83,6 +84,9 @@ pub(crate) const MAX_BOOK_LIMIT: i64 = 200;
 /// Hard cap for `POST /api/v1/books/bulk-edit` (documented in the API
 /// description; larger batches are 400 `invalid_input`).
 const MAX_BULK_EDIT: usize = 100;
+/// Hard cap for `POST /api/v1/shelves/{uuid}/books/batch` (same policy
+/// as bulk-edit; larger batches are 400 `invalid_input`).
+const MAX_SHELF_BATCH: usize = 100;
 /// Hard cap for the search `q` parameter (characters, before trimming).
 const MAX_SEARCH_QUERY_LEN: usize = 500;
 
@@ -455,6 +459,19 @@ pub struct ShelfBookRequest {
     pub book_uuid: String,
 }
 
+/// Batch add: `book_uuids` are de-duplicated (first occurrence wins)
+/// and already-present books are no-ops (idempotent). At most 100
+/// entries; an empty, oversized, or blank-entry batch is 400
+/// `invalid_input`. Any invisible/nonexistent uuid rejects the whole
+/// batch 422 `not_addable` with zero writes (all-or-nothing, same
+/// semantics as bulk-edit).
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(example = json!({"book_uuids": ["00000000-0000-7000-8000-000000000001", "00000000-0000-7000-8000-000000000002"]}))] // inline example
+pub struct ShelfBooksBatchRequest {
+    pub book_uuids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct MissingItemDto {
     pub book_uuid: String,
@@ -566,7 +583,7 @@ pub struct BulkEditResponse {
         book_detail, download_book_file, book_cover,
         search_books, list_missing, list_duplicates,
         list_shelves, create_shelf, get_shelf, delete_shelf,
-        add_shelf_book, remove_shelf_book,
+        add_shelf_book, add_shelf_books_batch, remove_shelf_book,
         patch_book, bulk_edit_book,
         crate::opds::opds_navigation,
         crate::opds::opds_collection_acquisition,
@@ -591,6 +608,7 @@ pub struct BulkEditResponse {
         ShelfDetailDto,
         CreateShelfRequest,
         ShelfBookRequest,
+        ShelfBooksBatchRequest,
         MissingItemDto,
         MissingResponse,
         DuplicateFileDto,
@@ -673,6 +691,20 @@ fn not_editable_response() -> Response {
         StatusCode::UNPROCESSABLE_ENTITY,
         "not_editable",
         "one or more books are not editable",
+    )
+}
+
+/// Batch shelf-add rejected because at least one listed book is not
+/// visible to the caller (invisible, nonexistent, or hidden). Generic
+/// detail: it never identifies which uuid failed, so a batch cannot be
+/// used as an existence oracle — the same rule as
+/// [`not_editable_response`] for bulk edits. The shelf itself is still
+/// the identical 404 for foreign/nonexistent uuids.
+fn not_addable_response() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_addable",
+        "one or more books are not addable to this shelf",
     )
 }
 
@@ -2109,6 +2141,86 @@ async fn add_shelf_book(
 }
 
 #[utoipa::path(
+    post,
+    path = "/api/v1/shelves/{uuid}/books/batch",
+    tag = "shelves",
+    description = "Add several visible books to an owned shelf in one action (idempotent: already-present books are no-ops). All-or-nothing: a foreign/nonexistent shelf is the identical 404 as the single-add endpoint, while any invisible/nonexistent/hidden book in the batch rejects the whole request 422 `not_addable` (generic detail, never naming the failing uuid — same semantics as bulk-edit) with zero writes. Max batch size is 100 uuids (else 400 `invalid_input`); uuids are de-duplicated.",
+    params(("uuid" = String, Path, description = "Shelf uuid")),
+    request_body = ShelfBooksBatchRequest,
+    responses(
+        (status = 204, description = "All books added to shelf"),
+        (status = 400, description = "Empty/oversized batch or invalid request body", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Shelf not found or not owned (identical either way)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "A listed book is not visible to the caller (whole batch rejected, zero writes)", body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+async fn add_shelf_books_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(uuid): Path<String>,
+    body: Result<Json<ShelfBooksBatchRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let ctx = match authenticated_user(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_write_scope(&ctx) {
+        return resp;
+    }
+    let Json(req) = match body {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf batch-add body rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid request body",
+            );
+        }
+    };
+    if req.book_uuids.is_empty() || req.book_uuids.len() > MAX_SHELF_BATCH {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "book_uuids must contain between 1 and 100 entries",
+        );
+    }
+    if req.book_uuids.iter().any(|u| u.trim().is_empty()) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "book_uuids must all be non-empty",
+        );
+    }
+    // De-duplicate trimmed uuids, preserving first-seen order.
+    let mut seen = std::collections::HashSet::new();
+    let mut book_uuids: Vec<String> = Vec::new();
+    for u in &req.book_uuids {
+        let trimmed = u.trim().to_string();
+        if seen.insert(trimmed.clone()) {
+            book_uuids.push(trimmed);
+        }
+    }
+    let db = match state.db.as_ref() {
+        Some(db) => db,
+        None => return db_unavailable(),
+    };
+    match db
+        .add_books_to_shelf(ctx.user_id, ctx.is_admin(), &uuid, &book_uuids)
+        .await
+    {
+        Ok(lgl_storage::ShelfBookAdd::Added) => StatusCode::NO_CONTENT.into_response(),
+        Ok(lgl_storage::ShelfBookAdd::ShelfNotFound) => not_found_response(),
+        Ok(lgl_storage::ShelfBookAdd::BookNotVisible) => not_addable_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "shelf batch-add failed");
+            internal_error()
+        }
+    }
+}
+
+#[utoipa::path(
     delete,
     path = "/api/v1/shelves/{uuid}/books/{book_uuid}",
     tag = "shelves",
@@ -2884,6 +2996,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/shelves/{uuid}/books",
             post(add_shelf_book).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/shelves/{uuid}/books/batch",
+            post(add_shelf_books_batch).fallback(method_not_allowed),
         )
         .route(
             "/api/v1/shelves/{uuid}/books/{book_uuid}",
