@@ -23,11 +23,22 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
   }
 
   clear(host);
-  const meta: Array<[string, string]> = [];
+  const searchLink = (text: string, query: string): HTMLElement => {
+    const a = document.createElement("a");
+    a.href = `/books?q=${encodeURIComponent(query)}`;
+    a.dataset.route = "";
+    a.textContent = text;
+    return a;
+  };
+  const meta: Array<[string, string | HTMLElement]> = [];
   meta.push(["Title", detail.title]);
-  if (detail.authors) meta.push(["Authors", detail.authors]);
+  // Authors arrive as one joined string ("Last, First" form), which
+  // cannot be split reliably — link the whole value as one search,
+  // exactly like clicking the author facet in the library view.
+  if (detail.authors) meta.push(["Authors", searchLink(detail.authors, detail.authors)]);
   const series = seriesLabel(detail.series, detail.series_index);
-  if (series) meta.push(["Series", series]);
+  // Search the bare series name (without the #index suffix).
+  if (series && detail.series) meta.push(["Series", searchLink(series, detail.series)]);
   if (detail.publisher) meta.push(["Publisher", detail.publisher]);
   if (detail.pubdate) meta.push(["Published", detail.pubdate]);
   if (detail.language) meta.push(["Language", detail.language]);
