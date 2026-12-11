@@ -1,38 +1,44 @@
-# LibrisGratiaLibris backend image.
+# LibrisGratiaLibris backend + embedded SPA image.
 #
-# Multi-stage: Rust build -> minimal debian-slim runtime with the two
-# backend binaries only (libris, libris-server).
+# Multi-stage: frontend build -> Rust build -> minimal debian-slim
+# runtime with the two backend binaries only (libris, libris-server).
+# The SPA is embedded into `libris-server` at compile time via
+# `rust-embed` over `frontend/dist` (see `crates/server/src/frontend.rs`
+# and `crates/server/build.rs`): the frontend stage therefore runs
+# BEFORE the Rust builder and hands it a real `dist/`, so
+# `cargo build --release` embeds the built app, not the committed
+# placeholder page. No runtime `/srv/frontend` copy is needed — the
+# binary serves the SPA from its own embed (exact-match lookup, SPA
+# fallback to `index.html`); a runtime copy would be dead files.
 #
 # Base-image choice: debian-slim (glibc), not alpine/musl. The workspace
 # targets glibc in CI/dev and sqlx links SQLite; a musl static build would
 # need a separate target + vendored-link verification for zero size win at
 # this stage. Debian slim gives full parity with the tested environment.
-#
-# Frontend (SPA) slot: the SPA lands separately. When it does, add a build
-# stage that produces static assets, e.g.
-#
-#   # --- frontend (future, SPA lands separately) ---
-#   FROM node:22-bookworm-slim AS frontend
-#   WORKDIR /src
-#   COPY frontend/ /src/
-#   RUN npm ci && npm run build
-#
-# and a copy into the runtime stage, e.g.
-#
-#   COPY --from=frontend /src/dist /srv/frontend
-#
-# The image builds and runs fully WITHOUT it: no stage below requires
-# frontend/. The server exposes only the Rust API until the SPA slice lands.
 
-# ---- stage 1: build ----
+# ---- stage 1: frontend ----
+FROM node:22-bookworm-slim AS frontend
+WORKDIR /src
+# Install deps first so this layer caches unless the lockfile changes.
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+# ---- stage 2: build ----
 FROM rust:1-bookworm AS builder
 WORKDIR /src
+# The real SPA bundle, built above, lands where `rust-embed` and
+# `build.rs` look for it (`crates/server/../../frontend/dist`).
+# This copy must stay before `cargo build` so the binary embeds the
+# real app rather than the placeholder fallback.
+COPY --from=frontend /src/dist ./frontend/dist
 # Manifests + sources. --locked keeps the build on Cargo.lock (matches CI).
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 RUN cargo build --release --locked
 
-# ---- stage 2: runtime ----
+# ---- stage 3: runtime ----
 FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \

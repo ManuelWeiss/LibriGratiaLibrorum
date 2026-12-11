@@ -2,12 +2,21 @@
 //!
 //! - `GET /opds`: navigation feed listing the caller's visible
 //!   collections (same `visible_collections` query as
-//!   `GET /api/v1/collections`).
+//!   `GET /api/v1/collections`). Points at the OpenSearch description
+//!   (`GET /opds/opensearch.xml`) via `rel="search"`.
+//! - `GET /opds/opensearch.xml`: OpenSearch description document for
+//!   the catalog root (same OPDS authentication; static content, no
+//!   caller-specific data). Its search URL template is the REST
+//!   `GET /api/v1/search` endpoint.
 //! - `GET /opds/collections/{uuid}`: acquisition feed with the books
 //!   visible *in that collection* (same ≥1 `present`-file-in-readable-
 //!   collection rule as the book list; hidden excluded). Invisible and
 //!   nonexistent collection uuids are the identical 404 `problem+json`
-//!   as book detail.
+//!   as book detail. Paginated with `limit`/`offset` exactly like
+//!   `GET /api/v1/books` (default 50, max 200, clamped; filter before
+//!   paginate). Pages carry `opensearch:totalResults` (the post-filter
+//!   total, never a global count) plus `rel="next"`/`rel="previous"`
+//!   links.
 //!
 //! Entry `<link>`s point at the existing handlers —
 //! `GET /api/v1/books/{uuid}/files/{file_id}/download` and
@@ -38,7 +47,7 @@
 //! attempts share the login rate limiter (per-IP + per-account).
 
 use axum::{
-    extract::{ConnectInfo, Path, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -46,14 +55,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use std::net::SocketAddr;
 
 use crate::app::{
-    AppState, authenticated_user, db_unavailable, file_basename, internal_error,
-    not_found_response, problem,
+    AppState, BookListQuery, authenticated_user, db_unavailable, file_basename, internal_error,
+    not_found_response, parse_pagination, problem,
 };
 
 const OPDS_REALM: &str = "libris";
-/// Hard cap on acquisition entries (documented in the feed
-/// description; OPDS pagination is a later slice).
-const OPDS_MAX_ENTRIES: i64 = 1000;
 
 fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -211,10 +217,10 @@ async fn opds_authenticated_user(
     get,
     path = "/opds",
     tag = "opds",
-    description = "OPDS 1.2 navigation feed (Atom XML, not JSON): collections visible to the caller on the same SQL policy as `GET /api/v1/collections`. Auth is session cookie, Bearer token, or HTTP Basic (Basic refused over plain HTTP unless `allow_basic_over_http_lan` is set for LAN dev). Errors are `application/problem+json`.",
+    description = "OPDS 1.2 navigation feed (Atom XML, not JSON): collections visible to the caller on the same SQL policy as `GET /api/v1/collections`. Auth is session cookie, Bearer token, or HTTP Basic (Basic refused over plain HTTP unless `allow_basic_over_http_lan` is set for LAN dev). Errors are `application/problem+json`. Example: `<feed><title>Libris library</title></feed>`.",
     responses(
-        (status = 200, description = "Navigation feed (Atom XML)", body = String),
-        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails)
+        (status = 200, description = "Navigation feed", body = String, content_type = "application/atom+xml; charset=utf-8", example = json!("<feed><title>Libris library</title></feed>")),
+        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn opds_navigation(
@@ -247,6 +253,7 @@ pub async fn opds_navigation(
     xml.push_str(&format!("  <updated>{}</updated>\n", xml_escape(&updated)));
     xml.push_str("  <link rel=\"self\" href=\"/opds\" type=\"application/atom+xml\"/>\n");
     xml.push_str("  <link rel=\"start\" href=\"/opds\" type=\"application/atom+xml\"/>\n");
+    xml.push_str("  <link rel=\"search\" href=\"/opds/opensearch.xml\" type=\"application/opensearchdescription+xml\"/>\n");
     for c in &rows {
         xml.push_str("  <entry>\n");
         xml.push_str(&format!("    <id>urn:uuid:{}</id>\n", xml_escape(&c.uuid)));
@@ -271,14 +278,57 @@ pub async fn opds_navigation(
 
 #[utoipa::path(
     get,
+    path = "/opds/opensearch.xml",
+    tag = "opds",
+    description = "OpenSearch description document for the catalog root (XML, not JSON): the search URL template is the REST `GET /api/v1/search` endpoint (JSON; `q={searchTerms}`). Same OPDS authentication as the feeds (session cookie, Bearer, or Basic); the document itself is static (no caller-specific data). The navigation feed links here via `rel=\"search\"`. Example: `<OpenSearchDescription><ShortName>Libris</ShortName></OpenSearchDescription>`.",
+    responses(
+        (status = 200, description = "OpenSearch description", body = String, content_type = "application/opensearchdescription+xml", example = json!("<OpenSearchDescription></OpenSearchDescription>")),
+        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+pub async fn opds_opensearch_description(
+    State(state): State<AppState>,
+    connect: ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let ip = connect.0.ip().to_string();
+    let ctx = match opds_authenticated_user(&state, &headers, &ip).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let _ = ctx;
+    // Static document: authorization is only the gate (no per-caller
+    // content, so no query runs). The caller exists here only to prove
+    // a valid credential was presented.
+    let xml = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\" xmlns:moz=\"http://www.mozilla.org/2006/browser/search/\">\n",
+        "  <ShortName>Libris</ShortName>\n",
+        "  <Description>Libris library search</Description>\n",
+        "  <InputEncoding>UTF-8</InputEncoding>\n",
+        "  <Url type=\"application/json\" template=\"/api/v1/search?q={searchTerms}&amp;limit=50&amp;offset=0\"/>\n",
+        "  <moz:SearchForm href=\"/api/v1/search?q={searchTerms}\"/>\n",
+        "</OpenSearchDescription>\n",
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/opensearchdescription+xml"),
+    );
+    (StatusCode::OK, headers, xml.to_string()).into_response()
+}
+
+#[utoipa::path(
+    get,
     path = "/opds/collections/{uuid}",
     tag = "opds",
-    description = "OPDS 1.2 acquisition feed (Atom XML, not JSON) for one visible collection: books with >=1 present file in that collection (hidden excluded). Entry links resolve through the existing download + cover handlers. Invisible and nonexistent collection uuids are the identical 404 `problem+json`.",
-    params(("uuid" = String, Path, description = "Collection uuid")),
+    description = "OPDS 1.2 acquisition feed (Atom XML, not JSON) for one visible collection: books with >=1 present file in that collection (hidden excluded), filtered before pagination exactly like `GET /api/v1/books`. Pagination is limit/offset (default limit 50, max 200, clamped); `opensearch:totalResults` is the post-filter total for this collection, never a global count. Entry links resolve through the existing download + cover handlers. Invisible and nonexistent collection uuids are the identical 404 `problem+json`. Example: `<feed><entry><dc:title>Book</dc:title></entry></feed>`.",
+    params(("uuid" = String, Path, description = "Collection uuid"), ("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Page offset (default 0)")),
     responses(
-        (status = 200, description = "Acquisition feed (Atom XML)", body = String),
-        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails),
-        (status = 404, description = "Collection not found or not visible (identical either way)", body = libris_api::ProblemDetails)
+        (status = 200, description = "Acquisition feed", body = String, content_type = "application/atom+xml; charset=utf-8", example = json!("<feed></feed>")),
+        (status = 400, description = "Invalid pagination parameters", body = libris_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Collection not found or not visible (identical either way)", body = libris_api::ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn opds_collection_acquisition(
@@ -286,12 +336,25 @@ pub async fn opds_collection_acquisition(
     connect: ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(collection_uuid): Path<String>,
+    query: Result<Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let ip = connect.0.ip().to_string();
     let ctx = match opds_authenticated_user(&state, &headers, &ip).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
+    let params = match query {
+        Ok(q) => q.0,
+        Err(e) => {
+            tracing::warn!(error = %e, "opds pagination rejected");
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid pagination parameters",
+            );
+        }
+    };
+    let (limit, offset) = parse_pagination(params.limit, params.offset);
     let db = match state.db.as_ref() {
         Some(db) => db,
         None => return db_unavailable(),
@@ -309,14 +372,8 @@ pub async fn opds_collection_acquisition(
     let collection_id = collection.id;
     let collection_name = collection.name.clone();
     let collection_uuid_owned = collection.uuid.clone();
-    let (books, _total) = match db
-        .list_visible_books_in_collection(
-            ctx.user_id,
-            ctx.is_admin(),
-            collection_id,
-            OPDS_MAX_ENTRIES,
-            0,
-        )
+    let (books, total) = match db
+        .list_visible_books_in_collection(ctx.user_id, ctx.is_admin(), collection_id, limit, offset)
         .await
     {
         Ok(v) => v,
@@ -327,7 +384,7 @@ pub async fn opds_collection_acquisition(
     };
     let updated = now_rfc3339();
     let mut xml = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:opds=\"http://opds-spec.org/2010/catalog\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\">\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:opds=\"http://opds-spec.org/2010/catalog\" xmlns:opensearch=\"http://a9.com/-/spec/opensearch/1.1/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\">\n",
     );
     xml.push_str(&format!(
         "  <id>urn:uuid:{}</id>\n",
@@ -344,6 +401,36 @@ pub async fn opds_collection_acquisition(
     ));
     xml.push_str("  <link rel=\"up\" href=\"/opds\" type=\"application/atom+xml\"/>\n");
     xml.push_str("  <link rel=\"start\" href=\"/opds\" type=\"application/atom+xml\"/>\n");
+    xml.push_str(&format!(
+        "  <opensearch:totalResults>{}</opensearch:totalResults>\n",
+        total
+    ));
+    xml.push_str(&format!(
+        "  <opensearch:startIndex>{}</opensearch:startIndex>\n",
+        offset
+    ));
+    xml.push_str(&format!(
+        "  <opensearch:itemsPerPage>{}</opensearch:itemsPerPage>\n",
+        limit
+    ));
+    if offset > 0 {
+        let prev = offset.saturating_sub(limit);
+        xml.push_str(&format!(
+            "  <link rel=\"previous\" href=\"/opds/collections/{}?limit={}&offset={}\" type=\"application/atom+xml\"/>\n",
+            xml_escape(&collection_uuid_owned),
+            limit,
+            prev
+        ));
+    }
+    if offset.saturating_add(limit) < total {
+        let next = offset.saturating_add(limit);
+        xml.push_str(&format!(
+            "  <link rel=\"next\" href=\"/opds/collections/{}?limit={}&offset={}\" type=\"application/atom+xml\"/>\n",
+            xml_escape(&collection_uuid_owned),
+            limit,
+            next
+        ));
+    }
     for book in &books {
         let files = match db
             .visible_book_files_in_collection(ctx.user_id, ctx.is_admin(), book.id, collection_id)

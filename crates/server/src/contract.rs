@@ -23,21 +23,26 @@
 //! downloads/covers are binary streams, OPDS feeds are Atom XML, and
 //! `/api/v1/events` is `text/event-stream`.
 //!
-//! ## Spec-encoding notes (spec vs server, NOT changed here)
+//! ## Spec-encoding notes (behaviour/spec decisions, tightened)
 //!
-//! utoipa encodes several media types coarsely; the server is correct
-//! and the spec label is a known approximation. These tests assert the
-//! server behaviour (which plan sections 7–8 require) and record the
-//! spec gap instead of "fixing" either side (tests-only slice):
-//! - `ProblemDetails` errors are declared as `application/json` in the
-//!   spec but served as `application/problem+json` (RFC 9457, plan
-//!   section 8). Bodies validate against the `ProblemDetails` schema.
-//! - OPDS 200s are declared `text/plain` (schema `string`) but served as
-//!   `application/atom+xml; charset=utf-8`; `/api/v1/events` 200 is
-//!   declared `text/plain` but served as `text/event-stream`.
-//! - Download/cover 200s are declared `application/octet-stream` with
-//!   an `array<integer>` schema (utoipa `Vec<u8>`); the served MIME
-//!   is sniffed content (`application/epub+zip`, `image/png`, ...).
+//! Media-type labels now say exactly what the server serves (the
+//! tightening slice — the served behaviour is unchanged, the spec was
+//! made precise): `ProblemDetails` errors are `application/problem+json`
+//! (RFC 9457, plan section 8); OPDS 200s are
+//! `application/atom+xml; charset=utf-8`; `/api/v1/events` 200 is
+//! `text/event-stream`; `/opds/opensearch.xml` 200 is
+//! `application/opensearchdescription+xml`; downloads declare all three
+//! sniffed types (`application/epub+zip`,
+//! `application/x-mobipocket-ebook`, `application/octet-stream`) with an
+//! example; covers declare `image/png` with an example. The suite
+//! asserts both the served `Content-Type` header and the spec's content
+//! keys (`spec_media_types_are_accurate`).
+//!
+//! Remaining gaps that cannot be expressed in utoipa/OpenAPI and stay
+//! documented here (the server behaviour is contractual):
+//! - Binary bodies still carry the `Vec<u8>` placeholder schema
+//!   (`array<integer>`) under the now-accurate content types; there is no
+//!   utoipa spelling for `type: string, format: binary`.
 //! - Wrong-method 405s (`method_not_allowed` `problem+json`) are
 //!   served for every spec path but not declared in the spec.
 //! - `POST /api/v1/auth/login` accepts unknown JSON fields (ignores
@@ -117,6 +122,7 @@ const CONTRACT_MAP: &[(&str, &str, &str)] = &[
     ),
     ("post", "/api/v1/books/bulk-edit", "bulk_edit_contract"),
     ("get", "/opds", "opds_navigation_contract"),
+    ("get", "/opds/opensearch.xml", "opds_opensearch_contract"),
     (
         "get",
         "/opds/collections/{uuid}",
@@ -885,6 +891,9 @@ async fn book_detail_contract() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["uuid"], fx.bob_book_uuid);
     assert_eq!(v["title"], "Bob Zebra");
+    assert_eq!(v["authors"], "Zed Author");
+    assert_eq!(v["tags"], serde_json::json!([]));
+    assert_eq!(v["identifiers"], serde_json::json!({}));
     assert_eq!(v["files"].as_array().unwrap().len(), 1);
     assert_eq!(v["files"][0]["filename"], "bob.epub");
     assert!(v.get("files").is_some());
@@ -922,6 +931,46 @@ async fn book_patch_contract() {
     let v: serde_json::Value = serde_json::from_slice(&resp).unwrap();
     assert_eq!(v["title"], "Alice Zebra Revised");
     assert_eq!(v["language"], "de");
+    // Relation edit (authors/tags/identifiers full replacement) is
+    // schema-valid and round-trips through the detail response.
+    let body = serde_json::json!({
+        "authors": ["Contract Author"],
+        "tags": ["contract-tag"],
+        "identifiers": {"isbn": "978-contract-1"}
+    })
+    .to_string();
+    let (status, _, resp) = send(
+        fx.app.clone(),
+        "PATCH",
+        &uri,
+        Some(&fx.alice_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "patch", "/api/v1/books/{uuid}", status, &resp);
+    let v: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+    assert_eq!(v["authors"], "Contract Author");
+    assert_eq!(v["tags"], serde_json::json!(["contract-tag"]));
+    assert_eq!(v["identifiers"]["isbn"], "978-contract-1");
+    // Clearing relations (empty list/map) empties the detail fields.
+    let body = serde_json::json!({"authors": [], "tags": [], "identifiers": {}}).to_string();
+    let (status, _, resp) = send(
+        fx.app.clone(),
+        "PATCH",
+        &uri,
+        Some(&fx.alice_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "patch", "/api/v1/books/{uuid}", status, &resp);
+    let v: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+    assert!(v["authors"].is_null(), "cleared authors: {v}");
+    assert_eq!(v["tags"], serde_json::json!([]));
+    assert_eq!(v["identifiers"], serde_json::json!({}));
     // Visible but read-only (bob holds read only): 403 forbidden.
     let body = serde_json::json!({"title": "Bob Edit"}).to_string();
     let (status, headers, resp) = send(
@@ -936,20 +985,25 @@ async fn book_patch_contract() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let v = assert_problem(&spec, &headers, &resp, status);
     assert_eq!(v["title"], "forbidden");
-    // Unknown field: 400.
-    let body = serde_json::json!({"authors": "X"}).to_string();
-    let (s, h, b) = send(
-        fx.app.clone(),
-        "PATCH",
-        &uri,
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    let v = assert_problem(&spec, &h, &b, s);
-    assert_eq!(v["title"], "invalid_input");
+    // Unknown field: 400 (and wrong-typed/empty relations: 400 too).
+    for body in [
+        serde_json::json!({"bogus_field": "X"}).to_string(),
+        serde_json::json!({"authors": "X"}).to_string(),
+        serde_json::json!({"authors": [" "]}).to_string(),
+    ] {
+        let (s, h, b) = send(
+            fx.app.clone(),
+            "PATCH",
+            &uri,
+            Some(&fx.alice_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        let v = assert_problem(&spec, &h, &b, s);
+        assert_eq!(v["title"], "invalid_input");
+    }
     // Calibre-locked title: 422 locked_field (fixture locks via SQL,
     // exactly like `app::tests`).
     sqlx::query("UPDATE books SET metadata_locked_json = ? WHERE id = ?")
@@ -959,6 +1013,26 @@ async fn book_patch_contract() {
         .await
         .unwrap();
     let body = serde_json::json!({"title": "Nope"}).to_string();
+    let (s, h, b) = send(
+        fx.app.clone(),
+        "PATCH",
+        &uri,
+        Some(&fx.alice_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "locked_field");
+    // Calibre-locked relation: same generic 422.
+    sqlx::query("UPDATE books SET metadata_locked_json = ? WHERE id = ?")
+        .bind(r#"["tags"]"#)
+        .bind(fx.alice_book_id)
+        .execute(fx.db.pool())
+        .await
+        .unwrap();
+    let body = serde_json::json!({"tags": ["locked-contract-tag"]}).to_string();
     let (s, h, b) = send(
         fx.app.clone(),
         "PATCH",
@@ -994,8 +1068,9 @@ async fn download_contract() {
         "/api/v1/books/{uuid}/files/{file_id}/download",
         status,
     );
-    // Binary surface: no JSON schema (utoipa Vec<u8> artifact, see
-    // module docs). MIME is sniffed from content, disposition derived.
+    // Binary surface: no JSON schema (content types are tightened;
+    // the Vec<u8> placeholder schema remains — see module docs).
+    // MIME is sniffed from content, disposition derived.
     assert_eq!(
         content_type(&headers).as_deref(),
         Some("application/epub+zip")
@@ -1341,6 +1416,36 @@ async fn bulk_edit_contract() {
     let v: serde_json::Value = serde_json::from_slice(&resp).unwrap();
     assert_eq!(v["updated"], 1);
     assert_eq!(v["uuids"][0], fx.alice_book_uuid);
+    // Bulk relation patch lands on every book (verified via detail
+    // re-read, since the batch response carries counts only).
+    let body = serde_json::json!({
+        "uuids": [fx.alice_book_uuid],
+        "patch": {"authors": ["Bulk Author"], "tags": ["bulk-contract-tag"], "identifiers": {"isbn": "978-bulk-1"}}
+    })
+    .to_string();
+    let (status, _, resp) = send(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/books/bulk-edit",
+        Some(&fx.alice_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "post", "/api/v1/books/bulk-edit", status, &resp);
+    let (status, _, body) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/api/v1/books/{}", fx.alice_book_uuid),
+        Some(&fx.alice_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", "/api/v1/books/{uuid}", status, &body);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["authors"], "Bulk Author");
+    assert_eq!(v["tags"], serde_json::json!(["bulk-contract-tag"]));
+    assert_eq!(v["identifiers"]["isbn"], "978-bulk-1");
     // Any not-editable book rejects the whole batch (422, generic —
     // no uuid oracle). Deep identity is in the authz test.
     let body = serde_json::json!({
@@ -1406,7 +1511,8 @@ async fn opds_navigation_contract() {
         get_with_cookie(fx.app.clone(), "/opds", Some(&fx.alice_cookie)).await;
     assert_eq!(status, StatusCode::OK);
     assert_declared_status(&spec, "get", "/opds", status);
-    // Atom XML surface (spec labels it text/plain — see module docs).
+    // Atom XML surface (spec content key is the served type — see
+    // `spec_media_types_are_accurate`).
     assert_eq!(
         content_type(&headers).as_deref(),
         Some("application/atom+xml; charset=utf-8")
@@ -1414,6 +1520,7 @@ async fn opds_navigation_contract() {
     let text = String::from_utf8_lossy(&body).into_owned();
     assert!(text.contains("alice-priv"), "alice nav: {text}");
     assert!(!text.contains("bob-priv"), "bob must not leak: {text}");
+    assert!(text.contains("/opds/opensearch.xml"), "search link: {text}");
     assert_security_headers(&headers);
     // Unauthenticated is 401 problem+json WITH a Basic challenge.
     let (s, h, b) = get_with_cookie(fx.app, "/opds", None).await;
@@ -1446,6 +1553,78 @@ async fn opds_acquisition_contract() {
     let text = String::from_utf8_lossy(&body).into_owned();
     assert!(text.contains("Bob Zebra"), "bob feed: {text}");
     assert!(text.contains(&format!("/api/v1/books/{}/cover", fx.bob_book_uuid)));
+    // Pagination (same bounds as /books; filter-before-paginate): the
+    // fixture's bob collection holds one book, so the post-filter
+    // total is 1 and slicing is exact. Seed a second visible book to
+    // prove slicing is disjoint across pages.
+    let bob_coll_id: i64 = sqlx::query_scalar("SELECT id FROM collections WHERE name = 'bob-priv'")
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+    let second = fx
+        .db
+        .insert_book("Bob Second", "bob second", None, None, None, None, None)
+        .await
+        .unwrap();
+    let raw = format!("{}.epub", second.uuid);
+    fx.db
+        .insert_file(
+            second.id,
+            bob_coll_id,
+            &raw,
+            &raw,
+            "epub",
+            10,
+            1,
+            "fp-bob-second",
+            None,
+        )
+        .await
+        .unwrap();
+    // Default page carries both books + post-filter total 2.
+    let (s, _, body) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/opds/collections/{}", fx.bob_coll_uuid),
+        Some(&fx.bob_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_declared_status(&spec, "get", "/opds/collections/{uuid}", s);
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        text.contains("<opensearch:totalResults>2</opensearch:totalResults>"),
+        "{text}"
+    );
+    assert!(
+        text.contains("<opensearch:itemsPerPage>50</opensearch:itemsPerPage>"),
+        "{text}"
+    );
+    assert!(text.contains("Bob Second"), "{text}");
+    // First page of two: one entry + next link, no previous.
+    let (s, _, body) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/opds/collections/{}?limit=1&offset=0", fx.bob_coll_uuid),
+        Some(&fx.bob_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        text.contains("<opensearch:totalResults>2</opensearch:totalResults>"),
+        "{text}"
+    );
+    assert!(text.contains("rel=\"next\""), "{text}");
+    assert!(!text.contains("rel=\"previous\""), "{text}");
+    // Bad pagination strings are 400 problem+json (declared).
+    let (s, h, b) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/opds/collections/{}?limit=not-a-number", fx.bob_coll_uuid),
+        Some(&fx.bob_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "invalid_input");
     // Unauthenticated is 401.
     let (s, h, b) = get_with_cookie(
         fx.app,
@@ -1455,6 +1634,39 @@ async fn opds_acquisition_contract() {
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_problem(&spec, &h, &b, s);
+}
+
+#[tokio::test]
+async fn opds_opensearch_contract() {
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let (status, headers, body) = get_with_cookie(
+        fx.app.clone(),
+        "/opds/opensearch.xml",
+        Some(&fx.alice_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_declared_status(&spec, "get", "/opds/opensearch.xml", status);
+    assert_eq!(
+        content_type(&headers).as_deref(),
+        Some("application/opensearchdescription+xml")
+    );
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(text.contains("<OpenSearchDescription"), "{text}");
+    assert!(text.contains("/api/v1/search?q={searchTerms}"), "{text}");
+    assert_security_headers(&headers);
+    // Unauthenticated is 401 problem+json WITH a Basic challenge.
+    let (s, h, b) = get_with_cookie(fx.app, "/opds/opensearch.xml", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "unauthenticated");
+    assert!(
+        h.get(header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("Basic")
+    );
 }
 
 #[tokio::test]
@@ -1590,6 +1802,107 @@ async fn openapi_spec_contract() {
     assert_eq!(
         spec, rendered,
         "served /openapi.json must equal ApiDoc::openapi()"
+    );
+}
+
+#[tokio::test]
+async fn spec_media_types_are_accurate() {
+    let (_dir, app) = temp_app();
+    let spec = served_spec(app).await;
+    fn content_keys(
+        spec: &serde_json::Value,
+        method: &str,
+        path: &str,
+        status: &str,
+    ) -> Vec<String> {
+        spec_operation(spec, method, path)["responses"][status]["content"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    }
+    // SSE + OPDS say exactly what the handlers serve (no text/plain).
+    assert_eq!(
+        content_keys(&spec, "get", "/api/v1/events", "200"),
+        vec!["text/event-stream"]
+    );
+    assert_eq!(
+        content_keys(&spec, "get", "/opds", "200"),
+        vec!["application/atom+xml; charset=utf-8"]
+    );
+    assert_eq!(
+        content_keys(&spec, "get", "/opds/collections/{uuid}", "200"),
+        vec!["application/atom+xml; charset=utf-8"]
+    );
+    assert_eq!(
+        content_keys(&spec, "get", "/opds/opensearch.xml", "200"),
+        vec!["application/opensearchdescription+xml"]
+    );
+    // Cover is a single accurate type; downloads declare every
+    // sniffed type (spec order is declaration order).
+    assert_eq!(
+        content_keys(&spec, "get", "/api/v1/books/{uuid}/cover", "200"),
+        vec!["image/png"]
+    );
+    let mut dl_keys = content_keys(
+        &spec,
+        "get",
+        "/api/v1/books/{uuid}/files/{file_id}/download",
+        "200",
+    );
+    dl_keys.sort();
+    assert_eq!(
+        dl_keys,
+        vec![
+            "application/epub+zip",
+            "application/octet-stream",
+            "application/x-mobipocket-ebook"
+        ]
+    );
+    // Errors are problem+json everywhere the spec declares them.
+    for (method, path, status) in [
+        ("get", "/api/v1/auth/me", "401"),
+        ("patch", "/api/v1/books/{uuid}", "422"),
+        ("get", "/opds", "401"),
+        ("get", "/opds/collections/{uuid}", "404"),
+    ] {
+        assert_eq!(
+            content_keys(&spec, method, path, status),
+            vec!["application/problem+json"],
+            "{method} {path} {status}"
+        );
+    }
+    // Examples are present where promised.
+    let dl = &spec["paths"]["/api/v1/books/{uuid}/files/{file_id}/download"]["get"]["responses"]["200"]
+        ["content"]["application/epub+zip"];
+    assert!(dl.get("example").is_some(), "download epub example: {dl}");
+    let cover = &spec["paths"]["/api/v1/books/{uuid}/cover"]["get"]["responses"]["200"]["content"]
+        ["image/png"];
+    assert!(cover.get("example").is_some(), "cover example: {cover}");
+    let sse =
+        &spec["paths"]["/api/v1/events"]["get"]["responses"]["200"]["content"]["text/event-stream"];
+    assert!(sse.get("example").is_some(), "sse example: {sse}");
+    // The relation fields are in the patch schema (array/map, nullable).
+    let patch = &spec["components"]["schemas"]["BookPatch"];
+    assert_eq!(
+        patch["properties"]["authors"]["type"],
+        serde_json::json!(["array", "null"])
+    );
+    assert_eq!(
+        patch["properties"]["tags"]["type"],
+        serde_json::json!(["array", "null"])
+    );
+    assert_eq!(
+        patch["properties"]["identifiers"]["type"],
+        serde_json::json!(["object", "null"])
+    );
+    // Detail carries the new fields.
+    let detail = &spec["components"]["schemas"]["BookDetailDto"];
+    assert!(detail["properties"].get("tags").is_some(), "{detail}");
+    assert!(
+        detail["properties"].get("identifiers").is_some(),
+        "{detail}"
     );
 }
 
@@ -2444,7 +2757,21 @@ async fn negative_shapes_return_problem_json() {
             "PATCH",
             Some(&fx.alice_cookie),
             &alice_book_uri,
+            r#"{"bogus_field": "X"}"#,
+        ),
+        (
+            "patch wrong-typed relation",
+            "PATCH",
+            Some(&fx.alice_cookie),
+            &alice_book_uri,
             r#"{"authors": "X"}"#,
+        ),
+        (
+            "patch empty relation entry",
+            "PATCH",
+            Some(&fx.alice_cookie),
+            &alice_book_uri,
+            r#"{"tags": [""]}"#,
         ),
         (
             "bulk wrong type",

@@ -2064,6 +2064,51 @@ impl Db {
         Ok(())
     }
 
+    /// Author names for one book, in position order (detail DTO source;
+    /// the list views use the `GROUP_CONCAT` string). Empty when the
+    /// book has no authors.
+    pub async fn book_author_names(&self, book_id: i64) -> Result<Vec<String>, StorageError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT a.name FROM book_authors ba
+              JOIN authors a ON a.id = ba.author_id
+              WHERE ba.book_id = ? ORDER BY ba.position, a.name",
+        )
+        .bind(book_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(|(n,)| n).collect())
+    }
+
+    /// Tag names for one book, ordered by name (tags carry no position).
+    pub async fn book_tag_names(&self, book_id: i64) -> Result<Vec<String>, StorageError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT t.name FROM book_tags bt
+              JOIN tags t ON t.id = bt.tag_id
+              WHERE bt.book_id = ? ORDER BY t.name",
+        )
+        .bind(book_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(|(n,)| n).collect())
+    }
+
+    /// Identifiers for one book as (scheme, value) pairs, ordered by
+    /// scheme then value (deterministic for detail DTOs).
+    pub async fn book_identifiers(
+        &self,
+        book_id: i64,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT scheme, value FROM identifiers WHERE book_id = ? ORDER BY scheme, value",
+        )
+        .bind(book_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)
+    }
+
     pub async fn insert_identifier(
         &self,
         book_id: i64,
@@ -3298,6 +3343,99 @@ impl<'c> Tx<'c> {
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Full relation replacement for the HTTP edit path (authors).
+    /// Replaces the book's author set with `names` in order (position =
+    /// index). An empty slice clears all authors. Callers (server) check
+    /// visibility, write access, and locked fields before calling; this
+    /// method itself is unguarded. FTS is kept in sync by the
+    /// `book_authors` triggers.
+    pub async fn replace_book_authors(
+        &mut self,
+        book_id: i64,
+        names: &[String],
+    ) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM book_authors WHERE book_id = ?")
+            .bind(book_id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        for (pos, name) in names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i as i64, n.trim()))
+            .filter(|(_, n)| !n.is_empty())
+        {
+            let aid = self.ensure_author(name).await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO book_authors (book_id, author_id, position) VALUES (?, ?, ?)",
+            )
+            .bind(book_id)
+            .bind(aid)
+            .bind(pos)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    /// Full relation replacement for the HTTP edit path (tags). Same
+    /// replace semantics as [`Self::replace_book_authors`]; tags carry
+    /// no position, so order at rest is by name.
+    pub async fn replace_book_tags(
+        &mut self,
+        book_id: i64,
+        names: &[String],
+    ) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM book_tags WHERE book_id = ?")
+            .bind(book_id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            let tid = self.ensure_tag(name).await?;
+            sqlx::query("INSERT OR IGNORE INTO book_tags (book_id, tag_id) VALUES (?, ?)")
+                .bind(book_id)
+                .bind(tid)
+                .execute(&mut *self.tx)
+                .await
+                .map_err(db_err)?;
+        }
+        Ok(())
+    }
+
+    /// Full relation replacement for the HTTP edit path (identifiers).
+    /// Replaces the book's (scheme, value) set. An empty slice clears all
+    /// identifiers. Schemes/values are already validated by the server
+    /// (non-empty, capped); empty pairs are skipped here as a safety net.
+    pub async fn replace_book_identifiers(
+        &mut self,
+        book_id: i64,
+        pairs: &[(String, String)],
+    ) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM identifiers WHERE book_id = ?")
+            .bind(book_id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        for (scheme, value) in pairs
+            .iter()
+            .map(|(s, v)| (s.trim(), v.trim()))
+            .filter(|(s, v)| !s.is_empty() && !v.is_empty())
+        {
+            sqlx::query(
+                "INSERT OR IGNORE INTO identifiers (book_id, scheme, value) VALUES (?, ?, ?)",
+            )
+            .bind(book_id)
+            .bind(scheme)
+            .bind(value)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        }
         Ok(())
     }
 
