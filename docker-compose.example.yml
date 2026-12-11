@@ -1,0 +1,32 @@
+# LibrisGratiaLibris — example compose (copy to docker-compose.yml and adapt).
+# See docs/deployment.md. The image default bind is loopback (127.0.0.1:8080);
+# publishing a port therefore requires the explicit LIBRIS_BIND_ADDR override
+# below. Dropping `ports` + a same-host reverse proxy keeps loopback-only.
+services:
+  libris:
+    build: .
+    image: librisgratialibris:latest
+    container_name: libris
+    restart: unless-stopped
+    environment:
+      # EXPLICIT OPT-IN: bind 0.0.0.0 inside the container so `ports` works.
+      LIBRIS_BIND_ADDR: "0.0.0.0:8080"
+      RUST_LOG: "info"
+    ports:
+      - "8080:8080"
+    volumes:
+      # /data (rw): db.sqlite, cache/ (disposable), config.toml, backups/.
+      # Bind mounts must be writable by uid 10001 (the image's libris user).
+      - libris-data:/data
+      # Config file (:ro). cp config.example.toml config.toml first.
+      - ./config.toml:/data/config.toml:ro
+      # Readonly collections (:ro). Registered via:
+      #   docker compose run --rm --entrypoint libris libris \
+      #     collection-add /collections/main --name main --mode readonly
+      - /host/path/to/library:/collections/main:ro
+    # CLI one-shots use the same image with the libris entrypoint, e.g.:
+    #   docker compose run --rm --entrypoint libris libris --data-dir /data scan main
+    #   docker compose run --rm --entrypoint libris libris --data-dir /data backup /data/backups/db-$(date +%F).sqlite
+
+volumes:
+  libris-data:
