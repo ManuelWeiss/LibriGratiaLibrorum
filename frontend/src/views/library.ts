@@ -6,7 +6,7 @@
 import type { BookDto, SearchResponse } from "../api.js";
 import { describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, emptyState, errorBanner, h, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, loading, seriesLabel } from "../ui.js";
 
 const PAGE_SIZE = 50;
 
@@ -21,15 +21,16 @@ function bookCard(book: BookDto): HTMLElement {
   if (book.language) sub.push(book.language);
   if (book.source_rating !== null) sub.push(`★ ${book.source_rating}`);
 
+  const title = displayTitle(book);
   const titleLink = document.createElement("a");
   titleLink.href = `/books/${encodeURIComponent(book.uuid)}`;
-  titleLink.textContent = book.title;
+  titleLink.textContent = title;
   titleLink.dataset.route = "";
 
   return h(
     "article",
     { class: "book-card card" },
-    coverImg(book.uuid, `Cover of ${book.title}`),
+    coverImg(book.uuid, `Cover of ${title}`),
     h("h3", {}, titleLink),
     h("p", { class: "muted" }, sub.join(" · ") || "No metadata"),
   );
@@ -38,7 +39,7 @@ function bookCard(book: BookDto): HTMLElement {
 function bookRow(book: BookDto): HTMLElement {
   const titleLink = document.createElement("a");
   titleLink.href = `/books/${encodeURIComponent(book.uuid)}`;
-  titleLink.textContent = book.title;
+  titleLink.textContent = displayTitle(book);
   titleLink.dataset.route = "";
   const series = seriesLabel(book.series, book.series_index);
   return h(

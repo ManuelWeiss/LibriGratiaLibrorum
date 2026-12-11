@@ -3,7 +3,7 @@
 
 import { ApiProblemError, describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, errorBanner, formatSize, h, infoBanner, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, loading, seriesLabel } from "../ui.js";
 
 export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   const uuid = ctx.match.params["uuid"] ?? "";
@@ -23,8 +23,9 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
   }
 
   clear(host);
+  const title = displayTitle(detail);
   const meta: Array<[string, string]> = [];
-  meta.push(["Title", detail.title]);
+  meta.push(["Title", title]);
   if (detail.authors) meta.push(["Authors", detail.authors]);
   const series = seriesLabel(detail.series, detail.series_index);
   if (series) meta.push(["Series", series]);
@@ -102,7 +103,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
   }
 
   host.append(
-    h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${detail.title}`), h("div", {}, h("h1", {}, detail.title), dl)),
+    h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`), h("div", {}, h("h1", {}, title), dl)),
     filesSection,
     shelfSection,
   );

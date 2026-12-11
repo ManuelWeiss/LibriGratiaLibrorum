@@ -66,6 +66,15 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
 }
 
+/**
+ * Display title with the filename fallback: `title || file_name ||
+ * "Untitled"`. Empty stored titles (books with no metadata) show the
+ * first readable file's basename instead of a blank tile/row.
+ */
+export function displayTitle(book: { title: string; file_name: string | null }): string {
+  return book.title || book.file_name || "Untitled";
+}
+
 /** "Series #3" style label. */
 export function seriesLabel(series: string | null, seriesIndex: number | null): string | null {
   if (!series) return null;
