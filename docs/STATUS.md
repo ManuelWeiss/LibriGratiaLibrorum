@@ -427,17 +427,69 @@ two-step); `frontend/dist/` is git-ignored.
 
 ## Next — Phase 3 (per `docs/implementation-plan.md` §10)
 
-In flight: `opencode/docker-image` (`354c7a2` pushed; image build +
-backup/restore drill, unblocked by the Docker daemon — paused for the
-box RAM upgrade, resumed after).
-Follow-ups queued: shelf sharing
-(needs a `shelf_shares` table — currently own-only by design),
-relation edits (authors/tags/identifiers) in the metadata patch,
-merge/split execution (§11 lifecycle, separate slice), OPDS
-pagination/search descriptors, outbox retention + webhook delivery
-(HMAC, EgressGuard, retries), API contract tests (OpenAPI-based,
-e.g. schemathesis-style request/response validation in CI) + UI
-end-to-end tests (browser-driven login → browse → download flows).
+All planned slices merged (HTTP skeleton, auth, detail/downloads/covers,
+matrix-rest, OPDS+SSE, embedded SPA, Docker image + drill). Next up:
+API contract tests (OpenAPI-based request/response validation in CI) +
+UI end-to-end tests (browser-driven login → browse → download flows),
+then the queued follow-ups: shelf sharing (needs a `shelf_shares`
+table — currently own-only by design), relation edits
+(authors/tags/identifiers) in the metadata patch, merge/split execution
+(§11 lifecycle, separate slice), OPDS pagination/search descriptors,
+outbox retention + webhook delivery (HMAC, EgressGuard, retries).
+## Phase 3 — Docker image + backup/restore drill (merged, reviewed)
+
+Shippable backend container, plan §§10.3, 8.6 (`Dockerfile`,
+`docker-compose.example.yml`, `docs/deployment.md`,
+`docs/backup-restore.md`, `scripts/backup-restore-drill.sh`).
+
+| Surface | Behaviour |
+|---|---|
+| Multi-stage image | `rust:1-bookworm` builder runs `cargo build --release --locked` (exact CI command); `debian:bookworm-slim` runtime ships only `libris` + `libris-server`, `ca-certificates`, `curl` (healthcheck). debian-slim over alpine/musl: glibc parity with the dev/CI-tested target; no musl cross-build gate exists yet. Frontend slot is a documented, commented stage — the image builds/runs without any SPA assets |
+| Runtime | Non-root `libris` (uid 10001), `VOLUME /data` (rw: `db.sqlite`, disposable `cache/`, config, backups), collections mounted `:ro` (verified: no production reader/writer path touches collection roots — `SecureCollectionFs` write methods have zero callers outside `collfs` tests; all writes land under `/data`), `HEALTHCHECK` on `/healthz`, loopback bind default (`127.0.0.1:8080`; publishing needs the explicit `LIBRIS_BIND_ADDR=0.0.0.0:8080` opt-in in compose), config via `/data/config.toml` (auto-picked by the entrypoint) + `LIBRIS_` env, tracing logs to stdout (`RUST_LOG=info` in image) |
+| Backup/restore (§8.6) | `libris backup` = checkpoint + single-file DB snapshot (cache/collections/config excluded, documented); restore = copy back `0600`, `reindex`, rescan converges. Pre-migration manual backup (no auto pre-migration snapshot exists yet) + interrupted-migration = restore snapshot + retry. Full procedure + drill transcripts in `docs/backup-restore.md` |
+
+### Verification
+
+- One Rust change on this branch: `libris backup` now creates missing
+  parent dirs of its output path (the Docker drill caught the documented
+  `/data/backups/db-<date>.sqlite` procedure failing on a fresh volume with
+  `Error: No such file or directory`; `std::fs::copy` does not create
+  parents). Dockerfile/CLI/docs otherwise only. Cargo gates re-run after
+  the fix, 2026-12-10: 118 tests, fmt/clippy green; the native drill
+  (`scripts/backup-restore-drill.sh`) is green as well (fix is additive —
+  it only creates parents that were missing), and the Docker drill below
+  was rerun green against the rebuilt image, which contains the fix.
+- Real `docker build -t librisgratialibris:latest .` green (exit 0, 171MB;
+  builder `cargo build --release --locked` 9m41s in-image). Image checks:
+  build-smoke `--check-config` prints `config ok: bind=127.0.0.1:8080
+  data_dir=/data`; runtime fs holds only `libris` + `libris-server` +
+  entrypoint (no sources/`/src`); container process uid 10001 (`libris`);
+  `HEALTHCHECK` reports `healthy`; sole in-container listener is
+  `127.0.0.1:8080` (published port gets no host HTTP response under the
+  loopback default — the documented opt-in is
+  `LIBRIS_BIND_ADDR=0.0.0.0:8080`); entrypoint auto-picks
+  `/data/config.toml` (invalid file fails validation, exit 1).
+- Drill (seed 3 EPUBs → collection-add readonly → scan `added=3` →
+  rescan zeros → `/healthz`+`/readyz` 200 → login+`/me` → backup → wipe
+  `db.sqlite`+`cache` → restore → `reindex` `integrity_check: ok` → rescan
+  `added=0 updated=0 moved=0 restored=0 missing=0` → users intact →
+  reboot → `/healthz` 200 + login intact): green natively
+  (`scripts/backup-restore-drill.sh`), inside the bookworm rootfs, and
+  against the real Docker image (named `/data` volume, `:ro` collection
+  mount, snapshot copied off-volume; transcripts in
+  `docs/backup-restore.md`).
+- Readonly-collection proof: rescan of a `chmod 555` tree returns zeros,
+  exit 0 (server never writes into collections).
+- Review gate before merge: full `Dockerfile` + drill script + deployment
+  docs read (non-root, loopback default, `:ro` mounts, checkpoint+copy;
+  noted follow-up: the Dockerfile's commented frontend stage is now
+  stale — the SPA landed separately, wiring it into the image build is
+  open); conflict resolution with the OPDS/SPA slices (STATUS only);
+  `cargo fmt --check` clean, `clippy --workspace --all-targets
+  -- -D warnings` zero warnings, 135/0 on the merged tree; native
+  `scripts/backup-restore-drill.sh` re-run green locally (seed 3 →
+  scan → login → backup → wipe → restore → reindex → zeros →
+  DRILL GREEN).
 
 ## Deferred
 
