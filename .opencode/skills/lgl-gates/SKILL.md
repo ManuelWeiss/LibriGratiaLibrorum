@@ -11,6 +11,7 @@ final report.
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+jscpd crates --silent --min-lines 10 --min-tokens 50 --threshold 5
 ```
 
 ## What green means
@@ -23,6 +24,13 @@ cargo test --workspace
 - `cargo test --workspace`: every suite `ok`, total `failed = 0`.
   Report the grand total as `passed=<N> failed=0` plus the per-crate
   counts your task touched most.
+- `jscpd`: duplication at or under 5% (exit 0). `jscpd` is the native
+  Rust binary (`cargo install jscpd`, on PATH on this box). If it
+  reports over threshold, refactor the clones it names into shared
+  helpers — never silence it with a higher threshold or a bigger
+  `--min-lines` without saying so in the report. Test helpers and
+  fixtures count too, but consolidation must keep every assertion
+  executing (same rule as test moves: move, don't weaken).
 
 ## On failure
 
