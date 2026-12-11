@@ -12,8 +12,8 @@ static binary with an embedded web UI.
 Prerequisites: Rust toolchain (stable), Node 26+ (LTS, frontend build only).
 
 ```sh
-git clone https://github.com/ManuelWeiss/LibrisGratiaLibris.git
-cd LibrisGratiaLibris
+git clone https://github.com/ManuelWeiss/LibriGratiaLibrorum.git
+cd LibriGratiaLibrorum
 cd frontend && npm ci && npm run build && cd ..  # real SPA; skip for the placeholder page
 cargo build --release
 export LGL_DATA_DIR=~/.lgl-data
