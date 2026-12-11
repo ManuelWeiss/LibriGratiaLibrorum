@@ -661,6 +661,69 @@ technical prefix `lgl`.
   GitHub repo/dir name (`repository` field, README clone block,
   `housekeeping.md` paths) — repo rename is the owner's separate step.
 
+## Phase 3 — Filename fallback for metadata-less books (landed, `opencode/filename-fallback`)
+
+Dogfooding fix, presentation-only: books with an empty stored title no
+longer render blank tiles/rows. No scanner backfill — stored titles stay
+as-is — and no shelf-sharing / UI-e2e change.
+
+| Surface | Behaviour |
+|---|---|
+| `GET /api/v1/books`, `GET /api/v1/search`, `GET /api/v1/shelves/{uuid}`, `GET`/`PATCH /api/v1/books/{uuid}` | `BookDto` / `SearchHitDto` / `BookDetailDto` gain `file_name: string \| null` (utoipa-exampled `metadata-less-book.epub`): basename (never a path) of the first `present` file the caller may read, or `null` when none is readable. Computed filter-before-pick in SQL (`storage` correlated subquery, same `collection_access` rule as the list filter — never a global first file; admins: first by file id; per-collection OPDS listing: first in that collection), basename via the existing `file_basename` |
+| Frontend `library.ts` + `book.ts` (`ui.displayTitle`) | Renders `title \|\| file_name \|\| "Untitled"` for cards, rows, and the detail heading/meta/cover-alt. TS `BookDto` / `SearchHitDto` / `BookDetailDto` + guards require the new nullable field |
+
+Supporting changes: `storage` `VisibleBookRow` / `SearchRow` carry the
+raw first-readable path (`first_file_rel_path_raw`, never exposed);
+`server` converts it to the basename (`book_file_name`, `None` on
+missing/empty). The `book_dto()` helper covers shelves + detail/PATCH;
+the browse list and FTS search construct their DTOs from the same raw
+field. Same routes — `CONTRACT_MAP` unchanged.
+
+### Verification
+
+- 167 tests passing (2026-12-11, suite's own lines): api 2, auth 7,
+  calibre 6, cli 8, collfs 11, core 2, formats 13, jobs 4, scanner 19,
+  server 85 (84 existing + **1 new** `book_file_name_is_first_visible_
+  basename_on_list_search_and_shelf`), storage 10; zero clippy warnings
+  (`clippy --workspace --all-targets -- -D warnings`), fmt clean.
+  Frontend `tsc --noEmit` + `vite build` green via `node:22-bookworm-slim`.
+  New app test (two-user + admin fixture): helper basename/none cases;
+  list/search/shelf carry `file_name` as basename only; shared book
+  returns each user's own file (alice `both-a.epub`, bob `both-b.epub`,
+  admin first-by-id `both-a.epub`); bob's list contains none of
+  `both-a.epub` / `no-metadata.epub` / `zebra-tale.epub` (no leak via
+  `file_name`); metadata-less item falls back to `no-metadata.epub`
+  from `deep/nested/no-metadata.epub`.
+- Contract: `books_list_contract` (`alice.epub`), `search_contract`
+  (`alice.epub`), `shelves_contract` (`alice.epub`), `book_detail_
+  contract` + `book_patch_contract` (`bob.epub` / `alice.epub`)
+  value assertions; `spec_media_types_are_accurate` pins
+  `BookDto` / `SearchHitDto` / `BookDetailDto` `file_name` as
+  `["string","null"]` with the `metadata-less-book.epub` example.
+  Happy-path bodies validate against the served schemas unchanged.
+- Live run (CLI users/collections/shares + scanned EPUBs, alice is
+  admin by first-user rule, bob non-admin): blank EPUBs scanned with
+  empty language-only OPF, stored stem titles then cleared to the
+  legacy empty state. Alice (admin) `GET /api/v1/books` —
+  `{"title":"","file_name":"no-metadata.epub"}` (basename of
+  `sub/no-metadata.epub`, never the path) alongside
+  `{"title":"Alice Titled","authors":"Alice Author","file_name":"alice.epub"}`
+  and `{"title":"Bob Titled","file_name":"bob.epub"}`; bob
+  `GET /api/v1/books` total 2 (`bob.epub` + `bob-no-metadata.epub`,
+  no `alice.epub` / `no-metadata.epub`); alice `GET /api/v1/search?q=Titled`
+  total 2 with `file_name` `alice.epub` / `bob.epub`.
+- Review gate before merge: full `storage`/`app.rs` diffs read (bind
+  order in the 10 edited queries checked against textual `?`
+  order — SELECT subqueries precede WHERE binds where they appear
+  first; no raw path in any response, only its basename); gates
+  re-run locally (167/0); live two-user run as above.
+- Left as noticed (not changed here): the scanner's title fallback
+  `stem_of(raw)` keeps the directory (`sub/no-metadata` in the scan
+  above) rather than the basename stem; shelves detail / missing /
+  duplicates views and the OPDS acquisition `<dc:title>` still show
+  the empty title for metadata-less books (same `displayTitle`
+  helper applies to them in a follow-up slice).
+
 ## Deferred
 
 - `cargo-fuzz` harness (needs nightly toolchain); hostile-input unit tests
