@@ -880,3 +880,25 @@ sharing, no outbox/webhooks delivery).
   files must be `present`, shelves never move without a file
   reference, and ambiguous progress never moves.
 
+## Phase 3 — Server split into small modules (pure refactor, `opencode/split-server`)
+
+`crates/server/src/app.rs` (8,323 lines) + `contract.rs` (3,560) are
+now 91 files, every one ≤250 lines (largest: `opds_acquisition.rs`
+248, `contract_fixtures.rs` 244, `test_library.rs` 246). No behaviour,
+dependency, or API change; `CONTRACT_MAP` byte-identical.
+
+| Surface | Behaviour |
+|---|---|
+| Production (`crates/server/src`) | `app.rs` is a thin router (`build_router` + `/openapi.json` + 404/405); `doc.rs` holds `ApiDoc`; `errors.rs` holds `application/problem+json` + pagination; `state.rs` holds `AppState` + the login rate limiter; `session.rs` (cookie/bearer + `authenticated_user`) + `auth.rs` (login/logout/me); DTOs in `dto_auth/books/search/shelves/edit.rs`; handlers by domain (`health`, `collections`, `books`, `book_detail`, `download`, `cover`, `search`, `listings`, `shelves`, `shelf_books`, `edit`, `bulk_edit`, `merge` + `merge_load/resolve/relations`, `split`, `opds` + `opds_feeds/acquisition`, `events` + `events_filter`, `frontend`, `config`). `merge_books` split into load/resolve phases (pure moves; same order, same picks). |
+| Tests | New convention (in `AGENTS.md`): tests live in `src/<name>_tests.rs` as `#[cfg(test)] mod <name>_tests;` in `main.rs`; no inline `mod tests` over 20 lines; prod files hold no test code. App suites are per-domain (`health/auth/catalog/file_name/detail/download/cover/bearer/search/shelves/edit/bulk_edit/opds_feed/opds_extra/sse/merge*/split*`); unit tests `opds/events/frontend/config_tests.rs`; contract suites `contract_*_tests.rs` + `contract_client/spec/fixtures/cases` support (CONTRACT_MAP moved to `contract_map.rs` unchanged). Shared router helpers in `test_support.rs` / `test_extra.rs` / `test_build.rs` (the previously duplicated client/fixture helpers, moved once). |
+| Only non-move deltas (same assertions) | Scaffold constructors `AppState::new`/`with_db` are now `#[cfg(test)]` (test-only, so both `#[allow(dead_code)]` are gone; no new `allow` anywhere). `pub(crate)` widened only where cross-module use requires it (handlers, error helpers, OPDS/SSE/frontend helpers). Four oversize test bodies freed by moving *setup/plumbing* (not assertions) into helpers: `file_name_fixture` (test setup), `patch_book`(+`patch_book_bearer`) for single-edit PATCH blocks, `make_shelf` + `pin_updated_at` for merge, and the not-found download/shelf/bulk case helpers. No file exceeds 250 lines, so no cap exception is needed (the static-table exception was not used). |
+
+### Verification
+
+- 178 tests passing (suite's own lines): api 2, auth 7, calibre 6,
+  cli 8, collfs 11, core 2, formats 13, jobs 4, scanner 20,
+  server 92, storage 13 — identical to pre-split (moves only; no new
+  or changed assertions; `CONTRACT_MAP` unchanged). Zero clippy
+  warnings (`clippy --workspace --all-targets -- -D warnings`), fmt
+  clean. No other crate touched; no new deps.
+

@@ -1,0 +1,193 @@
+//!
+//! Shared server state: the login rate limiter and [`AppState`].
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const MAX_LOGIN_ATTEMPTS: u32 = 5;
+const LOGIN_WINDOW: Duration = Duration::from_secs(60);
+const LOGIN_MAX_KEYS: usize = 1024;
+
+// ---- login rate limiting (bounded memory) ----
+
+#[derive(Debug, Clone, Copy)]
+struct AttemptWindow {
+    start: Instant,
+    count: u32,
+}
+
+#[derive(Debug, Default)]
+struct LoginState {
+    attempts: HashMap<String, AttemptWindow>,
+}
+
+/// Fixed-window login limiter keyed by TCP peer IP and by lower-cased
+/// account. The map is bounded (`LOGIN_MAX_KEYS`); expired windows are
+/// pruned on every call and the oldest window is evicted when full, so
+/// memory cannot grow unboundedly under attack. Only failed verifications
+/// are recorded; a success clears the account bucket.
+#[derive(Debug)]
+struct LoginGuard {
+    state: Mutex<LoginState>,
+    max_attempts: u32,
+    window: Duration,
+    max_keys: usize,
+}
+
+impl LoginGuard {
+    fn new(max_attempts: u32, window: Duration, max_keys: usize) -> Self {
+        Self {
+            state: Mutex::new(LoginState::default()),
+            max_attempts,
+            window,
+            max_keys,
+        }
+    }
+
+    fn default_guard() -> Self {
+        Self::new(MAX_LOGIN_ATTEMPTS, LOGIN_WINDOW, LOGIN_MAX_KEYS)
+    }
+
+    fn prune_locked(state: &mut LoginState, now: Instant, window: Duration) {
+        state.attempts.retain(|_, w| w.start + window > now);
+    }
+
+    fn evict_if_full_locked(state: &mut LoginState, max_keys: usize) {
+        while state.attempts.len() >= max_keys {
+            let oldest = state
+                .attempts
+                .iter()
+                .min_by_key(|(_, w)| w.start)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(key) => {
+                    state.attempts.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+
+    fn blocked_retry_after(&self, key: &str, now: Instant) -> Option<u64> {
+        let state = self.state.lock().expect("login guard lock");
+        state
+            .attempts
+            .get(key)
+            .filter(|w| w.count >= self.max_attempts)
+            .map(|w| {
+                let elapsed = now.duration_since(w.start).as_secs();
+                self.window.as_secs().saturating_sub(elapsed).max(1)
+            })
+    }
+
+    /// `Some(retry_after_secs)` when the login must be refused before the
+    /// expensive password check.
+    fn check(&self, ip: &str, account: &str) -> Option<u64> {
+        let now = Instant::now();
+        let mut state = self.state.lock().expect("login guard lock");
+        Self::prune_locked(&mut state, now, self.window);
+        drop(state);
+        self.blocked_retry_after(&format!("ip:{ip}"), now)
+            .or_else(|| self.blocked_retry_after(&format!("acct:{account}"), now))
+    }
+
+    fn record(&self, key: &str, now: Instant) {
+        let mut state = self.state.lock().expect("login guard lock");
+        Self::prune_locked(&mut state, now, self.window);
+        if let Some(w) = state.attempts.get_mut(key) {
+            *w = AttemptWindow {
+                start: w.start,
+                count: w.count + 1,
+            };
+        } else {
+            Self::evict_if_full_locked(&mut state, self.max_keys);
+            state.attempts.insert(
+                key.to_string(),
+                AttemptWindow {
+                    start: now,
+                    count: 1,
+                },
+            );
+        }
+    }
+
+    fn record_failure(&self, ip: &str, account: &str) {
+        let now = Instant::now();
+        self.record(&format!("ip:{ip}"), now);
+        self.record(&format!("acct:{account}"), now);
+    }
+
+    fn record_success(&self, account: &str) {
+        let mut state = self.state.lock().expect("login guard lock");
+        state.attempts.remove(&format!("acct:{account}"));
+    }
+}
+
+pub(crate) fn account_key(username: &str) -> String {
+    username.to_ascii_lowercase()
+}
+
+#[derive(Debug, Clone)]
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub(crate) db: Option<lgl_storage::Db>,
+    pub(crate) https_enforced: bool,
+    /// Explicit, loud opt-in for HTTP Basic over plain HTTP on a trusted
+    /// LAN (`allow_basic_over_http_lan` in config). OPDS Basic is allowed
+    /// when `https_enforced` (TLS terminated externally) or when this
+    /// LAN flag is set; otherwise Basic is refused with 401 (see
+    /// `crate::opds`).
+    pub(crate) allow_basic_over_http_lan: bool,
+    login_guard: Arc<LoginGuard>,
+}
+
+impl AppState {
+    /// Skeleton state without a database (readiness probes / health only).
+    #[cfg(test)]
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            db: None,
+            https_enforced: true,
+            allow_basic_over_http_lan: false,
+            login_guard: Arc::new(LoginGuard::default_guard()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_db(data_dir: PathBuf, db: lgl_storage::Db, https_enforced: bool) -> Self {
+        Self::with_db_and_basic(data_dir, db, https_enforced, false)
+    }
+
+    pub fn with_db_and_basic(
+        data_dir: PathBuf,
+        db: lgl_storage::Db,
+        https_enforced: bool,
+        allow_basic_over_http_lan: bool,
+    ) -> Self {
+        Self {
+            data_dir,
+            db: Some(db),
+            https_enforced,
+            allow_basic_over_http_lan,
+            login_guard: Arc::new(LoginGuard::default_guard()),
+        }
+    }
+
+    /// OPDS HTTP Basic shares the login rate limiter (per-IP and
+    /// per-account, bounded map). Only Basic failures/successes go
+    /// through these; bearer-token and cookie requests never touch the
+    /// limiter.
+    pub(crate) fn login_guard_check(&self, ip: &str, account: &str) -> Option<u64> {
+        self.login_guard.check(ip, account)
+    }
+
+    pub(crate) fn login_guard_record_failure(&self, ip: &str, account: &str) {
+        self.login_guard.record_failure(ip, account);
+    }
+
+    pub(crate) fn login_guard_record_success(&self, account: &str) {
+        self.login_guard.record_success(account);
+    }
+}

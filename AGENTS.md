@@ -57,6 +57,34 @@ All three must be green, plus the manual live check from the
 - One scripted pass for manual demos (login → … → logout), paste
   outputs, done. No iterative pixel-sniffing.
 
+## Module layout (`crates/server/src`, since `opencode/split-server`)
+
+- **250-line cap:** no `.rs` file over 250 lines (including tests and
+  test helpers). The only accepted exception is a single static table
+  that genuinely cannot be split sensibly — report it with reasons.
+  Large functions, handlers, fixtures, and test bodies split into
+  helpers instead; assertions never change.
+- **Test placement:** tests live in `src/<name>_tests.rs` files,
+  declared as `#[cfg(test)] mod <name>_tests;` in `main.rs`. Never an
+  inline `#[cfg(test)] mod tests` block over 20 lines, and production
+  files hold no test code. Contract tests follow the same rule
+  (`contract_*_tests.rs` + `contract_client/spec/fixtures/cases`
+  support). Shared router-test helpers live in `test_support.rs` /
+  `test_extra.rs` / `test_build.rs` and the `test_library/files/
+  matrix.rs` fixture builders.
+- **Production split:** `app.rs` is a thin router (`build_router` +
+  `/openapi.json` + 404/405 wiring); the spec is `doc.rs` (`ApiDoc`);
+  errors are `errors.rs` (`application/problem+json` + pagination);
+  shared state/rate-limiting is `state.rs`; auth is `session.rs`
+  (cookie/bearer + `authenticated_user`) + `auth.rs` (login/logout/me);
+  DTOs are `dto_auth/books/search/shelves/edit.rs`; handlers are by
+  domain (`health`, `collections`, `books`, `book_detail`,
+  `download`, `cover`, `search`, `listings`, `shelves`, `shelf_books`,
+  `edit`, `bulk_edit`, `merge` + `merge_load/resolve/relations`,
+  `split`, `opds` + `opds_feeds/acquisition`, `events` +
+  `events_filter`, `frontend`, `config`). `pub(crate)` visibility is
+  widened only where cross-module use requires it.
+
 ## Final report (required)
 
 Commit hash, per-crate test counts, pasted curl/drill outputs, and
