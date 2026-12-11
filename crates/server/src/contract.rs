@@ -1847,6 +1847,42 @@ async fn opds_acquisition_contract() {
     );
     assert!(text.contains("rel=\"next\""), "{text}");
     assert!(!text.contains("rel=\"previous\""), "{text}");
+    // Title-less books fall back to the first readable file's basename
+    // (never a path) in `<dc:title>`, else "Untitled".
+    let untitled = fx
+        .db
+        .insert_book("", "", None, None, None, None, None)
+        .await
+        .unwrap();
+    fx.db
+        .insert_file(
+            untitled.id,
+            bob_coll_id,
+            "sub/untitled-book.epub",
+            "sub/untitled-book.epub",
+            "epub",
+            10,
+            1,
+            "fp-bob-untitled",
+            None,
+        )
+        .await
+        .unwrap();
+    let (s, _, body) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/opds/collections/{}", fx.bob_coll_uuid),
+        Some(&fx.bob_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_declared_status(&spec, "get", "/opds/collections/{uuid}", s);
+    let text = String::from_utf8_lossy(&body).into_owned();
+    assert!(
+        text.contains("<dc:title>untitled-book.epub</dc:title>"),
+        "{text}"
+    );
+    assert!(!text.contains("<dc:title></dc:title>"), "{text}");
+    assert!(!text.contains("<dc:title>sub/"), "{text}");
     // Bad pagination strings are 400 problem+json (declared).
     let (s, h, b) = get_with_cookie(
         fx.app.clone(),

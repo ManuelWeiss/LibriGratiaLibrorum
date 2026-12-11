@@ -3,7 +3,7 @@
 
 import { describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, emptyState, errorBanner, h, loading, shortHash } from "../ui.js";
+import { clear, displayTitle, emptyState, errorBanner, h, loading, shortHash } from "../ui.js";
 
 const PAGE_SIZE = 50;
 
@@ -29,7 +29,7 @@ export async function renderDuplicates(host: HTMLElement, ctx: ViewCtx): Promise
         for (const file of group.files) {
           const titleLink = document.createElement("a");
           titleLink.href = `/books/${encodeURIComponent(file.book_uuid)}`;
-          titleLink.textContent = file.title;
+          titleLink.textContent = displayTitle({ title: file.title, file_name: file.filename });
           titleLink.dataset.route = "";
           tbody.append(
             h(

@@ -167,6 +167,11 @@ fn stem_of(file_name: &str) -> &str {
     }
 }
 
+/// File name component of a collection-relative path (never a path).
+fn file_basename(raw: &str) -> &str {
+    raw.rsplit('/').next().unwrap_or(raw)
+}
+
 struct Candidate {
     raw: String,
     norm: String,
@@ -861,7 +866,7 @@ async fn refresh_changed(
     let title = parsed
         .title
         .clone()
-        .unwrap_or_else(|| stem_of(&cand.raw).to_string());
+        .unwrap_or_else(|| stem_of(file_basename(&cand.raw)).to_string());
     tx.update_book_metadata(
         book.id,
         &title,
@@ -956,7 +961,7 @@ async fn create_book_with_files(
         .metadata
         .title
         .clone()
-        .unwrap_or_else(|| stem_of(&best.raw).to_string());
+        .unwrap_or_else(|| stem_of(file_basename(&best.raw)).to_string());
     let book = tx
         .insert_book(
             &title,
@@ -1159,6 +1164,22 @@ mod tests {
         assert_eq!(r1.added, 2);
         let r2 = scan(&db, &cache).await;
         assert_eq!((r2.added, r2.updated, r2.moved, r2.missing), (0, 0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn metadata_less_file_in_subdirectory_stores_bare_stem_title() {
+        let (_d, db, root, cache) = test_setup().await;
+        write(
+            &root,
+            "sub/no-metadata.epub",
+            &sample_epub("", "Auth", "nomd"),
+        );
+        let r1 = scan(&db, &cache).await;
+        assert_eq!(r1.added, 1);
+        let rows = db.list_files_by_collection(1).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        let book = db.get_book(rows[0].book_id).await.unwrap();
+        assert_eq!(book.title, "no-metadata");
     }
 
     #[tokio::test]

@@ -55,8 +55,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use std::net::SocketAddr;
 
 use crate::app::{
-    AppState, BookListQuery, authenticated_user, db_unavailable, file_basename, internal_error,
-    not_found_response, parse_pagination, problem,
+    AppState, BookListQuery, authenticated_user, book_file_name, db_unavailable, file_basename,
+    internal_error, not_found_response, parse_pagination, problem,
 };
 
 const OPDS_REALM: &str = "lgl";
@@ -459,9 +459,18 @@ pub async fn opds_collection_acquisition(
             "    <id>urn:uuid:{}</id>\n",
             xml_escape(&book.uuid)
         ));
+        // Title-less books (empty stored title) show the first
+        // readable file's basename, never a path, else "Untitled"
+        // (same fallback as `ui.displayTitle` in the SPA).
+        let display_title = if book.title.is_empty() {
+            book_file_name(book.first_file_rel_path_raw.as_deref())
+                .unwrap_or_else(|| "Untitled".to_string())
+        } else {
+            book.title.clone()
+        };
         xml.push_str(&format!(
             "    <dc:title>{}</dc:title>\n",
-            xml_escape(&book.title)
+            xml_escape(&display_title)
         ));
         if let Some(authors) = book.authors.as_deref() {
             for name in authors.split(", ") {
