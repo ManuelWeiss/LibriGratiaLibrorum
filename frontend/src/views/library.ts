@@ -116,7 +116,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   const body = h("div", { class: "library-body" });
   const render = async (): Promise<void> => {
     clear(body);
-    body.append(loading(query ? "Searching…" : "Loading books…"));
+    const loadingEl = loading(query ? "Searching…" : "Loading books…");
+    body.append(loadingEl);
     try {
       if (query) {
         const search = await ctx.api.search(query, PAGE_SIZE, offset);
@@ -137,6 +138,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           items.append(table);
         }
         container.append(items, pagination(search.total, search.limit, search.offset, (o) => { offset = o; void render(); }));
+        loadingEl.remove();
         body.append(
           facetsColumn(search, (value) => { query = value; offset = 0; searchInput.value = value; void render(); }),
           container,
@@ -162,9 +164,11 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           container.append(table);
         }
         container.append(pagination(page.total, page.limit, page.offset, (o) => { offset = o; void render(); }));
+        loadingEl.remove();
         body.append(container);
       }
     } catch (error) {
+      loadingEl.remove();
       body.append(errorBanner(describeError(error)));
     }
   };
