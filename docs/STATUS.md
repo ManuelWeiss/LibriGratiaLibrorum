@@ -429,13 +429,18 @@ two-step); `frontend/dist/` is git-ignored.
 
 All planned slices merged (HTTP skeleton, auth, detail/downloads/covers,
 matrix-rest, OPDS+SSE, embedded SPA, Docker image + drill) plus the API
-contract-test suite (landed below). Next up:
-UI end-to-end tests (browser-driven login → browse → download flows),
-then the queued follow-ups: shelf sharing (needs a `shelf_shares`
-table — currently own-only by design), relation edits
-(authors/tags/identifiers) in the metadata patch, merge/split execution
-(§11 lifecycle, separate slice), OPDS pagination/search descriptors,
-outbox retention + webhook delivery (HMAC, EgressGuard, retries).
+contract-test suite (landed below). In flight: `opencode/small-ones`
+(relation edits, OPDS pagination + search, spec tightening, Dockerfile
+frontend stage). Deliberately deferred past v1: shelf sharing (needs a
+`shelf_shares` table; view-vs-grant decision recorded — sharing must
+never confer access, collection membership stays the only grant).
+Next up after the small ones: real-usage dogfooding, then UI
+end-to-end tests (browser-driven login → browse → download flows),
+then the queued follow-ups: relation edits
+(authors/tags/identifiers) in the metadata patch (if the small-ones
+slice leaves fields out), merge/split execution
+(§11 lifecycle, separate slice), OPDS pagination/search descriptors
+(if left over), outbox retention + webhook delivery (HMAC, EgressGuard, retries).
 
 ## Phase 3 — API contract tests over the OpenAPI spec (landed, `opencode/contract-tests`)
 
