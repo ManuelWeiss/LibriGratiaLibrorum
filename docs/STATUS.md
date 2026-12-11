@@ -436,8 +436,8 @@ tightening, Docker SPA). Deliberately deferred past v1: shelf sharing
 sharing must never confer access, collection membership stays the
 only grant). Next up: real-usage dogfooding, then UI end-to-end tests
 (browser-driven login → browse → download flows), then the queued
-follow-ups: merge/split execution (§11 lifecycle, separate slice),
-outbox retention + webhook delivery (HMAC, EgressGuard, retries).
+follow-ups: outbox retention + webhook delivery (HMAC, EgressGuard,
+retries).
 
 ## Phase 3 — API contract tests over the OpenAPI spec (landed, `opencode/contract-tests`)
 
@@ -822,4 +822,61 @@ schema/route change — `CONTRACT_MAP` unchanged.
   empty titles, so old prefixed stems keep showing as stored. A
   one-time `UPDATE` backfill or rescan is the operator's call, not
   this slice.
+
+## Phase 3 — Merge/split execution (§11 lifecycle, backend only) (landed, `opencode/merge-split`)
+
+Book merge + split, backend only (no frontend UI, no move/copy §2.2,
+no delete book, no upload quarantine, no providers, no shelf
+sharing, no outbox/webhooks delivery).
+
+| Surface | Behaviour |
+|---|---|
+| `POST /api/v1/books/merge` `{book_uuids: [...], into?: uuid}` | 2–20 books → 1 survivor (≤20, else 400; smaller-than-2-distinct 400; `into` must be listed, else 400; default survivor = first listed). `200 {survivor_uuid, merged_from}` — 200 (not 204): 204 cannot carry the survivor uuid, and the caller needs it without an extra read. Visibility + write on *every* collection holding any file (present or missing) of *any* merged book (stricter than the single-edit ≥1 rule); any invisible/nonexistent/hidden book or missing write rejects the whole merge 422 `not_editable` (generic detail, never names the failing uuid) with zero writes. Conflict rule per field: Calibre-locked wins (locked holders compete first), else most-recently-updated wins (ties: survivor, then earliest listed); an empty value never beats a non-empty one; title+title_sort and series+series_index resolve as pairs (title_sort recomputed). Authors/tags/identifiers union when no holder locks them (identifiers union by scheme, most-recent value per scheme); a locked relation is authoritative (most-recent locked holder wins outright). Survivor's locked fields = union of all holders. Per-user `user_book_state`: the whole row of the most-recent state per user wins (ties: survivor). Shelves unioned; all files (present + missing) join the survivor; `field_values` copied; survivor asset wins per `(kind, variant)`. Losers soft-hidden (not deleted); provenance in `books.provenance_json` (migration `0005_book_provenance`: survivor accumulates `merged_from`, each loser stamped `merged_into_uuid`). Merge + `book.merged` outbox audit commit atomically. Idempotency: no idempotency key; a repeated identical request finds losers hidden → same generic 422, zero additional writes (safe to retry) |
+| `POST /api/v1/books/{uuid}/split` `{file_ids: [...]}` | Moves `present` files to a new book copy (missing files never split, stay on source); ≥1 `present` file must remain on the source (else 422). New book copies scalars + locked fields + authors/tags/identifiers + `field_values`, keeps the source title (provenance via `split_from_uuid`, not renaming); assets whose source file moves transfer, the rest stay (`NULL` provenance stays). Same all-or-nothing authz: write on *every* collection holding any file of the source; invisible/nonexistent/hidden source, unknown/foreign/missing file id, or missing write → generic 422 `not_editable`, zero writes. Split + `book.split` audit commit atomically. Idempotency: no key; repeat finds files already off source → same generic 422, no duplicate book. Empty list 400. `200 {source_uuid, new_book_uuid, file_ids}` (200 so the new identity returns without an extra read) |
+| **Exact user-state rules** | **Split:** the whole `user_book_state` row (status + rating + progress) moves to the new book *only* when its `progress_json` names a moving file — top-level `file_id` (integer `book_files.id`) or `file_uuid` (string `book_files.uuid`); rows with no file reference, an unparsable/non-object blob, or a reference to a non-moving file stay on the source (never move ambiguous progress). **Shelves on split stay with the source** (the book the user shelved/interacted with); the new book gets no shelf rows. **Merge:** most-recent row per user wins (whole row, ties to survivor); losing rows stay on the hidden losers. |
+| Audit / SSE | Existing transactional-outbox pattern (no warn-log fallback needed): `book.merged {survivor_uuid, merged_from, by_user_id}`, `book.split {source_uuid, new_book_uuid, file_ids, by_user_id}`. SSE filters added: merges forward only `{survivor_uuid, by_user_id}` gated on survivor visibility (`merged_from` stripped — losers are hidden and cannot be re-checked); splits forward the full payload only to new-book readers, else a narrowed `{source_uuid, file_ids, by_user_id}` to source-only readers (no new-book existence leak, same narrowing as bulk). |
+| Storage (`lgl-storage`) | Migration `0005_book_provenance` (`books.provenance_json`, rollback = `DROP COLUMN`, provenance-only, no data loss); `BookRow.provenance_json`; `Db::list_book_files` / `all_collections_writable` / `list_user_book_states` / `list_shelf_books_for_books` / `list_book_assets`; `Tx::merge_books` / `Tx::split_book` (server resolves conflicts, storage executes atomically); `progress_file_refs` (two-spelling file reference) + provenance accumulators. Bearer tokens need `write` scope like every other state-changing route. utoipa paths + DTO examples; two new `CONTRACT_MAP` entries. |
+
+### Verification
+
+- 178 tests passing (suite's own lines): api 2, auth 7, calibre 6,
+  cli 8, collfs 11, core 2, formats 13, jobs 4, scanner 20,
+  server 92 (86 existing + 6 new: 4 `app::*` + 2 `contract::*`),
+  storage 13 (10 existing + 3 new); zero clippy warnings, fmt clean.
+  New app tests (two-user fixtures): conflict outcomes (newer wins
+  title/language/description, unions, most-recent-per-scheme
+  identifiers, file union, locked-wins with `into`, inherited lock
+  rejects a later title PATCH), shelf union (both shelves hold the
+  survivor), progress most-recent + losing rows stay on hidden
+  losers, split progress-follows-file (both spellings; no-ref stays)
+  + shelves stay, bob-cannot-merge/split alice-only books → 422 with
+  zero writes asserted by re-read (+ byte-identical 422 for
+  invisible vs nonexistent), read-only blocks, limits (empty /
+  single / 21 / `into`-not-listed / empty file list → 400),
+  repeat-merge/split → 422 with no second audit row, bearer
+  read-token 401. New contract tests validate the 200 bodies + every
+  400/401/422 shape against the served spec. New storage tests pin
+  the provenance accumulators, the two-spelling progress reference
+  (fail-closed), and `Tx::split_book` (state moves, last-file split
+  is `InvalidInput`, 0005 default backfill).
+- Live server run (loopback; CLI users (`admin` first-user, alice/bob
+  regular), collections + shares, SQL-seeded books/files/state):
+  merge `200 {"survivor_uuid":"aaaaaaaa-…-aa","merged_from":["bbbbbbbb-…-bb"]}`;
+  survivor detail `language:"fr"` (newer loser wins),
+  `authors:"Author A, Zed Author, Author B"` (union), 2 files;
+  loser detail 404; shelf with the loser pre-merge contains the
+  survivor post-merge (`book_count:1`); bob merge of alice's
+  survivor `422 not_editable`, re-read still `fr`/2 files (zero
+  writes); split file `2` `200 {"new_book_uuid":"01a264d0-…"}` with
+  DB proof `user_book_state` (alice, rating 5, `file_id:2`) on the
+  new book, provenance `merged_from`/`merged_into_uuid`/
+  `split_from_uuid`, outbox `book.split` + `book.merged`; bob split
+  of alice's survivor `422 not_editable`; `/openapi.json` lists both
+  new paths.
+- Stricter choices noted: write required on *every* collection of
+  *any* involved file (present and missing, not just ≥1 present);
+  empty values never win (locked or not); locked fields only ever
+  widen on merge (union); losers are hidden, never deleted; split
+  files must be `present`, shelves never move without a file
+  reference, and ambiguous progress never moves.
 
