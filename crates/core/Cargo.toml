@@ -1,10 +1,10 @@
 [package]
-name = "libris-core"
+name = "lgl-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "LibrisGratiaLibris domain types, actor model, errors. No I/O."
+description = "Libri gratia librorum domain types, actor model, errors. No I/O."
 
 [dependencies]
 serde.workspace = true

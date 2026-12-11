@@ -1,5 +1,5 @@
 [package]
-name = "libris-cli"
+name = "lgl-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Admin CLI: collections, scans, import, reindex, backup."
 
 [[bin]]
-name = "libris"
+name = "lgl"
 path = "src/main.rs"
 
 [dependencies]
@@ -16,13 +16,13 @@ clap.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
-libris-core.workspace = true
-libris-formats.workspace = true
-libris-storage.workspace = true
-libris-scanner.workspace = true
-libris-auth.workspace = true
-libris-jobs.workspace = true
-libris-calibre.workspace = true
+lgl-core.workspace = true
+lgl-formats.workspace = true
+lgl-storage.workspace = true
+lgl-scanner.workspace = true
+lgl-auth.workspace = true
+lgl-jobs.workspace = true
+lgl-calibre.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

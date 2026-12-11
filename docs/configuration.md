@@ -1,6 +1,6 @@
 # Configuration
 
-TOML file + `LIBRIS_` env overrides. See `config.example.toml`.
+TOML file + `LGL_` env overrides. See `config.example.toml`.
 
 | Key | Default | Notes |
 | --- | --- | --- |
@@ -16,4 +16,4 @@ TOML file + `LIBRIS_` env overrides. See `config.example.toml`.
 Validation (fail fast at startup): `trusted_proxies` without `base_url` is an
 error; `allow_basic_over_http_lan` with `https_enforced=true` is an error.
 
-Validate without starting: `libris-server --config config.toml --check-config`.
+Validate without starting: `lgl-server --config config.toml --check-config`.

@@ -3,7 +3,7 @@
 //! Every connection enforces `foreign_keys=ON`, WAL, and a busy timeout.
 //! [`Db::open`] verifies FK enforcement and fails closed if it is off.
 
-use libris_core::{Book, BookFile, Collection, CollectionMode, FileFormat, FileStatus};
+use lgl_core::{Book, BookFile, Collection, CollectionMode, FileFormat, FileStatus};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 use sqlx::{FromRow, SqlitePool};
 use std::path::Path;
@@ -4172,13 +4172,13 @@ mod tests {
             .unwrap();
         assert!(db.get_session("hash-abs").await.unwrap().is_none());
         let t = db
-            .create_token(u.id, "opds", "libris01", "tokhash", "[\"read\"]", None)
+            .create_token(u.id, "opds", "lgl01", "tokhash", "[\"read\"]", None)
             .await
             .unwrap();
-        assert!(db.get_token_by_prefix("libris01").await.unwrap().is_some());
+        assert!(db.get_token_by_prefix("lgl01").await.unwrap().is_some());
         assert!(db.get_token_by_prefix("nope").await.unwrap().is_none());
         db.revoke_token(t.id).await.unwrap();
-        assert!(db.get_token_by_prefix("libris01").await.unwrap().is_none());
+        assert!(db.get_token_by_prefix("lgl01").await.unwrap().is_none());
         // Password change and disable revoke sessions.
         db.set_password_hash(u.id, "new-hash").await.unwrap();
         assert!(db.get_session("hash1").await.unwrap().is_none());

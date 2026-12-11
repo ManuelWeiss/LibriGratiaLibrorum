@@ -1,13 +1,13 @@
 [package]
-name = "libris-server"
+name = "lgl-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "LibrisGratiaLibris server binary: config, wiring, migrations."
+description = "Libri gratia librorum server binary: config, wiring, migrations."
 
 [[bin]]
-name = "libris-server"
+name = "lgl-server"
 path = "src/main.rs"
 
 [dependencies]
@@ -22,13 +22,13 @@ tracing-subscriber.workspace = true
 axum.workspace = true
 tower-http.workspace = true
 utoipa.workspace = true
-libris-api.workspace = true
-libris-storage.workspace = true
-libris-auth.workspace = true
-libris-core.workspace = true
-libris-formats.workspace = true
-libris-collfs.workspace = true
-libris-calibre.workspace = true
+lgl-api.workspace = true
+lgl-storage.workspace = true
+lgl-auth.workspace = true
+lgl-core.workspace = true
+lgl-formats.workspace = true
+lgl-collfs.workspace = true
+lgl-calibre.workspace = true
 futures-core.workspace = true
 base64.workspace = true
 time.workspace = true

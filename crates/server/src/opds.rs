@@ -31,10 +31,10 @@
 //! `application/problem+json` like every other surface.
 //!
 //! Authentication (same header layers as the REST routes): session
-//! cookie, `Authorization: Bearer libris_...`, or HTTP Basic. A presented
+//! cookie, `Authorization: Bearer lgl_...`, or HTTP Basic. A presented
 //! `Authorization` header takes precedence over the cookie and fails
 //! closed (no silent cookie fallback), mirroring `authenticated_user`.
-//! All OPDS 401s carry `WWW-Authenticate: Basic realm="libris", Bearer`.
+//! All OPDS 401s carry `WWW-Authenticate: Basic realm="lgl", Bearer`.
 //!
 //! Transport policy for Basic (the same policy as login/config):
 //! Basic is allowed when the server is deployed behind TLS
@@ -59,7 +59,7 @@ use crate::app::{
     not_found_response, parse_pagination, problem,
 };
 
-const OPDS_REALM: &str = "libris";
+const OPDS_REALM: &str = "lgl";
 
 fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -165,7 +165,7 @@ async fn opds_authenticated_user(
     state: &AppState,
     headers: &HeaderMap,
     ip: &str,
-) -> Result<libris_auth::AuthnContext, Response> {
+) -> Result<lgl_auth::AuthnContext, Response> {
     if has_basic_scheme(headers) {
         // Transport guard first: refuse Basic over plain HTTP without
         // the LAN opt-in before any password work runs.
@@ -184,9 +184,9 @@ async fn opds_authenticated_user(
             return Err(opds_unauthenticated());
         }
         let db = state.db.as_ref().ok_or_else(db_unavailable)?;
-        let authz = libris_auth::DbAuthz::new(db.clone());
+        let authz = lgl_auth::DbAuthz::new(db.clone());
         match authz
-            .authenticate(libris_auth::Presented::Basic {
+            .authenticate(lgl_auth::Presented::Basic {
                 username: username.clone(),
                 password,
             })
@@ -196,11 +196,11 @@ async fn opds_authenticated_user(
                 state.login_guard_record_success(&account);
                 Ok(ctx)
             }
-            Err(libris_auth::AuthError::InvalidCredentials | libris_auth::AuthError::Disabled) => {
+            Err(lgl_auth::AuthError::InvalidCredentials | lgl_auth::AuthError::Disabled) => {
                 state.login_guard_record_failure(ip, &account);
                 Err(opds_unauthenticated())
             }
-            Err(libris_auth::AuthError::InvalidInput(_)) => Err(opds_unauthenticated()),
+            Err(lgl_auth::AuthError::InvalidInput(_)) => Err(opds_unauthenticated()),
             Err(e) => {
                 tracing::warn!(error = %e, "opds basic authentication failed");
                 Err(internal_error())
@@ -217,10 +217,10 @@ async fn opds_authenticated_user(
     get,
     path = "/opds",
     tag = "opds",
-    description = "OPDS 1.2 navigation feed (Atom XML, not JSON): collections visible to the caller on the same SQL policy as `GET /api/v1/collections`. Auth is session cookie, Bearer token, or HTTP Basic (Basic refused over plain HTTP unless `allow_basic_over_http_lan` is set for LAN dev). Errors are `application/problem+json`. Example: `<feed><title>Libris library</title></feed>`.",
+    description = "OPDS 1.2 navigation feed (Atom XML, not JSON): collections visible to the caller on the same SQL policy as `GET /api/v1/collections`. Auth is session cookie, Bearer token, or HTTP Basic (Basic refused over plain HTTP unless `allow_basic_over_http_lan` is set for LAN dev). Errors are `application/problem+json`. Example: `<feed><title>Libri library</title></feed>`.",
     responses(
-        (status = 200, description = "Navigation feed", body = String, content_type = "application/atom+xml; charset=utf-8", example = json!("<feed><title>Libris library</title></feed>")),
-        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails, content_type = "application/problem+json")
+        (status = 200, description = "Navigation feed", body = String, content_type = "application/atom+xml; charset=utf-8", example = json!("<feed><title>Libri library</title></feed>")),
+        (status = 401, description = "Authentication required", body = lgl_api::ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn opds_navigation(
@@ -248,8 +248,8 @@ pub async fn opds_navigation(
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:opds=\"http://opds-spec.org/2010/catalog\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\">\n",
     );
-    xml.push_str("  <id>urn:opds:navigation:libris</id>\n");
-    xml.push_str("  <title>Libris library</title>\n");
+    xml.push_str("  <id>urn:opds:navigation:lgl</id>\n");
+    xml.push_str("  <title>Libri library</title>\n");
     xml.push_str(&format!("  <updated>{}</updated>\n", xml_escape(&updated)));
     xml.push_str("  <link rel=\"self\" href=\"/opds\" type=\"application/atom+xml\"/>\n");
     xml.push_str("  <link rel=\"start\" href=\"/opds\" type=\"application/atom+xml\"/>\n");
@@ -280,10 +280,10 @@ pub async fn opds_navigation(
     get,
     path = "/opds/opensearch.xml",
     tag = "opds",
-    description = "OpenSearch description document for the catalog root (XML, not JSON): the search URL template is the REST `GET /api/v1/search` endpoint (JSON; `q={searchTerms}`). Same OPDS authentication as the feeds (session cookie, Bearer, or Basic); the document itself is static (no caller-specific data). The navigation feed links here via `rel=\"search\"`. Example: `<OpenSearchDescription><ShortName>Libris</ShortName></OpenSearchDescription>`.",
+    description = "OpenSearch description document for the catalog root (XML, not JSON): the search URL template is the REST `GET /api/v1/search` endpoint (JSON; `q={searchTerms}`). Same OPDS authentication as the feeds (session cookie, Bearer, or Basic); the document itself is static (no caller-specific data). The navigation feed links here via `rel=\"search\"`. Example: `<OpenSearchDescription><ShortName>Libri</ShortName></OpenSearchDescription>`.",
     responses(
         (status = 200, description = "OpenSearch description", body = String, content_type = "application/opensearchdescription+xml", example = json!("<OpenSearchDescription></OpenSearchDescription>")),
-        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails, content_type = "application/problem+json")
+        (status = 401, description = "Authentication required", body = lgl_api::ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn opds_opensearch_description(
@@ -303,8 +303,8 @@ pub async fn opds_opensearch_description(
     let xml = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
         "<OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\" xmlns:moz=\"http://www.mozilla.org/2006/browser/search/\">\n",
-        "  <ShortName>Libris</ShortName>\n",
-        "  <Description>Libris library search</Description>\n",
+        "  <ShortName>Libri</ShortName>\n",
+        "  <Description>Libri library search</Description>\n",
         "  <InputEncoding>UTF-8</InputEncoding>\n",
         "  <Url type=\"application/json\" template=\"/api/v1/search?q={searchTerms}&amp;limit=50&amp;offset=0\"/>\n",
         "  <moz:SearchForm href=\"/api/v1/search?q={searchTerms}\"/>\n",
@@ -326,9 +326,9 @@ pub async fn opds_opensearch_description(
     params(("uuid" = String, Path, description = "Collection uuid"), ("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Page offset (default 0)")),
     responses(
         (status = 200, description = "Acquisition feed", body = String, content_type = "application/atom+xml; charset=utf-8", example = json!("<feed></feed>")),
-        (status = 400, description = "Invalid pagination parameters", body = libris_api::ProblemDetails, content_type = "application/problem+json"),
-        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails, content_type = "application/problem+json"),
-        (status = 404, description = "Collection not found or not visible (identical either way)", body = libris_api::ProblemDetails, content_type = "application/problem+json")
+        (status = 400, description = "Invalid pagination parameters", body = lgl_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Authentication required", body = lgl_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Collection not found or not visible (identical either way)", body = lgl_api::ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn opds_collection_acquisition(

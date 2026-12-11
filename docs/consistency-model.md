@@ -1,4 +1,4 @@
-# LibrisGratiaLibris — Consistency Model (Phase 0, normative for Phase 1+)
+# Libri gratia librorum — Consistency Model (Phase 0, normative for Phase 1+)
 
 Status: Phase 0 gate document. Scanning, identity, jobs, events, FTS, and
 lifecycle semantics below are binding on implementation.

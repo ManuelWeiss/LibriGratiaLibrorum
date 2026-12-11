@@ -1,4 +1,4 @@
-# LibrisGratiaLibris — Security Model (Phase 0, normative for Phase 1+)
+# Libri gratia librorum — Security Model (Phase 0, normative for Phase 1+)
 
 Status: Phase 0 gate document. Implementation MUST satisfy this before Phase 2
 schema/API work begins. Where this conflicts with older draft text, this wins.

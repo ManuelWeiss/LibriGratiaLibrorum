@@ -7,12 +7,12 @@
 pub mod watch;
 
 use blake3::Hasher;
-use libris_collfs::{FsError, RelativePath, SecureCollectionFs, open_collection};
-use libris_core::FileFormat;
-use libris_formats::epub::EpubHandler;
-use libris_formats::mobi::MobiHandler;
-use libris_formats::{FormatError, FormatHandler, ParseLimits, RawMetadata, sort_key};
-use libris_storage::{BookFileRow, Db, StorageError, Tx};
+use lgl_collfs::{FsError, RelativePath, SecureCollectionFs, open_collection};
+use lgl_core::FileFormat;
+use lgl_formats::epub::EpubHandler;
+use lgl_formats::mobi::MobiHandler;
+use lgl_formats::{FormatError, FormatHandler, ParseLimits, RawMetadata, sort_key};
+use lgl_storage::{BookFileRow, Db, StorageError, Tx};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ const HEAD_TAIL_PROBE: u64 = 65536;
 const HASH_CHUNK: usize = 1024 * 1024;
 
 /// Cheap change-detection fingerprint: size + blake3(first/last 64 KB).
-fn fingerprint(file: &mut libris_collfs::OpenedFile, size: u64) -> Result<String, ScanError> {
+fn fingerprint(file: &mut lgl_collfs::OpenedFile, size: u64) -> Result<String, ScanError> {
     let mut h = Hasher::new();
     h.update(&size.to_le_bytes());
     let head = size.min(HEAD_TAIL_PROBE);
@@ -121,7 +121,7 @@ fn fingerprint(file: &mut libris_collfs::OpenedFile, size: u64) -> Result<String
 }
 
 /// Full cryptographic content identity, streamed in 1 MB chunks.
-fn full_hash(file: &mut libris_collfs::OpenedFile) -> Result<String, ScanError> {
+fn full_hash(file: &mut lgl_collfs::OpenedFile) -> Result<String, ScanError> {
     file.seek(SeekFrom::Start(0))
         .map_err(|e| ScanError::Io(e.to_string()))?;
     let mut h = Hasher::new();
@@ -183,7 +183,7 @@ struct ParsedFile {
     content_hash: String,
     format: FileFormat,
     metadata: RawMetadata,
-    cover: Option<libris_formats::Cover>,
+    cover: Option<lgl_formats::Cover>,
 }
 
 /// Static dispatch: the handler trait has generic methods (streaming without
@@ -211,7 +211,7 @@ impl Handler {
     fn extract_cover<R: Read + Seek>(
         &self,
         src: &mut R,
-    ) -> Result<Option<libris_formats::Cover>, FormatError> {
+    ) -> Result<Option<lgl_formats::Cover>, FormatError> {
         match self {
             Handler::Epub(h) => h.extract_cover(src),
             Handler::Mobi(h) => h.extract_cover(src),
@@ -227,7 +227,7 @@ fn format_of(raw: &str) -> Option<FileFormat> {
 /// A file whose extension lies (renamed across formats) is still parsed as
 /// what it actually is; unrecognized bytes are skipped, never guessed.
 fn detect_format(
-    file: &mut libris_collfs::OpenedFile,
+    file: &mut lgl_collfs::OpenedFile,
     raw: &str,
     limits: &ParseLimits,
 ) -> Option<FileFormat> {
@@ -405,7 +405,7 @@ struct ExistingMaps {
 
 async fn run_scan(
     db: &Db,
-    coll: &libris_storage::CollectionRow,
+    coll: &lgl_storage::CollectionRow,
     fs: &dyn SecureCollectionFs,
     opts: &ScanOptions,
     generation: i64,
@@ -627,9 +627,9 @@ async fn run_scan(
         // Prefer EPUB metadata, then MOBI, then AZW3.
         let mut files = files;
         files.sort_by_key(|f| match f.format {
-            libris_core::FileFormat::Epub => 0,
-            libris_core::FileFormat::Mobi => 1,
-            libris_core::FileFormat::Azw3 => 2,
+            lgl_core::FileFormat::Epub => 0,
+            lgl_core::FileFormat::Mobi => 1,
+            lgl_core::FileFormat::Azw3 => 2,
         });
         // Recheck: an identical file may have been committed earlier in this
         // same scan (different sibling group, same bytes).
@@ -925,7 +925,7 @@ async fn store_cover(
     cache_dir: &Path,
     book_id: i64,
     file_id: i64,
-    cover: &libris_formats::Cover,
+    cover: &lgl_formats::Cover,
     rep: &mut ScanReport,
 ) -> Result<(), ScanError> {
     let hex = blake3::hash(&cover.bytes).to_hex().to_string();
@@ -997,12 +997,12 @@ async fn create_book_with_files(
 }
 
 // Re-exported for the CLI.
-pub use libris_storage::CollectionRow;
+pub use lgl_storage::CollectionRow;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libris_core::CollectionMode;
+    use lgl_core::CollectionMode;
 
     fn test_opts(cache: &Path) -> ScanOptions {
         ScanOptions {

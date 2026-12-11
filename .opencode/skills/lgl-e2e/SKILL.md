@@ -2,22 +2,22 @@
 description: Live two-user verification of server behavior with scripted curl (auth, isolation, SSE suppression).
 ---
 
-# libris-e2e
+# lgl-e2e
 
 Use for any task that changes runtime behavior. Build both binaries
-first (`cargo build -p libris-server -p libris-cli`), then run ONE
+first (`cargo build -p lgl-server -p lgl-cli`), then run ONE
 scripted pass — no interactive probing.
 
 ## Setup (loopback, throwaway dirs)
 
 ```sh
-B=./target/debug/libris
+B=./target/debug/lgl
 D=$(mktemp -d)/data
 echo -n "alicepw12345" | $B --data-dir $D user add alice --admin --password-stdin
 echo -n "bobpw1234567"  | $B --data-dir $D user add bob --password-stdin
 # collections + sharing per your task, then scan
 printf 'bind_addr = "127.0.0.1:18XXX"\ndata_dir = "%s"\n' "$D" > /tmp/e2e/config.toml
-./target/debug/libris-server --config /tmp/e2e/config.toml &
+./target/debug/lgl-server --config /tmp/e2e/config.toml &
 ```
 
 Log in as both users, storing cookies in separate jars
