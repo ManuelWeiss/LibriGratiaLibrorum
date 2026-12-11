@@ -347,6 +347,14 @@ a {
   margin-top: 1rem;
 }
 
+.bulk-bar {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  margin: 0 0 1rem;
+}
+
 .shelf-card h3 {
   margin: 0 0 0.25rem;
 }

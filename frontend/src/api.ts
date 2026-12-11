@@ -484,6 +484,7 @@ export interface Api {
   getShelf(uuid: string): Promise<ShelfDetailDto>;
   deleteShelf(uuid: string): Promise<void>;
   addShelfBook(shelfUuid: string, bookUuid: string): Promise<void>;
+  addShelfBooks(shelfUuid: string, bookUuids: string[]): Promise<void>;
   removeShelfBook(shelfUuid: string, bookUuid: string): Promise<void>;
   listMissing(limit: number, offset: number): Promise<MissingResponse>;
   listDuplicates(limit: number, offset: number): Promise<DuplicatesResponse>;
@@ -530,6 +531,9 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
     },
     addShelfBook: async (shelfUuid, bookUuid) => {
       await requestJson(hooks, `/api/v1/shelves/${encodeURIComponent(shelfUuid)}/books`, { method: "POST", body: JSON.stringify({ book_uuid: bookUuid }) }, () => true, "$");
+    },
+    addShelfBooks: async (shelfUuid, bookUuids) => {
+      await requestJson(hooks, `/api/v1/shelves/${encodeURIComponent(shelfUuid)}/books/batch`, { method: "POST", body: JSON.stringify({ book_uuids: bookUuids }) }, () => true, "$");
     },
     removeShelfBook: async (shelfUuid, bookUuid) => {
       await requestJson(hooks, `/api/v1/shelves/${encodeURIComponent(shelfUuid)}/books/${encodeURIComponent(bookUuid)}`, { method: "DELETE" }, () => true, "$");
