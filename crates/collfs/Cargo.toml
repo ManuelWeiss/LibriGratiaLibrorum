@@ -1,5 +1,5 @@
 [package]
-name = "libris-collfs"
+name = "lgl-collfs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

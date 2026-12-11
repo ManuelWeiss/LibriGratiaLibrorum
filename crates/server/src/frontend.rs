@@ -23,7 +23,7 @@
 //! - `index.html` references only same-origin module scripts and
 //!   stylesheets (never inline), so the global CSP
 //!   `default-src 'self'; frame-ancestors 'none'` permits the app.
-//!   The browser sends the `libris_session` HttpOnly cookie only — the
+//!   The browser sends the `lgl_session` HttpOnly cookie only — the
 //!   frontend never stores credentials (plan §10.2).
 //!
 //! Building the UI: `npm --prefix frontend ci && npm --prefix frontend
@@ -173,9 +173,9 @@ mod tests {
         (dir, app)
     }
 
-    async fn db_app() -> (tempfile::TempDir, libris_storage::Db, axum::Router) {
+    async fn db_app() -> (tempfile::TempDir, lgl_storage::Db, axum::Router) {
         let dir = tempfile::tempdir().unwrap();
-        let db = libris_storage::Db::open(&dir.path().join("db.sqlite"))
+        let db = lgl_storage::Db::open(&dir.path().join("db.sqlite"))
             .await
             .unwrap();
         let state = AppState::with_db(dir.path().to_path_buf(), db.clone(), true);
@@ -184,8 +184,8 @@ mod tests {
         (dir, db, app)
     }
 
-    async fn seed_user(db: &libris_storage::Db, username: &str, password: &str) {
-        let hash = libris_auth::hash_password(password).unwrap();
+    async fn seed_user(db: &lgl_storage::Db, username: &str, password: &str) {
+        let hash = lgl_auth::hash_password(password).unwrap();
         db.create_user(username, None, &hash, "user").await.unwrap();
     }
 
@@ -244,7 +244,7 @@ mod tests {
         );
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("id=\"app\""), "placeholder/built marker");
-        assert!(text.contains("LibrisGratiaLibris"), "app title");
+        assert!(text.contains("Libri gratia librorum"), "app title");
         assert_app_headers(&headers);
     }
 

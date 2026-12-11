@@ -483,9 +483,9 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cpufeatures"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
+checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
@@ -1024,9 +1024,9 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hybrid-array"
-version = "0.4.15"
+version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
 ]
@@ -1369,22 +1369,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
-name = "libc"
-version = "0.2.191"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "libredox"
-version = "0.1.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "libris-api"
+name = "lgl-api"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1393,13 +1378,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-auth"
+name = "lgl-auth"
 version = "0.1.0"
 dependencies = [
  "argon2",
  "hex",
- "libris-core",
- "libris-storage",
+ "lgl-core",
+ "lgl-storage",
  "password-hash",
  "rand",
  "serde",
@@ -1414,14 +1399,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-calibre"
+name = "lgl-calibre"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "libris-core",
- "libris-formats",
- "libris-scanner",
- "libris-storage",
+ "lgl-core",
+ "lgl-formats",
+ "lgl-scanner",
+ "lgl-storage",
  "serde",
  "serde_json",
  "sqlx",
@@ -1432,18 +1417,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-cli"
+name = "lgl-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "libris-auth",
- "libris-calibre",
- "libris-core",
- "libris-formats",
- "libris-jobs",
- "libris-scanner",
- "libris-storage",
+ "lgl-auth",
+ "lgl-calibre",
+ "lgl-core",
+ "lgl-formats",
+ "lgl-jobs",
+ "lgl-scanner",
+ "lgl-storage",
  "serde_json",
  "sqlx",
  "tempfile",
@@ -1452,7 +1437,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-collfs"
+name = "lgl-collfs"
 version = "0.1.0"
 dependencies = [
  "rustix",
@@ -1462,7 +1447,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-core"
+name = "lgl-core"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1472,7 +1457,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-formats"
+name = "lgl-formats"
 version = "0.1.0"
 dependencies = [
  "ammonia",
@@ -1485,10 +1470,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-jobs"
+name = "lgl-jobs"
 version = "0.1.0"
 dependencies = [
- "libris-storage",
+ "lgl-storage",
  "serde",
  "serde_json",
  "tempfile",
@@ -1497,16 +1482,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-scanner"
+name = "lgl-scanner"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "ignore",
- "libris-collfs",
- "libris-core",
- "libris-formats",
- "libris-storage",
+ "lgl-collfs",
+ "lgl-core",
+ "lgl-formats",
+ "lgl-storage",
  "notify",
  "notify-debouncer-mini",
  "proptest",
@@ -1519,7 +1504,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-server"
+name = "lgl-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1529,13 +1514,13 @@ dependencies = [
  "futures-core",
  "http-body-util",
  "jsonschema",
- "libris-api",
- "libris-auth",
- "libris-calibre",
- "libris-collfs",
- "libris-core",
- "libris-formats",
- "libris-storage",
+ "lgl-api",
+ "lgl-auth",
+ "lgl-calibre",
+ "lgl-collfs",
+ "lgl-core",
+ "lgl-formats",
+ "lgl-storage",
  "rust-embed",
  "serde",
  "serde_json",
@@ -1552,10 +1537,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "libris-storage"
+name = "lgl-storage"
 version = "0.1.0"
 dependencies = [
- "libris-core",
+ "lgl-core",
  "serde",
  "serde_json",
  "sqlx",
@@ -1563,6 +1548,21 @@ dependencies = [
  "thiserror",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "libc"
+version = "0.2.191"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libredox"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -2091,9 +2091,9 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom 0.4.4",
@@ -2407,9 +2407,9 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "siphasher"
-version = "1.0.4"
+version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "slab"

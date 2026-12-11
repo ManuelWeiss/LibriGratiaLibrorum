@@ -63,7 +63,7 @@
 //! collections with real on-disk files (downloads stream from the
 //! opened fd), a content-addressed cover cache, shared-author books
 //! for facet post-filter assertions, and tokens/sessions created
-//! through the same `libris-auth`/storage APIs the product uses.
+//! through the same `lgl-auth`/storage APIs the product uses.
 //!
 //! ## Mutation proof
 //!
@@ -79,7 +79,7 @@ use axum::{
     body::to_bytes,
     http::{HeaderMap, StatusCode, header},
 };
-use libris_core::CollectionMode;
+use lgl_core::CollectionMode;
 use std::net::SocketAddr;
 use tower::ServiceExt;
 use utoipa::OpenApi;
@@ -415,9 +415,9 @@ fn temp_app() -> (tempfile::TempDir, Router) {
     (dir, app)
 }
 
-async fn db_app(https_enforced: bool) -> (tempfile::TempDir, libris_storage::Db, Router) {
+async fn db_app(https_enforced: bool) -> (tempfile::TempDir, lgl_storage::Db, Router) {
     let dir = tempfile::tempdir().unwrap();
-    let db = libris_storage::Db::open(&dir.path().join("db.sqlite"))
+    let db = lgl_storage::Db::open(&dir.path().join("db.sqlite"))
         .await
         .unwrap();
     let state = AppState::with_db(dir.path().to_path_buf(), db.clone(), https_enforced);
@@ -427,12 +427,12 @@ async fn db_app(https_enforced: bool) -> (tempfile::TempDir, libris_storage::Db,
 }
 
 async fn seed_user(
-    db: &libris_storage::Db,
+    db: &lgl_storage::Db,
     username: &str,
     password: &str,
     role: &str,
-) -> libris_storage::UserRow {
-    let hash = libris_auth::hash_password(password).unwrap();
+) -> lgl_storage::UserRow {
+    let hash = lgl_auth::hash_password(password).unwrap();
     db.create_user(username, None, &hash, role).await.unwrap()
 }
 
@@ -475,7 +475,7 @@ fn png_bytes() -> Vec<u8> {
 
 struct Fx {
     _dir: tempfile::TempDir,
-    db: libris_storage::Db,
+    db: lgl_storage::Db,
     app: Router,
     alice_cookie: String,
     bob_cookie: String,
@@ -529,13 +529,13 @@ async fn fixture() -> Fx {
     let zed = db.ensure_author("Zed Author").await.unwrap();
 
     async fn add_book(
-        db: &libris_storage::Db,
+        db: &lgl_storage::Db,
         title: &str,
         coll_id: i64,
         rel: &str,
         root: &std::path::Path,
         author_id: i64,
-    ) -> (libris_storage::BookRow, libris_storage::BookFileRow) {
+    ) -> (lgl_storage::BookRow, lgl_storage::BookFileRow) {
         let book = db
             .insert_book(title, &title.to_lowercase(), None, None, None, None, None)
             .await
@@ -600,12 +600,12 @@ async fn fixture() -> Fx {
 }
 
 async fn seed_token(
-    db: &libris_storage::Db,
+    db: &lgl_storage::Db,
     user_id: i64,
     scopes: &str,
     expires_at: Option<&str>,
-) -> (libris_storage::TokenRow, String) {
-    let (presented, prefix, token_hash) = libris_auth::mint_token();
+) -> (lgl_storage::TokenRow, String) {
+    let (presented, prefix, token_hash) = lgl_auth::mint_token();
     let row = db
         .create_token(user_id, "test", &prefix, &token_hash, scopes, expires_at)
         .await
@@ -633,7 +633,7 @@ async fn readyz_contract() {
     // Ready: real db on disk → 200 Health (schema-valid).
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("db.sqlite");
-    let db = libris_storage::Db::open(&db_path).await.unwrap();
+    let db = lgl_storage::Db::open(&db_path).await.unwrap();
     db.checkpoint().await.unwrap();
     drop(db);
     let app = build_router(AppState::new(dir.path().to_path_buf()));
@@ -677,7 +677,7 @@ async fn login_contract() {
         .unwrap()
         .to_string();
     for flag in [
-        "libris_session=",
+        "lgl_session=",
         "HttpOnly",
         "SameSite=Lax",
         "Path=/",
@@ -1772,7 +1772,7 @@ async fn openapi_spec_contract() {
     assert!(
         spec["info"]["title"]
             .as_str()
-            .is_some_and(|t| t.contains("Libris")),
+            .is_some_and(|t| t.contains("Libri")),
         "info.title: {:?}",
         spec["info"]
     );
@@ -2085,11 +2085,11 @@ async fn authz_unauthenticated_identical_across_failure_reasons() {
     let (_write_row, write_only) = seed_token(&fx.db, bob.id, r#"["write"]"#, None).await;
     // Expired session (raw material, like `app::tests`).
     let alice = fx.db.get_user_by_name("alice").await.unwrap();
-    let secret = libris_auth::mint_session_secret();
+    let secret = lgl_auth::mint_session_secret();
     fx.db
         .create_session(
-            &libris_auth::hash_session_secret(&secret),
-            &libris_auth::session_prefix(&secret),
+            &lgl_auth::hash_session_secret(&secret),
+            &lgl_auth::session_prefix(&secret),
             alice.id,
             "2000-01-01",
             "2099-01-01",
@@ -2097,7 +2097,7 @@ async fn authz_unauthenticated_identical_across_failure_reasons() {
         )
         .await
         .unwrap();
-    let expired_cookie = format!("libris_session={secret}");
+    let expired_cookie = format!("lgl_session={secret}");
     // Disabled owner's valid-before-disable token.
     let (_row, disabled_token) = seed_token(&fx.db, disabled.id, r#"["read"]"#, None).await;
 
@@ -2110,7 +2110,7 @@ async fn authz_unauthenticated_identical_across_failure_reasons() {
     // No credential, dead cookie, expired session cookie.
     for (label, cookie) in [
         ("no credential", None),
-        ("dead cookie", Some("libris_session=deadbeefdeadbeef")),
+        ("dead cookie", Some("lgl_session=deadbeefdeadbeef")),
         ("expired session", Some(expired_cookie.as_str())),
     ] {
         let (s, h, b) = get_with_cookie(fx.app.clone(), "/api/v1/auth/me", cookie).await;
@@ -2119,7 +2119,7 @@ async fn authz_unauthenticated_identical_across_failure_reasons() {
     }
     // Tokens: garbage, expired, revoked, write-only (out of scope).
     for (label, token) in [
-        ("garbage token", format!("libris_{}", "0".repeat(64))),
+        ("garbage token", format!("lgl_{}", "0".repeat(64))),
         ("expired token", expired),
         ("revoked token", revoked),
         ("write-only token (out of scope)", write_only),
@@ -2179,7 +2179,7 @@ async fn authz_unauthenticated_identical_across_failure_reasons() {
         "GET",
         "/api/v1/auth/me",
         Some(&fx.bob_cookie),
-        Some(&format!("Bearer libris_{}", "0".repeat(64))),
+        Some(&format!("Bearer lgl_{}", "0".repeat(64))),
         None,
     )
     .await;

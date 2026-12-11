@@ -1,5 +1,5 @@
 [package]
-name = "libris-scanner"
+name = "lgl-scanner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,10 +12,10 @@ thiserror.workspace = true
 blake3.workspace = true
 ignore.workspace = true
 unicode-normalization.workspace = true
-libris-core.workspace = true
-libris-collfs.workspace = true
-libris-formats.workspace = true
-libris-storage.workspace = true
+lgl-core.workspace = true
+lgl-collfs.workspace = true
+lgl-formats.workspace = true
+lgl-storage.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 notify.workspace = true

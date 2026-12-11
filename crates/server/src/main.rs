@@ -12,8 +12,8 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "libris-server",
-    about = "LibrisGratiaLibris server (Phase 3: health, auth sessions, authz-filtered reads)"
+    name = "lgl-server",
+    about = "Libri gratia librorum server (Phase 3: health, auth sessions, authz-filtered reads)"
 )]
 struct Args {
     /// Path to TOML config file.
@@ -43,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     std::fs::create_dir_all(&cfg.data_dir)?;
-    let db = libris_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
+    let db = lgl_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
     let state = app::AppState::with_db_and_basic(
         cfg.data_dir.clone(),
         db,

@@ -630,6 +630,37 @@ none had to be left out (see below).
   backing, so all three landed. Non-goals untouched: shelf sharing,
   merge/split, outbox retention/webhooks, UI tests — still open (see Next).
 
+## Phase 3 — Rename to Libri gratia librorum (`lgl-*`) (landed, `opencode/rename-lgl`)
+
+Pure rename, no behaviour change. Display phrase `Libri gratia librorum`
+(was the incorrect Latin `LibrisGratiaLibris` / `Libris Gratia Libris`),
+technical prefix `lgl`.
+
+| Surface | Now |
+|---|---|
+| Crates/binaries | `lgl-core`, `lgl-collfs`, `lgl-formats`, `lgl-storage`, `lgl-scanner`, `lgl-jobs`, `lgl-auth`, `lgl-api`, `lgl-server`, `lgl-cli`, `lgl-calibre`; binaries `lgl` (CLI) + `lgl-server`; image `lgl:latest`; compose service/container `lgl`, volume `lgl-data`, container user `lgl` |
+| Env | `LGL_BIND_ADDR`, `LGL_DATA_DIR`, `LGL_BASE_URL`, `LGL_READER_BASE_URL` (old `LIBRIS_*` ignored — no fallback). Migration note in `docs/deployment.md` |
+| Wire identifiers | Session cookie `lgl_session`, API-token prefix `lgl_`, OPDS realm `lgl`, feed URN `urn:opds:navigation:lgl`, titles `Libri library` — existing sessions/tokens no longer authenticate (note in `docs/deployment.md`) |
+| Skills | `libris-gates`/`libris-drill`/`libris-e2e` → `lgl-gates`/`lgl-drill`/`lgl-e2e` (dirs + contents) |
+| Unchanged | GitHub repo name + git history + this file's merged-work entries (owner renames the repo separately); `CONTRACT_MAP` and all routes |
+
+### Verification
+
+- 166 tests passing (suite's own lines): api 2, auth 7, calibre 6, cli 8,
+  collfs 11, core 2, formats 13, jobs 4, scanner 19, server 84, storage 10 —
+  identical to the pre-rename counts; zero clippy warnings, fmt clean.
+  Only rename fallout: the watcher's temp-name fixture now uses the new
+  marker spelling (`Book.LGL-TMP-1`); no code changed.
+- Native `scripts/backup-restore-drill.sh` green (`DRILL GREEN`).
+- `docker build -t lgl:latest .` green; `--check-config` prints `config
+  ok: bind=127.0.0.1:8080 data_dir=/data`; `/healthz` 200,
+  `GET /` serves the app with `<title>Libri gratia librorum</title>`;
+  compose example validates.
+- `grep -ri libris` remainder: STATUS history (this file's older entries),
+  the migration note's old-name references in `docs/deployment.md`, and the
+  GitHub repo/dir name (`repository` field, README clone block,
+  `housekeeping.md` paths) — repo rename is the owner's separate step.
+
 ## Deferred
 
 - `cargo-fuzz` harness (needs nightly toolchain); hostile-input unit tests

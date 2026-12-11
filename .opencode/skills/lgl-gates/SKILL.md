@@ -1,8 +1,8 @@
 ---
-description: Run the LibrisGratiaLibris acceptance gates and interpret the results.
+description: Run the Libri gratia librorum acceptance gates and interpret the results.
 ---
 
-# libris-gates
+# lgl-gates
 
 Run all three, in this order. All must pass before any commit or
 final report.

@@ -1,4 +1,4 @@
-# LibrisGratiaLibris — agent instructions
+# Libri gratia librorum — agent instructions
 
 Rust workspace (edition 2024, `unsafe_code = forbid` everywhere).
 New dependencies go through the workspace `Cargo.toml`, never a bare
@@ -18,7 +18,7 @@ crate version. Read `docs/implementation-plan.md` §7 (authz matrix),
 
 ## Acceptance gates (every task, no exceptions)
 
-Follow the `libris-gates` skill. In short:
+Follow the `lgl-gates` skill. In short:
 
 ```sh
 cargo fmt --check
@@ -27,7 +27,7 @@ cargo test --workspace
 ```
 
 All three must be green, plus the manual live check from the
-`libris-e2e` skill where your task changes runtime behavior.
+`lgl-e2e` skill where your task changes runtime behavior.
 
 ## Security invariants (plan §7)
 

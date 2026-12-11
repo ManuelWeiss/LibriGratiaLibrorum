@@ -2,10 +2,10 @@
 //!
 //! - `GET /healthz`: liveness, no DB touch.
 //! - `GET /readyz`: opens `data_dir/db.sqlite` read-only via
-//!   [`libris_storage::Db::open_read_only`] + `integrity_check`.
+//!   [`lgl_storage::Db::open_read_only`] + `integrity_check`.
 //! - `GET /openapi.json`: utoipa OpenAPI scaffold.
 //! - `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`,
-//!   `GET /api/v1/auth/me`: opaque cookie sessions (see `libris-auth`).
+//!   `GET /api/v1/auth/me`: opaque cookie sessions (see `lgl-auth`).
 //! - `GET /api/v1/collections`, `GET /api/v1/books`: authz-filtered reads.
 //! - `GET /api/v1/books/{uuid}`, `.../files/{file_id}/download`,
 //!   `GET /api/v1/books/{uuid}/cover`: per-object reads behind the same
@@ -38,7 +38,7 @@
 //! `read` (from [`authenticated_user`]) plus `write`.
 //!
 //! Authentication on protected routes is either the session cookie or an
-//! `Authorization: Bearer libris_...` API token (see
+//! `Authorization: Bearer lgl_...` API token (see
 //! [`authenticated_user`]); a presented `Authorization` header always
 //! takes precedence over the cookie, and any non-Bearer/malformed value
 //! fails closed as 401 (never a silent cookie fallback).
@@ -63,7 +63,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
-use libris_api::{ApiError, Health, ProblemDetails};
+use lgl_api::{ApiError, Health, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -73,7 +73,7 @@ use std::time::{Duration, Instant};
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
-const SESSION_COOKIE: &str = "libris_session";
+const SESSION_COOKIE: &str = "lgl_session";
 const SESSION_COOKIE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 const MAX_LOGIN_ATTEMPTS: u32 = 5;
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);
@@ -208,7 +208,7 @@ pub(crate) fn account_key(username: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub data_dir: PathBuf,
-    pub(crate) db: Option<libris_storage::Db>,
+    pub(crate) db: Option<lgl_storage::Db>,
     pub(crate) https_enforced: bool,
     /// Explicit, loud opt-in for HTTP Basic over plain HTTP on a trusted
     /// LAN (`allow_basic_over_http_lan` in config). OPDS Basic is allowed
@@ -233,13 +233,13 @@ impl AppState {
     }
 
     #[allow(dead_code)]
-    pub fn with_db(data_dir: PathBuf, db: libris_storage::Db, https_enforced: bool) -> Self {
+    pub fn with_db(data_dir: PathBuf, db: lgl_storage::Db, https_enforced: bool) -> Self {
         Self::with_db_and_basic(data_dir, db, https_enforced, false)
     }
 
     pub fn with_db_and_basic(
         data_dir: PathBuf,
-        db: libris_storage::Db,
+        db: lgl_storage::Db,
         https_enforced: bool,
         allow_basic_over_http_lan: bool,
     ) -> Self {
@@ -539,7 +539,7 @@ pub struct BulkEditResponse {
 
 #[derive(Debug, Clone, OpenApi)]
 #[openapi(
-    info(title = "LibrisGratiaLibris API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy)"),
+    info(title = "Libri gratia librorum API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy)"),
     paths(
         healthz, readyz,
         login, logout, me,
@@ -660,7 +660,7 @@ fn not_editable_response() -> Response {
 /// State-changing routes: a presented bearer token must carry the
 /// `write` scope (sessions carry full rights). Fails with the identical
 /// 401 as every other token failure, never a distinct write error.
-fn require_write_scope(ctx: &libris_auth::AuthnContext) -> Result<(), Response> {
+fn require_write_scope(ctx: &lgl_auth::AuthnContext) -> Result<(), Response> {
     match &ctx.token_scopes {
         None => Ok(()),
         Some(scopes) if scopes.iter().any(|s| s == "write") => Ok(()),
@@ -711,7 +711,7 @@ async fn healthz() -> Json<Health> {
 )]
 async fn readyz(State(state): State<AppState>) -> Response {
     let db_path = state.data_dir.join("db.sqlite");
-    match libris_storage::Db::open_read_only(&db_path).await {
+    match lgl_storage::Db::open_read_only(&db_path).await {
         Ok(db) => match db.integrity_check().await {
             Ok(check) if check == "ok" => Json(Health::default()).into_response(),
             Ok(other) => {
@@ -816,7 +816,7 @@ fn presented_credential(headers: &HeaderMap) -> PresentedCredential {
 }
 
 /// Authenticate a protected route: session cookie **or**
-/// `Authorization: Bearer libris_...` (verified by `libris-auth`:
+/// `Authorization: Bearer lgl_...` (verified by `lgl-auth`:
 /// prefix+hash at rest, expiry, immediate-revoke, throttled
 /// `last_used_at`). Bearer scope may only narrow the owner's rights:
 /// a token without the `read` scope is out of scope here and fails as
@@ -827,17 +827,17 @@ fn presented_credential(headers: &HeaderMap) -> PresentedCredential {
 pub(crate) async fn authenticated_user(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<libris_auth::AuthnContext, Response> {
+) -> Result<lgl_auth::AuthnContext, Response> {
     let presented = match presented_credential(headers) {
         PresentedCredential::None | PresentedCredential::Malformed => {
             return Err(unauthenticated());
         }
-        PresentedCredential::Session(secret) => libris_auth::Presented::SessionCookie(secret),
-        PresentedCredential::Bearer(token) => libris_auth::Presented::BearerToken(token),
+        PresentedCredential::Session(secret) => lgl_auth::Presented::SessionCookie(secret),
+        PresentedCredential::Bearer(token) => lgl_auth::Presented::BearerToken(token),
     };
-    let is_bearer = matches!(presented, libris_auth::Presented::BearerToken(_));
+    let is_bearer = matches!(presented, lgl_auth::Presented::BearerToken(_));
     let db = state.db.as_ref().ok_or_else(db_unavailable)?;
-    let authz = libris_auth::DbAuthz::new(db.clone());
+    let authz = lgl_auth::DbAuthz::new(db.clone());
     match authz.authenticate(presented).await {
         Ok(ctx) => {
             let in_scope = match &ctx.token_scopes {
@@ -855,10 +855,10 @@ pub(crate) async fn authenticated_user(
         // indistinguishable over HTTP: no account-state enumeration.
         // A token row with corrupt scopes (`InvalidInput`) is an
         // invalid token, not a server error: fail closed as 401.
-        Err(libris_auth::AuthError::InvalidCredentials | libris_auth::AuthError::Disabled) => {
+        Err(lgl_auth::AuthError::InvalidCredentials | lgl_auth::AuthError::Disabled) => {
             Err(unauthenticated())
         }
-        Err(libris_auth::AuthError::InvalidInput(_)) if is_bearer => Err(unauthenticated()),
+        Err(lgl_auth::AuthError::InvalidInput(_)) if is_bearer => Err(unauthenticated()),
         Err(e) => {
             tracing::warn!(error = %e, "authentication failed");
             Err(internal_error())
@@ -868,7 +868,7 @@ pub(crate) async fn authenticated_user(
 
 async fn current_user_body(
     state: &AppState,
-    ctx: &libris_auth::AuthnContext,
+    ctx: &lgl_auth::AuthnContext,
 ) -> Result<CurrentUser, Response> {
     let db = state.db.as_ref().ok_or_else(db_unavailable)?;
     let row = db.get_user(ctx.user_id).await.map_err(|e| {
@@ -876,8 +876,8 @@ async fn current_user_body(
         internal_error()
     })?;
     let role = match ctx.role {
-        libris_auth::Role::Admin => "admin",
-        libris_auth::Role::User => "user",
+        lgl_auth::Role::Admin => "admin",
+        lgl_auth::Role::User => "user",
     };
     Ok(CurrentUser {
         username: ctx.username.clone(),
@@ -937,9 +937,9 @@ async fn login(
         Some(db) => db,
         None => return db_unavailable(),
     };
-    let authz = libris_auth::DbAuthz::new(db.clone());
+    let authz = lgl_auth::DbAuthz::new(db.clone());
     let ctx = match authz
-        .authenticate(libris_auth::Presented::Basic {
+        .authenticate(lgl_auth::Presented::Basic {
             username: req.username.clone(),
             password: req.password.clone(),
         })
@@ -948,7 +948,7 @@ async fn login(
         Ok(ctx) => ctx,
         // Unknown user, wrong password, and disabled accounts share one
         // generic failure (dummy verify inside `auth` keeps timing similar).
-        Err(libris_auth::AuthError::InvalidCredentials | libris_auth::AuthError::Disabled) => {
+        Err(lgl_auth::AuthError::InvalidCredentials | lgl_auth::AuthError::Disabled) => {
             state.login_guard.record_failure(&ip, &account);
             return problem(
                 StatusCode::UNAUTHORIZED,
@@ -963,14 +963,14 @@ async fn login(
     };
     // Rotate on login: destroy any session this client already presented.
     if let Some(old) = session_secret(&headers) {
-        let _ = libris_auth::delete_session_by_secret(db, &old).await;
+        let _ = lgl_auth::delete_session_by_secret(db, &old).await;
     }
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let secret =
-        match libris_auth::create_session_for_user(db, ctx.user_id, user_agent.as_deref()).await {
+        match lgl_auth::create_session_for_user(db, ctx.user_id, user_agent.as_deref()).await {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(error = %e, "session creation failed");
@@ -981,7 +981,7 @@ async fn login(
     let user = match current_user_body(&state, &ctx).await {
         Ok(u) => u,
         Err(resp) => {
-            let _ = libris_auth::delete_session_by_secret(db, &secret).await;
+            let _ = lgl_auth::delete_session_by_secret(db, &secret).await;
             return resp;
         }
     };
@@ -1006,7 +1006,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     // Logout is a protected route: any valid credential authenticates it.
     // A session cookie is destroyed server-side; a bearer token has no
     // session to destroy, so logout is a no-op for it and the token
-    // stays valid (revocation is owned by `libris token`, CLI).
+    // stays valid (revocation is owned by `lgl token`, CLI).
     if let Err(resp) = authenticated_user(&state, &headers).await {
         return resp;
     }
@@ -1020,7 +1020,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
             Some(db) => db,
             None => return db_unavailable(),
         };
-        if let Err(e) = libris_auth::delete_session_by_secret(db, &secret).await {
+        if let Err(e) = lgl_auth::delete_session_by_secret(db, &secret).await {
             tracing::warn!(error = %e, "session deletion failed");
             return internal_error();
         }
@@ -1059,7 +1059,7 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     get,
     path = "/api/v1/collections",
     tag = "collections",
-    description = "Collections visible to the caller. The `libris_session` cookie is required. The server filesystem root is never exposed.",
+    description = "Collections visible to the caller. The `lgl_session` cookie is required. The server filesystem root is never exposed.",
     responses(
         (status = 200, description = "Visible collections", body = Vec<CollectionDto>),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json")
@@ -1171,7 +1171,7 @@ async fn list_books(
     .into_response()
 }
 
-fn book_dto(r: libris_storage::VisibleBookRow) -> BookDto {
+fn book_dto(r: lgl_storage::VisibleBookRow) -> BookDto {
     BookDto {
         uuid: r.uuid,
         title: r.title,
@@ -1191,7 +1191,7 @@ fn book_dto(r: libris_storage::VisibleBookRow) -> BookDto {
 /// multi-author edit round-trips deterministically), tags by name,
 /// and identifiers as a scheme → value map.
 async fn detail_relations(
-    db: &libris_storage::Db,
+    db: &lgl_storage::Db,
     book_id: i64,
 ) -> Result<
     (
@@ -1303,16 +1303,16 @@ async fn book_detail(
     .into_response()
 }
 
-/// MIME sniffed from the file's own bytes via `libris-formats` handler
+/// MIME sniffed from the file's own bytes via `lgl-formats` handler
 /// probes (never the extension, never stored metadata). Unknown content
 /// is served as `application/octet-stream` (with `nosniff` + attachment
 /// the client cannot be tricked into rendering it as anything else).
 fn sniff_download_mime(head: &[u8]) -> &'static str {
-    use libris_formats::FormatHandler as _;
-    let limits = libris_formats::ParseLimits::default();
-    if libris_formats::epub::EpubHandler::new(limits.clone()).probe(head) {
+    use lgl_formats::FormatHandler as _;
+    let limits = lgl_formats::ParseLimits::default();
+    if lgl_formats::epub::EpubHandler::new(limits.clone()).probe(head) {
         "application/epub+zip"
-    } else if libris_formats::mobi::MobiHandler::new(limits).probe(head) {
+    } else if lgl_formats::mobi::MobiHandler::new(limits).probe(head) {
         "application/x-mobipocket-ebook"
     } else {
         "application/octet-stream"
@@ -1350,7 +1350,7 @@ struct FdChunkStream {
 }
 
 impl FdChunkStream {
-    fn spawn(mut file: libris_collfs::OpenedFile, total: u64) -> Self {
+    fn spawn(mut file: lgl_collfs::OpenedFile, total: u64) -> Self {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         std::thread::spawn(move || {
             use std::io::Read as _;
@@ -1431,7 +1431,7 @@ async fn download_book_file(
     };
     // One open, descriptor-relative to the collection root. Everything
     // below reads this fd; the path is never re-resolved.
-    let fs = match libris_collfs::open_collection(
+    let fs = match lgl_collfs::open_collection(
         std::path::Path::new(&row.root_path),
         row.follow_symlinks,
     ) {
@@ -1441,7 +1441,7 @@ async fn download_book_file(
             return file_unavailable();
         }
     };
-    let mut opened = match fs.open_read(&libris_collfs::RelativePath {
+    let mut opened = match fs.open_read(&lgl_collfs::RelativePath {
         raw: row.rel_path_raw.clone(),
         norm: row.rel_path_norm.clone(),
     }) {
@@ -1644,7 +1644,7 @@ async fn search_books(
             snippet: r.snippet,
         })
         .collect();
-    let facet = |v: Vec<libris_storage::FacetCount>| {
+    let facet = |v: Vec<lgl_storage::FacetCount>| {
         v.into_iter()
             .map(|f| FacetCountDto {
                 name: f.name,
@@ -2065,7 +2065,7 @@ async fn add_shelf_book(
         .add_book_to_shelf(ctx.user_id, ctx.is_admin(), &uuid, book_uuid)
         .await
     {
-        Ok(libris_storage::ShelfBookAdd::Added) => StatusCode::NO_CONTENT.into_response(),
+        Ok(lgl_storage::ShelfBookAdd::Added) => StatusCode::NO_CONTENT.into_response(),
         Ok(_) => not_found_response(),
         Err(e) => {
             tracing::warn!(error = %e, "shelf add-book failed");
@@ -2182,8 +2182,8 @@ fn normalize_identifiers(
 }
 
 fn merged_patch(
-    detail: &libris_storage::VisibleBookRow,
-    raw: &libris_storage::BookRow,
+    detail: &lgl_storage::VisibleBookRow,
+    raw: &lgl_storage::BookRow,
     patch: &BookPatch,
 ) -> MergedBook {
     let title = match &patch.title {
@@ -2191,7 +2191,7 @@ fn merged_patch(
         None => detail.title.clone(),
     };
     let title_sort = if patch.title.is_some() {
-        libris_formats::sort_key(&title)
+        lgl_formats::sort_key(&title)
     } else {
         detail.title_sort.clone()
     };
@@ -2248,10 +2248,7 @@ fn merged_patch(
 }
 
 impl MergedBook {
-    async fn apply(
-        &self,
-        tx: &mut libris_storage::Tx<'_>,
-    ) -> Result<(), libris_storage::StorageError> {
+    async fn apply(&self, tx: &mut lgl_storage::Tx<'_>) -> Result<(), lgl_storage::StorageError> {
         tx.patch_book_metadata(
             self.id,
             &self.title,
@@ -2327,7 +2324,7 @@ fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
     if patched_field_names(patch).is_empty() {
         return Err(invalid());
     }
-    let max = libris_formats::ParseLimits::default().max_field_len;
+    let max = lgl_formats::ParseLimits::default().max_field_len;
     let check_str = |v: &str| -> Result<(), Response> {
         if v.len() > max || v.contains('\0') {
             Err(invalid())
@@ -2404,7 +2401,7 @@ fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
 /// the importer exactly (e.g. `series_index` is also locked by `series`,
 /// and editing `title` also rewrites the derived `title_sort`).
 fn patch_touches_locked(patch: &BookPatch, locked: &std::collections::HashSet<String>) -> bool {
-    use libris_calibre::is_locked_field;
+    use lgl_calibre::is_locked_field;
     if patch.title.is_some()
         && (is_locked_field(locked, &["title"]) || is_locked_field(locked, &["title_sort", "sort"]))
     {
@@ -2460,8 +2457,8 @@ fn patch_touches_locked(patch: &BookPatch, locked: &std::collections::HashSet<St
 /// Locked check, failing closed on a corrupt lock shape: an unreadable
 /// lock list must never widen what an edit may overwrite. The importer
 /// skips such books; edits refuse them.
-fn locked_check(patch: &BookPatch, raw: &libris_storage::BookRow) -> Result<(), Response> {
-    let locked = match libris_calibre::locked_field_names(&raw.metadata_locked_json) {
+fn locked_check(patch: &BookPatch, raw: &lgl_storage::BookRow) -> Result<(), Response> {
+    let locked = match lgl_calibre::locked_field_names(&raw.metadata_locked_json) {
         Ok(set) => set,
         Err(e) => {
             tracing::warn!(error = %e, book_id = raw.id, "unreadable metadata lock; edit refused");
@@ -2478,18 +2475,11 @@ fn locked_check(patch: &BookPatch, raw: &libris_storage::BookRow) -> Result<(), 
 /// (callers answer 404 single / 422 bulk); `writable=false` means
 /// visible but read-only (403 single / 422 bulk).
 async fn load_for_edit(
-    db: &libris_storage::Db,
+    db: &lgl_storage::Db,
     user_id: i64,
     is_admin: bool,
     book_uuid: &str,
-) -> Result<
-    Option<(
-        libris_storage::VisibleBookRow,
-        libris_storage::BookRow,
-        bool,
-    )>,
-    Response,
-> {
+) -> Result<Option<(lgl_storage::VisibleBookRow, lgl_storage::BookRow, bool)>, Response> {
     let detail = match db.visible_book_detail(user_id, is_admin, book_uuid).await {
         Ok(Some(d)) => d,
         Ok(None) => return Ok(None),
@@ -2719,7 +2709,7 @@ async fn bulk_edit_book(
     };
     // Phase 1: visibility + write for every book, before any locked
     // check (locked status of an invisible book must never leak).
-    let mut loaded: Vec<(libris_storage::VisibleBookRow, libris_storage::BookRow)> = Vec::new();
+    let mut loaded: Vec<(lgl_storage::VisibleBookRow, lgl_storage::BookRow)> = Vec::new();
     for uuid in &uuids {
         let entry = match load_for_edit(db, ctx.user_id, ctx.is_admin(), uuid).await {
             Ok(v) => v,
@@ -2921,7 +2911,7 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use axum::extract::connect_info::MockConnectInfo;
-    use libris_core::CollectionMode;
+    use lgl_core::CollectionMode;
     use std::net::SocketAddr;
     use tower::ServiceExt;
 
@@ -3110,9 +3100,9 @@ mod tests {
         (dir, app)
     }
 
-    async fn db_app(https_enforced: bool) -> (tempfile::TempDir, libris_storage::Db, Router) {
+    async fn db_app(https_enforced: bool) -> (tempfile::TempDir, lgl_storage::Db, Router) {
         let dir = tempfile::tempdir().unwrap();
-        let db = libris_storage::Db::open(&dir.path().join("db.sqlite"))
+        let db = lgl_storage::Db::open(&dir.path().join("db.sqlite"))
             .await
             .unwrap();
         let state = AppState::with_db(dir.path().to_path_buf(), db.clone(), https_enforced);
@@ -3122,12 +3112,12 @@ mod tests {
     }
 
     async fn seed_user(
-        db: &libris_storage::Db,
+        db: &lgl_storage::Db,
         username: &str,
         password: &str,
         role: &str,
-    ) -> libris_storage::UserRow {
-        let hash = libris_auth::hash_password(password).unwrap();
+    ) -> lgl_storage::UserRow {
+        let hash = lgl_auth::hash_password(password).unwrap();
         db.create_user(username, None, &hash, role).await.unwrap()
     }
 
@@ -3168,7 +3158,7 @@ mod tests {
     async fn readyz_200_on_good_data_dir() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("db.sqlite");
-        let db = libris_storage::Db::open(&db_path).await.unwrap();
+        let db = lgl_storage::Db::open(&db_path).await.unwrap();
         db.checkpoint().await.unwrap();
         drop(db);
 
@@ -3227,7 +3217,7 @@ mod tests {
     #[tokio::test]
     async fn hsts_only_when_https_enforced() {
         let dir = tempfile::tempdir().unwrap();
-        let db = libris_storage::Db::open(&dir.path().join("db.sqlite"))
+        let db = lgl_storage::Db::open(&dir.path().join("db.sqlite"))
             .await
             .unwrap();
         let app = build_router(AppState::with_db(
@@ -3243,7 +3233,7 @@ mod tests {
             Some("max-age=31536000; includeSubDomains")
         );
         let dir2 = tempfile::tempdir().unwrap();
-        let db2 = libris_storage::Db::open(&dir2.path().join("db.sqlite"))
+        let db2 = lgl_storage::Db::open(&dir2.path().join("db.sqlite"))
             .await
             .unwrap();
         let app2 = build_router(AppState::with_db(dir2.path().to_path_buf(), db2, false));
@@ -3334,7 +3324,7 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .unwrap();
         assert!(
-            set_cookie.starts_with("libris_session="),
+            set_cookie.starts_with("lgl_session="),
             "cookie name: {set_cookie}"
         );
         assert!(set_cookie.contains("HttpOnly"), "HttpOnly: {set_cookie}");
@@ -3475,7 +3465,7 @@ mod tests {
                 Some("application/problem+json")
             );
             let (s2, _, _) =
-                get_with_cookie(app.clone(), uri, Some("libris_session=deadbeefdeadbeef")).await;
+                get_with_cookie(app.clone(), uri, Some("lgl_session=deadbeefdeadbeef")).await;
             assert_eq!(s2, StatusCode::UNAUTHORIZED, "{uri} with bad cookie");
         }
         // Logout without a cookie is 401 as well.
@@ -3487,10 +3477,10 @@ mod tests {
     async fn expired_session_is_401() {
         let (_dir, db, app) = db_app(true).await;
         let user = seed_user(&db, "alice", "correct-horse-123", "user").await;
-        let secret = libris_auth::mint_session_secret();
+        let secret = lgl_auth::mint_session_secret();
         db.create_session(
-            &libris_auth::hash_session_secret(&secret),
-            &libris_auth::session_prefix(&secret),
+            &lgl_auth::hash_session_secret(&secret),
+            &lgl_auth::session_prefix(&secret),
             user.id,
             "2000-01-01",
             "2099-01-01",
@@ -3498,7 +3488,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let cookie = format!("libris_session={secret}");
+        let cookie = format!("lgl_session={secret}");
         let (s, _, _) = get_with_cookie(app, "/api/v1/auth/me", Some(&cookie)).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
     }
@@ -3525,7 +3515,7 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
     }
 
-    async fn library_fixture() -> (tempfile::TempDir, libris_storage::Db, Router) {
+    async fn library_fixture() -> (tempfile::TempDir, lgl_storage::Db, Router) {
         let (dir, db, app) = db_app(true).await;
         let alice = seed_user(&db, "alice", "alice-password-123", "user").await;
         let bob = seed_user(&db, "bob", "bob-password-123", "user").await;
@@ -3830,7 +3820,7 @@ mod tests {
 
     struct FileFixture {
         _dir: tempfile::TempDir,
-        db: libris_storage::Db,
+        db: lgl_storage::Db,
         app: Router,
         alice_cookie: String,
         bob_cookie: String,
@@ -3887,7 +3877,7 @@ mod tests {
 
         #[allow(clippy::too_many_arguments)]
         async fn add_book(
-            db: &libris_storage::Db,
+            db: &lgl_storage::Db,
             title: &str,
             coll_id: i64,
             rel: &str,
@@ -3895,7 +3885,7 @@ mod tests {
             bytes: &[u8],
             root: &std::path::Path,
             write_disk: bool,
-        ) -> (libris_storage::BookRow, libris_storage::BookFileRow) {
+        ) -> (lgl_storage::BookRow, lgl_storage::BookFileRow) {
             let book = db
                 .insert_book(title, &title.to_lowercase(), None, None, None, None, None)
                 .await
@@ -4098,12 +4088,12 @@ mod tests {
     }
 
     async fn seed_token(
-        db: &libris_storage::Db,
+        db: &lgl_storage::Db,
         user_id: i64,
         scopes: &str,
         expires_at: Option<&str>,
-    ) -> (libris_storage::TokenRow, String) {
-        let (presented, prefix, token_hash) = libris_auth::mint_token();
+    ) -> (lgl_storage::TokenRow, String) {
+        let (presented, prefix, token_hash) = lgl_auth::mint_token();
         let row = db
             .create_token(user_id, "test", &prefix, &token_hash, scopes, expires_at)
             .await
@@ -4572,13 +4562,13 @@ mod tests {
         let (revoked_row, revoked) = seed_token(&fx.db, bob.id, r#"["read"]"#, None).await;
         fx.db.revoke_token(revoked_row.id).await.unwrap();
         let (_write_row, write_only) = seed_token(&fx.db, bob.id, r#"["write"]"#, None).await;
-        let garbage = format!("libris_{}", "0".repeat(64));
+        let garbage = format!("lgl_{}", "0".repeat(64));
 
         // Reference: the cookie failure shape.
         let (s0, _, ref_body) = get_with_cookie(
             fx.app.clone(),
             "/api/v1/auth/me",
-            Some("libris_session=deadbeef"),
+            Some("lgl_session=deadbeef"),
         )
         .await;
         assert_eq!(s0, StatusCode::UNAUTHORIZED);
@@ -4621,7 +4611,7 @@ mod tests {
             fx.app.clone(),
             "/api/v1/auth/me",
             Some(&fx.bob_cookie),
-            Some(&format!("libris_{}", "0".repeat(64))),
+            Some(&format!("lgl_{}", "0".repeat(64))),
         )
         .await;
         assert_eq!(
@@ -4665,7 +4655,7 @@ mod tests {
 
     struct MatrixFixture {
         _dir: tempfile::TempDir,
-        db: libris_storage::Db,
+        db: lgl_storage::Db,
         app: Router,
         alice_cookie: String,
         bob_cookie: String,
@@ -4712,13 +4702,13 @@ mod tests {
         let zed = db.ensure_author("Zed Author").await.unwrap();
 
         async fn add(
-            db: &libris_storage::Db,
+            db: &lgl_storage::Db,
             title: &str,
             coll_id: i64,
             author_id: Option<i64>,
             fingerprint: &str,
             hash: Option<&str>,
-        ) -> (libris_storage::BookRow, libris_storage::BookFileRow) {
+        ) -> (lgl_storage::BookRow, lgl_storage::BookFileRow) {
             let book = db
                 .insert_book(title, &title.to_lowercase(), None, None, None, None, None)
                 .await
@@ -5763,7 +5753,7 @@ mod tests {
             .to_string()
     }
 
-    async fn outbox_max(db: &libris_storage::Db) -> i64 {
+    async fn outbox_max(db: &lgl_storage::Db) -> i64 {
         sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(id), 0) FROM outbox")
             .fetch_one(db.pool())
             .await
@@ -5864,7 +5854,7 @@ mod tests {
             Some("application/opensearchdescription+xml")
         );
         let text = String::from_utf8_lossy(&body).into_owned();
-        assert!(text.contains("<ShortName>Libris</ShortName>"), "{text}");
+        assert!(text.contains("<ShortName>Libri</ShortName>"), "{text}");
         assert!(text.contains("/api/v1/search?q={searchTerms}"), "{text}");
         // Unauthenticated OpenSearch is the same 401 + challenge as the feeds.
         let (s, h, _) = get_with_cookie(fx.app.clone(), "/opds/opensearch.xml", None).await;

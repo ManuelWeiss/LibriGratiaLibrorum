@@ -37,7 +37,7 @@ pub fn idempotency_key(kind: JobKind, target: &str) -> String {
 
 // ---- worker (Phase 2) ----
 
-use libris_storage::{Db, JobRow, StorageError};
+use lgl_storage::{Db, JobRow, StorageError};
 use std::sync::Arc;
 use tokio::sync::Notify;
 

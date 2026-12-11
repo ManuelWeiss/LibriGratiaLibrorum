@@ -1,4 +1,4 @@
-# LibrisGratiaLibris
+# Libri gratia librorum
 
 A modern ebook library management system.
 
@@ -16,16 +16,16 @@ git clone https://github.com/ManuelWeiss/LibrisGratiaLibris.git
 cd LibrisGratiaLibris
 cd frontend && npm ci && npm run build && cd ..  # real SPA; skip for the placeholder page
 cargo build --release
-export LIBRIS_DATA_DIR=~/.libris-data
-./target/release/libris --data-dir $LIBRIS_DATA_DIR user add <name> --admin --password-stdin
-./target/release/libris --data-dir $LIBRIS_DATA_DIR collection-add /path/to/ebooks --name main --mode readonly
-./target/release/libris --data-dir $LIBRIS_DATA_DIR scan main
-LIBRIS_BIND_ADDR=127.0.0.1:8080 ./target/release/libris-server
+export LGL_DATA_DIR=~/.lgl-data
+./target/release/lgl --data-dir $LGL_DATA_DIR user add <name> --admin --password-stdin
+./target/release/lgl --data-dir $LGL_DATA_DIR collection-add /path/to/ebooks --name main --mode readonly
+./target/release/lgl --data-dir $LGL_DATA_DIR scan main
+LGL_BIND_ADDR=127.0.0.1:8080 ./target/release/lgl-server
 ```
 
 Open `http://127.0.0.1:8080` and log in as the user just created.
 There is no default username/password — the first admin is created
-with `libris user add` above (`--password-stdin` reads the password
+with `lgl user add` above (`--password-stdin` reads the password
 without echoing it into shell history; omit `--admin` for a regular
 user). Point `--mode readonly` (the default) at an existing library:
 the server never writes into readonly collections.
@@ -37,12 +37,12 @@ With Docker Compose (see `docker-compose.example.yml` and
 cp config.example.toml config.toml  # adjust as needed
 docker compose up -d --build
 # Create the first admin inside the container's /data:
-echo "secret-password" | docker compose run --rm --entrypoint libris libris \
+echo "secret-password" | docker compose run --rm --entrypoint lgl lgl \
   --data-dir /data user add <name> --admin --password-stdin
 # Then register + scan a mounted collection the same way:
-docker compose run --rm --entrypoint libris libris --data-dir /data \
+docker compose run --rm --entrypoint lgl lgl --data-dir /data \
   collection-add /collections/main --name main --mode readonly
-docker compose run --rm --entrypoint libris libris --data-dir /data scan main
+docker compose run --rm --entrypoint lgl lgl --data-dir /data scan main
 ```
 
 Then open the published port and log in as the created user.
