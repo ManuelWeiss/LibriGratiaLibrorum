@@ -768,3 +768,58 @@ field. Same routes — `CONTRACT_MAP` unchanged.
   contracts by hand; the batch client call shape matches the endpoints
   verified live above. A real-bundle build + browser pass of the bulk
   bar remains the one unverified surface.
+
+## Phase 3 — Display-fallback leftovers (landed, `opencode/display-leftovers`)
+
+Follow-up to the filename-fallback slice, closing its two leftovers
+(scanner stem, `displayTitle` everywhere). No scanner backfill, no
+schema/route change — `CONTRACT_MAP` unchanged.
+
+| Surface | Behaviour |
+|---|---|
+| Scanner stem (`crates/scanner/src/lib.rs`) | A metadata-less EPUB's stored title is now the **basename stem**: `stem_of(file_basename(raw))` at both fallback sites (new-file parse + changed-file refresh) via a new `file_basename` helper — `sub/no-metadata.epub` stores `no-metadata`, not `sub/no-metadata`. Sibling grouping already used the basename stem and is unchanged. No rescan/backfill migration (see Left as-is) |
+| Frontend `shelves.ts` / `missing.ts` / `duplicates.ts` (`ui.displayTitle`) | `title \|\| file_name \|\| "Untitled"` now covers the shelf-detail book table + its add-search results, the missing-books list, and the duplicate-group tables. Missing/duplicates items carry `filename` (basename, never a path) instead of `file_name`, so they call `displayTitle({ title, file_name: filename })`; shelf books are full `BookDto`s and pass straight through. Also fixed the library grid checkbox `aria-label`, which still copied raw `book.title` |
+| OPDS acquisition (`crates/server/src/opds.rs`) | `<dc:title>` for a book with an empty stored title emits the first readable file's basename (never a path, via `book_file_name` — the same helper as the REST `file_name`, now `pub(crate)`), else `Untitled`; non-empty titles unchanged |
+
+### Verification
+
+- 169 tests passing (suite's own lines): api 2, auth 7, calibre 6,
+  cli 8, collfs 11, core 2, formats 13, jobs 4, scanner 20 (19 + **1
+  new** `metadata_less_file_in_subdirectory_stores_bare_stem_title`),
+  server 86, storage 10; zero clippy warnings, fmt clean. Server count
+  note: STATUS said 85, but this tree runs 86 and this slice adds no
+  server test functions (test-attribute counts identical to HEAD) —
+  the 85 was stale by one.
+- Scanner regression test: blank-OPF EPUB at `sub/no-metadata.epub`
+  scans `added=1` and the stored `books.title` is exactly
+  `no-metadata`.
+- Contract: `opds_acquisition_contract` extended in place — seeds a
+  title-less book with raw path `sub/untitled-book.epub` and asserts
+  `<dc:title>untitled-book.epub</dc:title>`, no `<dc:title></dc:title>`,
+  no `<dc:title>sub/` path leak. Same routes, `CONTRACT_MAP`
+  unchanged. Missing/duplicates/shelf DTOs are unchanged (the stored
+  title stays raw; the fallback is client-side), so the existing
+  assertions already cover the inputs the views render from.
+- Live run (CLI users/collection + scanned EPUBs, alice admin):
+  scan 1 `added=4`; stored titles `'Titled Book'` + `'no-metadata'`
+  (bare stem, via sqlite3 query). After `UPDATE books SET
+  title=''` (legacy empty-title simulation): OPDS entry
+  `<dc:title>no-metadata.epub</dc:title>` (basename only, no path);
+  books list `{"title":"","file_name":"no-metadata.epub"}`; missing
+  `{"title":"Titled Book","filename":"gone.epub"}`; duplicates group
+  `copy.epub`/`titled.epub`; shelf add 204 + detail
+  `{"book_count":1,"title":"","file_name":"no-metadata.epub"}` (the
+  inputs `displayTitle` renders as `no-metadata.epub`).
+- Frontend build note: no Node toolchain in this environment, so
+  `tsc`/`vite build` could not be run; the edits are one-line
+  `displayTitle` routes whose argument shapes match the live DTOs
+  above (`BookDto.file_name`; missing/duplicates adapt `filename`).
+  A real-bundle build + browser pass of these views remains the one
+  unverified surface.
+- Left as-is (explicit, no backfill): DBs scanned before this slice
+  keep directory-prefixed titles like `sub/no-metadata` until the
+  file changes and is re-scanned — the fallbacks only kick in for
+  empty titles, so old prefixed stems keep showing as stored. A
+  one-time `UPDATE` backfill or rescan is the operator's call, not
+  this slice.
+

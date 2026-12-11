@@ -3,7 +3,7 @@
 
 import { describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, emptyState, errorBanner, h, loading } from "../ui.js";
+import { clear, displayTitle, emptyState, errorBanner, h, loading } from "../ui.js";
 
 const PAGE_SIZE = 50;
 
@@ -28,7 +28,7 @@ export async function renderMissing(host: HTMLElement, ctx: ViewCtx): Promise<vo
       for (const item of page.items) {
         const titleLink = document.createElement("a");
         titleLink.href = `/books/${encodeURIComponent(item.book_uuid)}`;
-        titleLink.textContent = item.title;
+        titleLink.textContent = displayTitle({ title: item.title, file_name: item.filename });
         titleLink.dataset.route = "";
         tbody.append(
           h(
