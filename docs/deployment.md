@@ -1,8 +1,12 @@
 # Deployment (Docker)
 
-Backend-only image for `libris-server` + `libris` CLI. The SPA lands
-separately: the image builds and runs fully without any frontend assets
-(frontend slot documented in `Dockerfile` header).
+Image for `libris-server` + `libris` CLI with the embedded SPA. The
+frontend stage builds the real app (`npm ci && npm run build` on
+`node:22-bookworm-slim`) and the Rust build embeds the resulting
+`dist/` via `rust-embed` (see `Dockerfile` header) — no separate
+frontend volume or runtime asset copy is needed; `GET /` serves the
+app and client routes fall back to `index.html` from the binary
+itself.
 
 ## Build
 
@@ -10,8 +14,12 @@ separately: the image builds and runs fully without any frontend assets
 docker build -t librisgratialibris:latest .
 ```
 
-Multi-stage: `cargo build --release --locked` on `rust:1-bookworm`, then a
-`debian:bookworm-slim` runtime containing only the two binaries
+Multi-stage: frontend (`npm ci && npm run build` on
+`node:22-bookworm-slim`) → `cargo build --release --locked` on
+`rust:1-bookworm` (the builder copies the built `dist/` to
+`frontend/dist` before `cargo build` so `rust-embed` embeds the real
+app, not the committed placeholder), then a `debian:bookworm-slim`
+runtime containing only the two binaries
 (`/usr/local/bin/libris`, `/usr/local/bin/libris-server`),
 `ca-certificates`, and `curl` (used by the `HEALTHCHECK`).
 
@@ -101,6 +109,8 @@ docker run --rm -v libris-data:/data \
 
 ## Health + logs
 
+- `GET /` serves the embedded SPA (`text/html` + hashed `/assets/*`;
+  client routes fall back to `index.html`); `/api/*` stays JSON-only.
 - `HEALTHCHECK` (in-image): `curl -fsS http://127.0.0.1:8080/healthz`
   — `GET /healthz` is liveness-only (no DB touch). Inspect with
   `docker ps --format '{{.Status}}'` / `docker inspect`.

@@ -168,10 +168,10 @@ impl futures_core::Stream for ChannelStream {
     get,
     path = "/api/v1/events",
     tag = "events",
-    description = "Server-Sent Events (`text/event-stream`): polled fan-out over the transactional outbox, filtered per subscriber so only events about books/collections the caller may read are delivered. Send `Last-Event-ID: <outbox id>` to replay recent events; without it (or with a stale id) only new events arrive and the client resyncs via REST. Heartbeat comments keep proxies alive; connections close after 30 minutes. Non-JSON stream — documented path, no JSON schema.",
+    description = "Server-Sent Events (`text/event-stream`): polled fan-out over the transactional outbox, filtered per subscriber so only events about books/collections the caller may read are delivered. Send `Last-Event-ID: <outbox id>` to replay recent events; without it (or with a stale id) only new events arrive and the client resyncs via REST. Heartbeat comments keep proxies alive; connections close after 30 minutes. Non-JSON stream — documented path, no JSON schema. Example frame: `id: 1 / event: book.metadata_edited / data: {\"book_uuid\":\"...\"}`.",
     responses(
-        (status = 200, description = "Event stream (text/event-stream)", body = String),
-        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails)
+        (status = 200, description = "Event stream", body = String, content_type = "text/event-stream", example = json!("id: 1\nevent: book.metadata_edited\ndata: {}\n\n")),
+        (status = 401, description = "Authentication required", body = libris_api::ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) -> Response {
