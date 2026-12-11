@@ -11,7 +11,7 @@ final report.
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-jscpd crates --silent --min-lines 10 --min-tokens 50 --threshold 5
+jscpd crates frontend/src --silent --min-lines 10 --min-tokens 50 --threshold 5
 ```
 
 ## What green means
