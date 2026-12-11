@@ -4,7 +4,7 @@
 
 import { ApiProblemError, describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
+import { clear, displayTitle, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
 
 export async function renderShelves(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   clear(host);
@@ -129,7 +129,12 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
           })();
         });
         addResults.append(
-          h("div", { class: "inline-form" }, h("span", {}, `${hit.title}${hit.authors ? ` — ${hit.authors}` : ""}`), addBtn),
+          h(
+            "div",
+            { class: "inline-form" },
+            h("span", {}, `${displayTitle(hit)}${hit.authors ? ` — ${hit.authors}` : ""}`),
+            addBtn,
+          ),
         );
       }
     } catch (error) {
@@ -169,7 +174,7 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
         for (const book of shelf.books) {
           const titleLink = document.createElement("a");
           titleLink.href = `/books/${encodeURIComponent(book.uuid)}`;
-          titleLink.textContent = book.title;
+          titleLink.textContent = displayTitle(book);
           titleLink.dataset.route = "";
           const removeBtn = h("button", { type: "button", class: "btn" }, "Remove");
           removeBtn.addEventListener("click", () => {

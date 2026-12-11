@@ -1288,7 +1288,7 @@ pub(crate) fn file_basename(rel_path_raw: &str) -> &str {
 /// file's raw path: basename only (the raw path is never exposed), or
 /// `None` when the caller can read no file (or the stored name is
 /// empty, which the scanner never writes).
-fn book_file_name(first_file_rel_path_raw: Option<&str>) -> Option<String> {
+pub(crate) fn book_file_name(first_file_rel_path_raw: Option<&str>) -> Option<String> {
     first_file_rel_path_raw
         .map(file_basename)
         .map(str::to_string)

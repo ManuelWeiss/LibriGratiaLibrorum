@@ -27,7 +27,7 @@ function selectionCheckbox(
   const input = document.createElement("input");
   input.type = "checkbox";
   input.checked = selected.has(book.uuid);
-  input.setAttribute("aria-label", `Select ${book.title}`);
+  input.setAttribute("aria-label", `Select ${displayTitle(book)}`);
   input.addEventListener("change", () => {
     if (input.checked) {
       selected.add(book.uuid);
