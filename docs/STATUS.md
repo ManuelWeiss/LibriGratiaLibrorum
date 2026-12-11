@@ -665,3 +665,43 @@ technical prefix `lgl`.
 
 - `cargo-fuzz` harness (needs nightly toolchain); hostile-input unit tests
   cover the same payloads meanwhile.
+
+## Phase 3 — Bulk add-to-shelf (batch endpoint + multi-select UI) (landed, `opencode/shelf-batch-add`)
+
+| Surface | Behaviour |
+|---|---|
+| `POST /api/v1/shelves/{uuid}/books/batch` (`{book_uuids: [...]}`) | All-or-nothing batch add, single transactional storage method (`Db::add_books_to_shelf` → `Tx::add_shelf_books`: every check + insert on one connection, commit only on success, drop-to-rollback otherwise). A foreign/nonexistent shelf is the identical 404 `not_found` as the single-add endpoint (checked first, never 403). Any invisible/nonexistent/hidden book in the batch rejects the whole request 422 `not_addable` (generic detail, never names the failing uuid — the same oracle-free semantics as `POST /api/v1/books/bulk-edit`'s 422 `not_editable`) with zero writes, so a batch cannot probe invisible books. Empty/blank-entry/>100-uuid batches are 400 `invalid_input` (cap checked before de-duplication); uuids are trimmed + de-duplicated; already-present books are no-ops (204, `INSERT OR IGNORE`). Bearer tokens need the `write` scope like every other state-changing route. utoipa path + `ShelfBooksBatchRequest` schema carry an example; response set `204` (+ `400`/`401`/`404`/`422` `problem+json`, mirroring the single-add endpoint) |
+| Spec decision (documented, stricter option) | The task text pairs "invisible/nonexistent book → identical 404" with "any bad uuid ⇒ 422 all-or-nothing (bulk-edit semantics)". A single batch cannot answer both per-book 404 and all-or-nothing atomically, so the batch follows bulk-edit: shelf misses stay byte-identical 404, book misses are the generic 422 (identical for invisible vs nonexistent, no uuid named). The single-add endpoint keeps its per-book 404 unchanged |
+| Frontend (grid + list, `frontend/src/views/library.ts` + `api.ts` `addShelfBooks`) | Checkboxes on cards/rows, page-scoped selection (a `Set` cleared on every re-render — page/query/layout changes never leak selection; no cross-page memory), select-all-on-page toggle with indeterminate state, and a bulk bar (live count + shelf picker from `GET /api/v1/shelves` + Add button) that calls the batch endpoint exactly once in page order. Success clears the selection and banners `Added N books to shelf.`; errors banner the problem detail and keep the selection. Partial states are impossible by API design, so there is no per-book reporting. Reuses `h`/`infoBanner`/`errorBanner`/`inline-form`/`check` helpers + one `.bulk-bar` style; no new deps. Picker failure degrades to a muted note and a disabled Add — browsing never breaks |
+
+### Verification
+
+- 167 tests passing (suite's own lines): api 2, auth 7, calibre 6, cli 8,
+  collfs 11, core 2, formats 13, jobs 4, scanner 19, server 85 (84 existing
+  + **1 new** `contract::shelf_books_batch_contract`), storage 10; zero
+  clippy warnings, fmt clean. New contract test: happy path (2 books →
+  204 empty body, re-read `book_count: 2` in order), idempotent re-add +
+  in-batch duplicate (still 2), all-or-nothing (invisible `bob` book in
+  batch → 422 `not_addable` naming no uuid, re-read `book_count: 0`;
+  nonexistent uuid → byte-identical 422 body, still 0), 404 identity
+  (foreign vs nonexistent shelf byte-identical), 400s (101 uuids, empty,
+  blank entry, unknown field, wrong type), served-spec example present,
+  401; new `CONTRACT_MAP` entry (coverage + wrong-method 405 probes pick
+  the new operation up automatically).
+- Live server run (CLI users/collections/shares + scanned EPUBs): batch
+  `[alice1, alice2]` → 204, re-read `book_count: 2`; idempotent re-add
+  204, still 2; bob's batch `[bob1, alice1]` → 422 `not_addable` with
+  re-read `book_count: 0`; bob on alice's shelf vs nonexistent shelf
+  both 404 `not_found` identical; 101 uuids → 400 `invalid_input`;
+  unauthenticated → 401 `unauthenticated`; `/openapi.json` lists the
+  batch path with responses `204/400/401/404/422` and the request
+  example. (First live pass used the admin alice for the all-or-nothing
+  demo and correctly got 204 — admins see all books — so the demo was
+  rerun as the non-admin bob, above.)
+- Frontend build note: this environment has no Node toolchain, so
+  `tsc --noEmit` / `vite build` could not be run and the embedded SPA
+  check (`GET /`) covers only the committed placeholder page. The new
+  TypeScript was reviewed against the existing `h`/`ViewCtx`/client
+  contracts by hand; the batch client call shape matches the endpoints
+  verified live above. A real-bundle build + browser pass of the bulk
+  bar remains the one unverified surface.
