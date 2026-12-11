@@ -1,11 +1,148 @@
 mod app;
+mod auth;
+mod book_detail;
+mod books;
+mod bulk_edit;
+mod collections;
 mod config;
-// API contract tests over the served OpenAPI spec (see `contract.rs`).
-#[cfg(test)]
-mod contract;
+mod cover;
+mod doc;
+mod download;
+mod dto_auth;
+mod dto_books;
+mod dto_edit;
+mod dto_search;
+mod dto_shelves;
+mod edit;
+mod edit_model;
+mod edit_validate;
+mod errors;
 mod events;
+mod events_filter;
 mod frontend;
+mod health;
+mod listings;
+mod merge;
+mod merge_load;
+mod merge_relations;
+mod merge_resolve;
 mod opds;
+mod opds_acquisition;
+mod opds_feeds;
+mod search;
+mod session;
+mod shelf_books;
+mod shelves;
+mod split;
+mod state;
+
+#[cfg(test)]
+mod test_build;
+#[cfg(test)]
+mod test_extra;
+#[cfg(test)]
+mod test_files;
+#[cfg(test)]
+mod test_library;
+#[cfg(test)]
+mod test_matrix;
+#[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
+mod auth_tests;
+#[cfg(test)]
+mod bearer_tests;
+#[cfg(test)]
+mod bulk_edit_tests;
+#[cfg(test)]
+mod catalog_tests;
+#[cfg(test)]
+mod config_tests;
+#[cfg(test)]
+mod contract_auth_tests;
+#[cfg(test)]
+mod contract_authz_tests;
+#[cfg(test)]
+mod contract_batch_tests;
+#[cfg(test)]
+mod contract_books_tests;
+#[cfg(test)]
+mod contract_bulk_tests;
+#[cfg(test)]
+mod contract_cases;
+#[cfg(test)]
+mod contract_client;
+#[cfg(test)]
+mod contract_counts_tests;
+#[cfg(test)]
+mod contract_edit_tests;
+#[cfg(test)]
+mod contract_events_tests;
+#[cfg(test)]
+mod contract_files_tests;
+#[cfg(test)]
+mod contract_fixtures;
+#[cfg(test)]
+mod contract_health_tests;
+#[cfg(test)]
+mod contract_map;
+#[cfg(test)]
+mod contract_media_tests;
+#[cfg(test)]
+mod contract_merge_tests;
+#[cfg(test)]
+mod contract_negative_tests;
+#[cfg(test)]
+mod contract_notfound_tests;
+#[cfg(test)]
+mod contract_opds_tests;
+#[cfg(test)]
+mod contract_search_tests;
+#[cfg(test)]
+mod contract_shelves_tests;
+#[cfg(test)]
+mod contract_spec;
+#[cfg(test)]
+mod contract_spec_tests;
+#[cfg(test)]
+mod contract_split_tests;
+#[cfg(test)]
+mod cover_tests;
+#[cfg(test)]
+mod detail_tests;
+#[cfg(test)]
+mod download_tests;
+#[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
+mod events_tests;
+#[cfg(test)]
+mod file_name_tests;
+#[cfg(test)]
+mod frontend_tests;
+#[cfg(test)]
+mod health_tests;
+#[cfg(test)]
+mod merge_authz_tests;
+#[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
+mod opds_extra_tests;
+#[cfg(test)]
+mod opds_feed_tests;
+#[cfg(test)]
+mod opds_tests;
+#[cfg(test)]
+mod search_tests;
+#[cfg(test)]
+mod shelves_tests;
+#[cfg(test)]
+mod split_authz_tests;
+#[cfg(test)]
+mod split_tests;
+#[cfg(test)]
+mod sse_tests;
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
@@ -44,7 +181,7 @@ async fn main() -> anyhow::Result<()> {
 
     std::fs::create_dir_all(&cfg.data_dir)?;
     let db = lgl_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
-    let state = app::AppState::with_db_and_basic(
+    let state = state::AppState::with_db_and_basic(
         cfg.data_dir.clone(),
         db,
         cfg.https_enforced,

@@ -1,0 +1,97 @@
+//! Download/cover contract tests.
+
+use axum::http::StatusCode;
+
+use crate::contract_client::*;
+use crate::contract_fixtures::*;
+use crate::contract_spec::*;
+
+#[tokio::test]
+async fn download_contract() {
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let uri = format!(
+        "/api/v1/books/{}/files/{}/download",
+        fx.bob_book_uuid, fx.bob_file_id
+    );
+    let (status, headers, body) = get_with_cookie(fx.app.clone(), &uri, Some(&fx.bob_cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_declared_status(
+        &spec,
+        "get",
+        "/api/v1/books/{uuid}/files/{file_id}/download",
+        status,
+    );
+    // Binary surface: no JSON schema (content types are tightened;
+    // the Vec<u8> placeholder schema remains — see module docs).
+    // MIME is sniffed from content, disposition derived.
+    assert_eq!(
+        content_type(&headers).as_deref(),
+        Some("application/epub+zip")
+    );
+    assert_eq!(
+        headers
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"bob.epub\"")
+    );
+    assert_eq!(
+        headers.get("content-length").and_then(|v| v.to_str().ok()),
+        Some(epub_bytes().len().to_string().as_str())
+    );
+    assert_eq!(body, epub_bytes());
+    assert_security_headers(&headers);
+    // Cross-user download is the identical 404 as detail.
+    let (_, _, detail_404) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/api/v1/books/{}", fx.alice_book_uuid),
+        Some(&fx.bob_cookie),
+    )
+    .await;
+    let (s, h, b) = get_with_cookie(
+        fx.app.clone(),
+        &format!(
+            "/api/v1/books/{}/files/{}/download",
+            fx.alice_book_uuid, fx.alice_file_id
+        ),
+        Some(&fx.bob_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(
+        b, detail_404,
+        "download denial byte-identical to detail 404"
+    );
+    assert_problem(&spec, &h, &b, s);
+    // Unauthenticated is 401.
+    let (s, h, b) = get_with_cookie(fx.app, &uri, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_problem(&spec, &h, &b, s);
+}
+
+#[tokio::test]
+async fn cover_contract() {
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let uri = format!("/api/v1/books/{}/cover", fx.bob_book_uuid);
+    let (status, headers, body) = get_with_cookie(fx.app.clone(), &uri, Some(&fx.bob_cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_declared_status(&spec, "get", "/api/v1/books/{uuid}/cover", status);
+    assert_eq!(content_type(&headers).as_deref(), Some("image/png"));
+    assert_eq!(body, png_bytes());
+    assert_security_headers(&headers);
+    // Coverless/invisible book: identical 404.
+    let (s, h, b) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/api/v1/books/{}/cover", fx.alice_book_uuid),
+        Some(&fx.bob_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "not_found");
+    // Unauthenticated is 401.
+    let (s, h, b) = get_with_cookie(fx.app, &uri, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_problem(&spec, &h, &b, s);
+}
