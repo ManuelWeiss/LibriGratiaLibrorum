@@ -3,6 +3,7 @@
 use axum::http::StatusCode;
 use lgl_core::CollectionMode;
 
+use crate::test_extra::get_json;
 use crate::test_library::library_fixture;
 use crate::test_support::*;
 
@@ -14,10 +15,7 @@ async fn collections_and_books_filtered_per_user() {
     let (bh, _) = login_ok(app.clone(), "bob", "bob-password-123").await;
     let bob_cookie = cookie_from(&bh);
 
-    let (s, _, body) =
-        get_with_cookie(app.clone(), "/api/v1/collections", Some(&alice_cookie)).await;
-    assert_eq!(s, StatusCode::OK);
-    let cols: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let cols = get_json(app.clone(), "/api/v1/collections", Some(&alice_cookie)).await;
     let names: Vec<&str> = cols
         .as_array()
         .unwrap()
@@ -40,9 +38,7 @@ async fn collections_and_books_filtered_per_user() {
         "root_path never exposed"
     );
 
-    let (s, _, body) = get_with_cookie(app.clone(), "/api/v1/collections", Some(&bob_cookie)).await;
-    assert_eq!(s, StatusCode::OK);
-    let cols: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let cols = get_json(app.clone(), "/api/v1/collections", Some(&bob_cookie)).await;
     let names: Vec<&str> = cols
         .as_array()
         .unwrap()
@@ -55,9 +51,7 @@ async fn collections_and_books_filtered_per_user() {
         "bob must not see alice-priv: {cols}"
     );
 
-    let (s, _, body) = get_with_cookie(app.clone(), "/api/v1/books", Some(&alice_cookie)).await;
-    assert_eq!(s, StatusCode::OK);
-    let books: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let books = get_json(app.clone(), "/api/v1/books", Some(&alice_cookie)).await;
     let titles: Vec<&str> = books["items"]
         .as_array()
         .unwrap()
@@ -71,9 +65,7 @@ async fn collections_and_books_filtered_per_user() {
     );
     assert_eq!(books["total"], 2, "post-filter total: {books}");
 
-    let (s, _, body) = get_with_cookie(app.clone(), "/api/v1/books", Some(&bob_cookie)).await;
-    assert_eq!(s, StatusCode::OK);
-    let books: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let books = get_json(app.clone(), "/api/v1/books", Some(&bob_cookie)).await;
     let titles: Vec<&str> = books["items"]
         .as_array()
         .unwrap()
@@ -92,14 +84,9 @@ async fn collections_and_books_filtered_per_user() {
     // Admin sees everything.
     let (admin_h, _) = login_ok(app.clone(), "admin", "admin-password-123").await;
     let admin_cookie = cookie_from(&admin_h);
-    let (s, _, body) =
-        get_with_cookie(app.clone(), "/api/v1/collections", Some(&admin_cookie)).await;
-    assert_eq!(s, StatusCode::OK);
-    let cols: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let cols = get_json(app.clone(), "/api/v1/collections", Some(&admin_cookie)).await;
     assert_eq!(cols.as_array().unwrap().len(), 2, "admin sees all: {cols}");
-    let (s, _, body) = get_with_cookie(app, "/api/v1/books", Some(&admin_cookie)).await;
-    assert_eq!(s, StatusCode::OK);
-    let books: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let books = get_json(app, "/api/v1/books", Some(&admin_cookie)).await;
     assert_eq!(books["total"], 3, "admin total: {books}");
     assert_eq!(books["items"].as_array().unwrap().len(), 3);
 }

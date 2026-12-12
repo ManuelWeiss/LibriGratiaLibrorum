@@ -40,13 +40,15 @@ async fn counts_and_facets_are_post_filter() {
         (&fx.alice_cookie, "Alice Zebra"),
         (&fx.bob_cookie, "Bob Zebra"),
     ] {
-        let (s, _, body) =
-            get_with_cookie(fx.app.clone(), "/api/v1/search?q=Zebra", Some(cookie)).await;
-        assert_eq!(s, StatusCode::OK);
-        assert_valid_response_body(&spec, "get", "/api/v1/search", s, &body);
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["total"], 1, "post-filter search total: {v}");
-        assert_eq!(v["items"][0]["title"], title);
+        let v = crate::test_extra::search_json(fx.app.clone(), "Zebra", Some(cookie)).await;
+        assert_valid_response_body(
+            &spec,
+            "get",
+            "/api/v1/search",
+            StatusCode::OK,
+            &serde_json::to_vec(&v).unwrap(),
+        );
+        crate::test_extra::assert_single_hit(&v, title);
         assert_eq!(
             v["facets"]["authors"][0]["count"], 1,
             "facet counts are post-filter: {v}"
@@ -58,78 +60,24 @@ async fn counts_and_facets_are_post_filter() {
             .fetch_one(fx.db.pool())
             .await
             .unwrap();
-    let zed = fx.db.ensure_author("Zed Author").await.unwrap();
-    let extra = fx
-        .db
-        .insert_book("Zebra Nights", "zebra nights", None, None, None, None, None)
-        .await
-        .unwrap();
-    fx.db.link_author(extra.id, zed, 0).await.unwrap();
-    let raw = format!("{}.epub", extra.uuid);
-    fx.db
-        .insert_file(
-            extra.id,
-            alice_coll_id,
-            &raw,
-            &raw,
-            "epub",
-            10,
-            1,
-            "fp-zn",
-            None,
-        )
-        .await
-        .unwrap();
-    let (s, _, body) = get_with_cookie(
-        fx.app.clone(),
-        "/api/v1/search?q=Zebra",
-        Some(&fx.alice_cookie),
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK);
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    crate::test_extra::add_zebra_nights(&fx.db, alice_coll_id).await;
+    let v = crate::test_extra::search_json(fx.app.clone(), "Zebra", Some(&fx.alice_cookie)).await;
     assert_eq!(v["total"], 2);
     assert_eq!(v["facets"]["authors"][0]["count"], 2);
-    let (s, _, body) = get_with_cookie(
-        fx.app.clone(),
-        "/api/v1/search?q=Zebra",
-        Some(&fx.bob_cookie),
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK);
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let v = crate::test_extra::search_json(fx.app.clone(), "Zebra", Some(&fx.bob_cookie)).await;
     assert_eq!(
         v["total"], 1,
         "bob is unaffected by alice's visible book: {v}"
     );
     // Shelf book_count re-checks visibility: hide the book and the
     // count drops to zero (the membership row still exists).
-    let body = serde_json::json!({"name": "Watch"}).to_string();
-    let (s, _, resp) = send(
+    let shelf_uuid = crate::test_extra::make_shelf(
         fx.app.clone(),
-        "POST",
-        "/api/v1/shelves",
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &fx.alice_cookie,
+        "Watch",
+        &fx.alice_book_uuid,
     )
     .await;
-    assert_eq!(s, StatusCode::CREATED);
-    let shelf_uuid: String = serde_json::from_slice::<serde_json::Value>(&resp).unwrap()["uuid"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let body = serde_json::json!({"book_uuid": fx.alice_book_uuid}).to_string();
-    let (s, _, _) = send(
-        fx.app.clone(),
-        "POST",
-        &format!("/api/v1/shelves/{shelf_uuid}/books"),
-        Some(&fx.alice_cookie),
-        None,
-        Some(&body),
-    )
-    .await;
-    assert_eq!(s, StatusCode::NO_CONTENT);
     let (s, _, body) = get_with_cookie(
         fx.app.clone(),
         &format!("/api/v1/shelves/{shelf_uuid}"),

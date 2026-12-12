@@ -7,10 +7,8 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_edit::{SplitRequest, SplitResponse};
-use crate::errors::{
-    db_unavailable, internal_error, not_editable_response, problem, require_write_scope,
-};
-use crate::session::authenticated_user;
+use crate::errors::{internal_error, json_body, not_editable_response, problem};
+use crate::session::{authenticated_writer, db_ref};
 use crate::state::AppState;
 
 #[utoipa::path(
@@ -33,23 +31,13 @@ pub(crate) async fn split_book(
     Path(uuid): Path<String>,
     body: Result<Json<SplitRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
+    let ctx = match authenticated_writer(&state, &headers).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let Json(req) = match body {
+    let req = match json_body(body, "split body rejected") {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "split body rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid request body",
-            );
-        }
+        Err(resp) => return resp,
     };
     if req.file_ids.is_empty() {
         return problem(
@@ -66,9 +54,9 @@ pub(crate) async fn split_book(
             file_ids.push(id);
         }
     }
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     let detail = match db
         .visible_book_detail(ctx.user_id, ctx.is_admin(), &uuid)

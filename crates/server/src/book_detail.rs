@@ -8,9 +8,59 @@ use lgl_api::ProblemDetails;
 
 use crate::books::{book_dto, file_basename};
 use crate::dto_books::{BookDetailDto, BookFileDto};
-use crate::errors::{db_unavailable, internal_error, not_found_response};
-use crate::session::authenticated_user;
+use crate::errors::{internal_error, not_found_response};
+use crate::session::authenticated_db;
 use crate::state::AppState;
+
+/// Build the `BookDetailDto` response for an already-authorized book
+/// row: readable files + relations + the shared field mapping. The
+/// `files_log` message is the handler-specific warn text for the file
+/// lookup failure (kept per-handler so logs do not change).
+pub(crate) async fn detail_response(
+    db: &lgl_storage::Db,
+    user_id: i64,
+    is_admin: bool,
+    files_log: &'static str,
+    row: lgl_storage::VisibleBookRow,
+) -> Response {
+    let files = match db.visible_book_files(user_id, is_admin, row.id).await {
+        Ok(files) => files,
+        Err(e) => {
+            tracing::warn!(error = %e, "{}", files_log);
+            return internal_error();
+        }
+    };
+    let (authors, tags, identifiers) = match detail_relations(db, row.id).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let book = book_dto(row);
+    Json(BookDetailDto {
+        uuid: book.uuid,
+        title: book.title,
+        title_sort: book.title_sort,
+        series: book.series,
+        series_index: book.series_index,
+        publisher: book.publisher,
+        pubdate: book.pubdate,
+        language: book.language,
+        source_rating: book.source_rating,
+        authors,
+        file_name: book.file_name,
+        tags,
+        identifiers,
+        files: files
+            .into_iter()
+            .map(|f| BookFileDto {
+                id: f.id,
+                filename: file_basename(&f.rel_path_raw).to_string(),
+                format: f.format,
+                size: f.size,
+            })
+            .collect(),
+    })
+    .into_response()
+}
 
 /// Relation values for a detail response: the ordered author list
 /// joined as the legacy `authors` string (position order, so a
@@ -67,13 +117,9 @@ pub(crate) async fn book_detail(
     headers: HeaderMap,
     Path(uuid): Path<String>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db) = match authenticated_db(&state, &headers).await {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     let is_admin = ctx.is_admin();
     let row = match db.visible_book_detail(ctx.user_id, is_admin, &uuid).await {
@@ -84,41 +130,5 @@ pub(crate) async fn book_detail(
             return internal_error();
         }
     };
-    let files = match db.visible_book_files(ctx.user_id, is_admin, row.id).await {
-        Ok(files) => files,
-        Err(e) => {
-            tracing::warn!(error = %e, "book detail files failed");
-            return internal_error();
-        }
-    };
-    let (authors, tags, identifiers) = match detail_relations(db, row.id).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let base = book_dto(row);
-    Json(BookDetailDto {
-        uuid: base.uuid,
-        title: base.title,
-        title_sort: base.title_sort,
-        series: base.series,
-        series_index: base.series_index,
-        publisher: base.publisher,
-        pubdate: base.pubdate,
-        language: base.language,
-        source_rating: base.source_rating,
-        authors,
-        file_name: base.file_name,
-        tags,
-        identifiers,
-        files: files
-            .into_iter()
-            .map(|f| BookFileDto {
-                id: f.id,
-                filename: file_basename(&f.rel_path_raw).to_string(),
-                format: f.format,
-                size: f.size,
-            })
-            .collect(),
-    })
-    .into_response()
+    detail_response(&db, ctx.user_id, is_admin, "book detail files failed", row).await
 }

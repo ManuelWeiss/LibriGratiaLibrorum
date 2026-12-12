@@ -5,8 +5,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
-use crate::errors::{db_unavailable, file_unavailable, internal_error, not_found_response};
-use crate::session::authenticated_user;
+use crate::errors::{file_unavailable, internal_error, not_found_response};
+use crate::session::authenticated_db;
 use crate::state::AppState;
 
 /// Content-addressed cover cache names produced by the scanner:
@@ -38,13 +38,9 @@ pub(crate) async fn book_cover(
     headers: HeaderMap,
     Path(uuid): Path<String>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db) = match authenticated_db(&state, &headers).await {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     let row = match db
         .visible_book_cover(ctx.user_id, ctx.is_admin(), &uuid)

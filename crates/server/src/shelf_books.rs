@@ -7,11 +7,8 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_shelves::{ShelfBookRequest, ShelfBooksBatchRequest};
-use crate::errors::{
-    db_unavailable, internal_error, not_addable_response, not_found_response, problem,
-    require_write_scope,
-};
-use crate::session::authenticated_user;
+use crate::errors::{internal_error, json_body, not_addable_response, not_found_response, problem};
+use crate::session::{authenticated_writer, authenticated_writer_db, db_ref};
 use crate::state::AppState;
 
 /// Hard cap for `POST /api/v1/shelves/{uuid}/books/batch` (same policy
@@ -38,23 +35,13 @@ pub(crate) async fn add_shelf_book(
     Path(uuid): Path<String>,
     body: Result<Json<ShelfBookRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
+    let ctx = match authenticated_writer(&state, &headers).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let Json(req) = match body {
+    let req = match json_body(body, "shelf add-book body rejected") {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "shelf add-book body rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid request body",
-            );
-        }
+        Err(resp) => return resp,
     };
     let book_uuid = req.book_uuid.trim();
     if book_uuid.is_empty() {
@@ -64,9 +51,9 @@ pub(crate) async fn add_shelf_book(
             "book_uuid is required",
         );
     }
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     match db
         .add_book_to_shelf(ctx.user_id, ctx.is_admin(), &uuid, book_uuid)
@@ -102,23 +89,13 @@ pub(crate) async fn add_shelf_books_batch(
     Path(uuid): Path<String>,
     body: Result<Json<ShelfBooksBatchRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
+    let ctx = match authenticated_writer(&state, &headers).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let Json(req) = match body {
+    let req = match json_body(body, "shelf batch-add body rejected") {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "shelf batch-add body rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid request body",
-            );
-        }
+        Err(resp) => return resp,
     };
     if req.book_uuids.is_empty() || req.book_uuids.len() > MAX_SHELF_BATCH {
         return problem(
@@ -143,9 +120,9 @@ pub(crate) async fn add_shelf_books_batch(
             book_uuids.push(trimmed);
         }
     }
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     match db
         .add_books_to_shelf(ctx.user_id, ctx.is_admin(), &uuid, &book_uuids)
@@ -178,16 +155,9 @@ pub(crate) async fn remove_shelf_book(
     headers: HeaderMap,
     Path((uuid, book_uuid)): Path<(String, String)>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db) = match authenticated_writer_db(&state, &headers).await {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     match db
         .remove_book_from_shelf(ctx.user_id, &uuid, &book_uuid)

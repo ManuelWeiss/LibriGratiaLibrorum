@@ -1,78 +1,13 @@
 //! Contract two-user fixture (alice/bob + admin).
 
 use axum::Router;
-use axum::extract::connect_info::MockConnectInfo;
-use axum::http::{HeaderMap, StatusCode, header};
-use lgl_core::CollectionMode;
-use std::net::SocketAddr;
+use axum::http::StatusCode;
 
-use crate::app::build_router;
-use crate::contract_client::{get_with_cookie, send};
-use crate::state::AppState;
-pub(crate) fn temp_app() -> (tempfile::TempDir, Router) {
-    let dir = tempfile::tempdir().unwrap();
-    let app = build_router(AppState::new(dir.path().to_path_buf()));
-    let app = app.layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    (dir, app)
-}
-
-pub(crate) async fn db_app(https_enforced: bool) -> (tempfile::TempDir, lgl_storage::Db, Router) {
-    let dir = tempfile::tempdir().unwrap();
-    let db = lgl_storage::Db::open(&dir.path().join("db.sqlite"))
-        .await
-        .unwrap();
-    let state = AppState::with_db(dir.path().to_path_buf(), db.clone(), https_enforced);
-    let app = build_router(state);
-    let app = app.layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    (dir, db, app)
-}
-
-pub(crate) async fn seed_user(
-    db: &lgl_storage::Db,
-    username: &str,
-    password: &str,
-    role: &str,
-) -> lgl_storage::UserRow {
-    let hash = lgl_auth::hash_password(password).unwrap();
-    db.create_user(username, None, &hash, role).await.unwrap()
-}
-
-pub(crate) fn cookie_from(headers: &HeaderMap) -> String {
-    headers
-        .get(header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-pub(crate) async fn login_ok(app: Router, username: &str, password: &str) -> (HeaderMap, Vec<u8>) {
-    let body = serde_json::json!({"username": username, "password": password}).to_string();
-    let (status, headers, resp) =
-        send(app, "POST", "/api/v1/auth/login", None, None, Some(&body)).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "login ok: {:?}",
-        String::from_utf8_lossy(&resp)
-    );
-    (headers, resp)
-}
-
-pub(crate) fn epub_bytes() -> Vec<u8> {
-    let mut v = vec![0x50, 0x4B, 0x03, 0x04];
-    v.extend_from_slice(b"epub-bytes-here");
-    v.resize(2048, 0xAB);
-    v
-}
-
-pub(crate) fn png_bytes() -> Vec<u8> {
-    let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
-    v.extend_from_slice(b"fake-png-cover-data");
-    v
-}
+use crate::contract_client::send;
+pub(crate) use crate::test_build::{epub_bytes, png_bytes};
+pub(crate) use crate::test_extra::{collection_uuid_via_api as collection_uuid_of, seed_token};
+use crate::test_library::{alice_bob_cookies, seed_library_users, two_private_collections};
+pub(crate) use crate::test_support::{db_app, seed_user, temp_app};
 
 pub(crate) struct Fx {
     pub(crate) _dir: tempfile::TempDir,
@@ -90,39 +25,21 @@ pub(crate) struct Fx {
 
 pub(crate) async fn fixture() -> Fx {
     let (dir, db, app) = db_app(true).await;
-    let alice = seed_user(&db, "alice", "alice-password-123", "user").await;
-    let bob = seed_user(&db, "bob", "bob-password-123", "user").await;
-    seed_user(&db, "admin", "admin-password-123", "admin").await;
+    let (alice, bob, _admin) = seed_library_users(&db).await;
     let alice_root = dir.path().join("lib-alice");
     let bob_root = dir.path().join("lib-bob");
     std::fs::create_dir_all(&alice_root).unwrap();
     std::fs::create_dir_all(&bob_root).unwrap();
-    let alice_coll = db
-        .create_collection(
-            "alice-priv",
-            alice_root.to_str().unwrap(),
-            CollectionMode::Readonly,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-    let bob_coll = db
-        .create_collection(
-            "bob-priv",
-            bob_root.to_str().unwrap(),
-            CollectionMode::Readonly,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-    db.grant_access(alice_coll.id, alice.id, "write", Some("test"))
-        .await
-        .unwrap();
-    db.grant_access(bob_coll.id, bob.id, "read", Some("test"))
-        .await
-        .unwrap();
+    let (alice_coll, bob_coll) = two_private_collections(
+        &db,
+        &alice,
+        &bob,
+        alice_root.to_str().unwrap(),
+        bob_root.to_str().unwrap(),
+        "write",
+        "read",
+    )
+    .await;
     let zed = db.ensure_author("Zed Author").await.unwrap();
 
     async fn add_book(
@@ -177,10 +94,7 @@ pub(crate) async fn fixture() -> Fx {
         .await
         .unwrap();
 
-    let (ah, _) = login_ok(app.clone(), "alice", "alice-password-123").await;
-    let alice_cookie = cookie_from(&ah);
-    let (bh, _) = login_ok(app.clone(), "bob", "bob-password-123").await;
-    let bob_cookie = cookie_from(&bh);
+    let (alice_cookie, bob_cookie) = alice_bob_cookies(app.clone()).await;
     Fx {
         _dir: dir,
         db,
@@ -196,18 +110,25 @@ pub(crate) async fn fixture() -> Fx {
     }
 }
 
-pub(crate) async fn seed_token(
-    db: &lgl_storage::Db,
-    user_id: i64,
-    scopes: &str,
-    expires_at: Option<&str>,
-) -> (lgl_storage::TokenRow, String) {
-    let (presented, prefix, token_hash) = lgl_auth::mint_token();
-    let row = db
-        .create_token(user_id, "test", &prefix, &token_hash, scopes, expires_at)
+/// POST one login attempt; returns status + headers + body.
+pub(crate) async fn login_request(
+    app: Router,
+    username: &str,
+    password: &str,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let body = serde_json::json!({"username": username, "password": password}).to_string();
+    send(app, "POST", "/api/v1/auth/login", None, None, Some(&body)).await
+}
+
+/// Lock `book_id` to the given `metadata_locked_json` value (SQL, the
+/// way the app tests do it).
+pub(crate) async fn lock_book(db: &lgl_storage::Db, book_id: i64, locked_json: &str) {
+    sqlx::query("UPDATE books SET metadata_locked_json = ? WHERE id = ?")
+        .bind(locked_json)
+        .bind(book_id)
+        .execute(db.pool())
         .await
         .unwrap();
-    (row, presented)
 }
 
 pub(crate) async fn create_shelf(app: Router, cookie: &str, name: &str) -> String {
@@ -223,16 +144,6 @@ pub(crate) async fn create_shelf(app: Router, cookie: &str, name: &str) -> Strin
     .await;
     assert_eq!(status, StatusCode::CREATED);
     serde_json::from_slice::<serde_json::Value>(&resp).unwrap()["uuid"]
-        .as_str()
-        .unwrap()
-        .to_string()
-}
-
-pub(crate) async fn collection_uuid_of(app: Router, cookie: &str) -> String {
-    let (s, _, body) = get_with_cookie(app, "/api/v1/collections", Some(cookie)).await;
-    assert_eq!(s, StatusCode::OK);
-    let cols: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    cols.as_array().unwrap()[0]["uuid"]
         .as_str()
         .unwrap()
         .to_string()

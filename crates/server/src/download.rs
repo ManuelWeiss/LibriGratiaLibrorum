@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::books::file_basename;
-use crate::errors::{db_unavailable, file_unavailable, internal_error, not_found_response};
-use crate::session::authenticated_user;
+use crate::errors::{file_unavailable, internal_error, not_found_response};
+use crate::session::{authenticated_user, db_ref};
 use crate::state::AppState;
 
 /// MIME sniffed from the file's own bytes via `lgl-formats` handler
@@ -52,48 +52,33 @@ fn download_filename(rel_path_raw: &str) -> String {
 /// opened snapshot: a later rename/replace/truncate of the path cannot
 /// change what is served (plan section 11). Reading stops at the length
 /// the fd reported when it was opened.
-#[derive(Debug)]
-struct FdChunkStream {
-    rx: tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
-}
-
-impl FdChunkStream {
-    fn spawn(mut file: lgl_collfs::OpenedFile, total: u64) -> Self {
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
-        std::thread::spawn(move || {
-            use std::io::Read as _;
-            let mut remaining = total;
-            let mut buf = vec![0u8; 65536];
-            while remaining > 0 {
-                let want = remaining.min(buf.len() as u64) as usize;
-                match file.read(&mut buf[..want]) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        remaining -= n as u64;
-                        if tx.blocking_send(Ok(buf[..n].to_vec())).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx.blocking_send(Err(e));
+fn spawn_fd_stream(
+    mut file: lgl_collfs::OpenedFile,
+    total: u64,
+) -> crate::channel_stream::ChannelStream<std::io::Error> {
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut remaining = total;
+        let mut buf = vec![0u8; 65536];
+        while remaining > 0 {
+            let want = remaining.min(buf.len() as u64) as usize;
+            match file.read(&mut buf[..want]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    remaining -= n as u64;
+                    if tx.blocking_send(Ok(buf[..n].to_vec())).is_err() {
                         break;
                     }
                 }
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(e));
+                    break;
+                }
             }
-        });
-        Self { rx }
-    }
-}
-
-impl futures_core::Stream for FdChunkStream {
-    type Item = Result<Vec<u8>, std::io::Error>;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        self.rx.poll_recv(cx)
-    }
+        }
+    });
+    crate::channel_stream::ChannelStream { rx }
 }
 
 #[utoipa::path(
@@ -122,9 +107,9 @@ pub(crate) async fn download_book_file(
     let Ok(file_id) = file_id_raw.parse::<i64>() else {
         return not_found_response();
     };
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     let row = match db
         .visible_book_file(ctx.user_id, ctx.is_admin(), &uuid, file_id)
@@ -200,7 +185,7 @@ pub(crate) async fn download_book_file(
     (
         StatusCode::OK,
         headers,
-        Body::from_stream(FdChunkStream::spawn(opened, total)),
+        Body::from_stream(spawn_fd_stream(opened, total)),
     )
         .into_response()
 }

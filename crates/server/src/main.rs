@@ -3,6 +3,7 @@ mod auth;
 mod book_detail;
 mod books;
 mod bulk_edit;
+mod channel_stream;
 mod collections;
 mod config;
 mod cover;
@@ -85,6 +86,8 @@ mod contract_files_tests;
 mod contract_fixtures;
 #[cfg(test)]
 mod contract_health_tests;
+#[cfg(test)]
+mod contract_http;
 #[cfg(test)]
 mod contract_map;
 #[cfg(test)]

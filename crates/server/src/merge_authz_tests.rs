@@ -73,15 +73,12 @@ async fn merge_authz_zero_writes_and_survivor_selection() {
     assert_eq!(v["language"], "en", "rejected merge wrote nothing");
     assert_eq!(outbox_count(&fx.db, "book.merged").await, 0);
     // Bob merging alice's invisible book is the same generic 422.
-    let body =
-        serde_json::json!({"book_uuids": [fx.bob_zebra_uuid, fx.alice_zebra_uuid]}).to_string();
-    let (s, _, _) = send(
+    let body = serde_json::json!({"book_uuids": [fx.bob_zebra_uuid, fx.alice_zebra_uuid]});
+    let (s, _) = crate::test_build::post_json_value(
         fx.app.clone(),
-        "POST",
         "/api/v1/books/merge",
         Some(&fx.bob_cookie),
-        None,
-        Some(&body),
+        &body,
     )
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
@@ -93,14 +90,12 @@ async fn merge_authz_zero_writes_and_survivor_selection() {
             .await
             .unwrap();
     assert_eq!(bob_dups.len(), 2);
-    let body = serde_json::json!({"book_uuids": bob_dups}).to_string();
-    let (s, _, _) = send(
+    let body = serde_json::json!({"book_uuids": bob_dups});
+    let (s, _) = crate::test_build::post_json_value(
         fx.app.clone(),
-        "POST",
         "/api/v1/books/merge",
         Some(&fx.bob_cookie),
-        None,
-        Some(&body),
+        &body,
     )
     .await;
     assert_eq!(
@@ -117,18 +112,15 @@ async fn merge_authz_zero_writes_and_survivor_selection() {
         .execute(fx.db.pool())
         .await
         .unwrap();
-    let body = serde_json::json!({"book_uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid], "into": fx.alice_second_uuid}).to_string();
-    let (s, _, b) = send(
+    let body = serde_json::json!({"book_uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid], "into": fx.alice_second_uuid});
+    let (s, v) = crate::test_build::post_json_value(
         fx.app.clone(),
-        "POST",
         "/api/v1/books/merge",
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &body,
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(v["survivor_uuid"], fx.alice_second_uuid);
     assert_eq!(v["merged_from"], serde_json::json!([fx.alice_zebra_uuid]));
     let v = detail_json(fx.app.clone(), &fx.alice_second_uuid, &fx.alice_cookie).await;

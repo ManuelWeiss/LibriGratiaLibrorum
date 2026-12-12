@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 
 use crate::contract_client::*;
 use crate::contract_fixtures::*;
+use crate::contract_http::*;
 use crate::contract_spec::*;
 
 #[tokio::test]
@@ -59,19 +60,16 @@ async fn merge_contract() {
         .unwrap();
     // Happy merge: default survivor is the first listed uuid; the
     // loser is newer, so its language wins (most-recent rule).
-    let body = serde_json::json!({"book_uuids": [fx.alice_book_uuid, second.uuid]}).to_string();
-    let (status, _, resp) = send(
+    let v = send_json_ok(
+        &spec,
         fx.app.clone(),
-        "POST",
+        "post",
+        "/api/v1/books/merge",
         "/api/v1/books/merge",
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &serde_json::json!({"book_uuids": [fx.alice_book_uuid, second.uuid]}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_valid_response_body(&spec, "post", "/api/v1/books/merge", status, &resp);
-    let v: serde_json::Value = serde_json::from_slice(&resp).unwrap();
     assert_eq!(v["survivor_uuid"], fx.alice_book_uuid);
     assert_eq!(v["merged_from"], serde_json::json!([second.uuid]));
     let (status, _, body) = get_with_cookie(
@@ -95,20 +93,18 @@ async fn merge_contract() {
     assert_eq!(v["title"], "not_found");
     // Repeating the identical merge is the generic 422 (idempotency:
     // zero additional writes — the survivor keeps its merged state).
-    let merge_body =
-        serde_json::json!({"book_uuids": [fx.alice_book_uuid, second.uuid]}).to_string();
-    let (s, h, b) = send(
+    let merge_body = serde_json::json!({"book_uuids": [fx.alice_book_uuid, second.uuid]});
+    send_json_problem(
+        &spec,
         fx.app.clone(),
         "POST",
         "/api/v1/books/merge",
         Some(&fx.alice_cookie),
-        None,
-        Some(&merge_body),
+        &merge_body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
     )
     .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v = assert_problem(&spec, &h, &b, s);
-    assert_eq!(v["title"], "not_editable");
     // Cross-user merge is the same generic 422 (bob's book is invisible
     // to alice), and the survivor is untouched (zero writes, re-read).
     // NOTE: this needs a fresh writable book pair; the survivor above
@@ -140,19 +136,17 @@ async fn merge_contract() {
         )
         .await
         .unwrap();
-    let body = serde_json::json!({"book_uuids": [third.uuid, fx.bob_book_uuid]}).to_string();
-    let (s, h, b) = send(
+    send_json_problem(
+        &spec,
         fx.app.clone(),
         "POST",
         "/api/v1/books/merge",
         Some(&fx.alice_cookie),
-        None,
-        Some(&body),
+        &serde_json::json!({"book_uuids": [third.uuid, fx.bob_book_uuid]}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
     )
     .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    let v = assert_problem(&spec, &h, &b, s);
-    assert_eq!(v["title"], "not_editable");
     let (status, _, body) = get_with_cookie(
         fx.app.clone(),
         &format!("/api/v1/books/{}", third.uuid),
@@ -164,23 +158,22 @@ async fn merge_contract() {
     assert_eq!(v["language"], "en", "rejected merge wrote nothing: {v}");
     // Shape limits are 400.
     for bad in [
-        serde_json::json!({"book_uuids": []}).to_string(),
-        serde_json::json!({"book_uuids": [fx.alice_book_uuid]}).to_string(),
-        serde_json::json!({"book_uuids": vec![fx.alice_book_uuid.clone(); 21]}).to_string(),
-        serde_json::json!({"book_uuids": [fx.alice_book_uuid, third.uuid], "into": fx.bob_book_uuid}).to_string(),
+        serde_json::json!({"book_uuids": []}),
+        serde_json::json!({"book_uuids": [fx.alice_book_uuid]}),
+        serde_json::json!({"book_uuids": vec![fx.alice_book_uuid.clone(); 21]}),
+        serde_json::json!({"book_uuids": [fx.alice_book_uuid, third.uuid], "into": fx.bob_book_uuid}),
     ] {
-        let (s, h, b) = send(
+        send_json_problem(
+            &spec,
             fx.app.clone(),
             "POST",
             "/api/v1/books/merge",
             Some(&fx.alice_cookie),
-            None,
-            Some(&bad),
+            &bad,
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
         )
         .await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
-        let v = assert_problem(&spec, &h, &b, s);
-        assert_eq!(v["title"], "invalid_input");
     }
     // Unauthenticated is 401.
     let body = serde_json::json!({"book_uuids": [fx.alice_book_uuid, third.uuid]}).to_string();

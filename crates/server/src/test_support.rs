@@ -9,23 +9,64 @@ use tower::ServiceExt;
 
 use crate::app::build_router;
 use crate::state::AppState;
-pub(crate) async fn get(app: Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let res = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri(uri)
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+
+/// One in-process request: builds the wire request from the parts the
+/// public wrappers share (method, uri, optional Origin header, cookie,
+/// explicit authorization value, JSON body) and returns status +
+/// headers + body bytes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn on_req(
+    app: Router,
+    method: &str,
+    uri: &str,
+    origin: bool,
+    cookie: Option<&str>,
+    authorization: Option<&str>,
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut b = axum::http::Request::builder().method(method).uri(uri);
+    if origin {
+        b = b.header("Origin", "https://evil.example.com");
+    }
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    if let Some(a) = authorization {
+        b = b.header(header::AUTHORIZATION, a);
+    }
+    if body.is_some() {
+        b = b.header(header::CONTENT_TYPE, "application/json");
+    }
+    let wire = body.map_or_else(axum::body::Body::empty, |s| {
+        axum::body::Body::from(s.to_string())
+    });
+    let res = app.oneshot(b.body(wire).unwrap()).await.unwrap();
     let status = res.status();
     let headers = res.headers().clone();
-    let body = to_bytes(res.into_body(), usize::MAX)
+    let bytes = to_bytes(res.into_body(), usize::MAX)
         .await
         .unwrap()
         .to_vec();
-    (status, headers, body)
+    (status, headers, bytes)
+}
+
+/// [`on_req`] with a synthesized `Bearer` header from the token parts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn oneshot(
+    app: Router,
+    method: &str,
+    uri: &str,
+    origin: bool,
+    cookie: Option<&str>,
+    bearer: Option<&str>,
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let auth = bearer.map(|t| format!("Bearer {t}"));
+    on_req(app, method, uri, origin, cookie, auth.as_deref(), body).await
+}
+
+pub(crate) async fn get(app: Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    oneshot(app, "GET", uri, false, None, None, None).await
 }
 
 pub(crate) async fn get_with_cookie(
@@ -33,21 +74,7 @@ pub(crate) async fn get_with_cookie(
     uri: &str,
     cookie: Option<&str>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut b = axum::http::Request::builder().uri(uri);
-    if let Some(c) = cookie {
-        b = b.header(header::COOKIE, c);
-    }
-    let res = app
-        .oneshot(b.body(axum::body::Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = res.status();
-    let headers = res.headers().clone();
-    let body = to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (status, headers, body)
+    oneshot(app, "GET", uri, false, cookie, None, None).await
 }
 
 pub(crate) async fn get_with_auth(
@@ -56,24 +83,7 @@ pub(crate) async fn get_with_auth(
     cookie: Option<&str>,
     bearer: Option<&str>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut b = axum::http::Request::builder().uri(uri);
-    if let Some(c) = cookie {
-        b = b.header(header::COOKIE, c);
-    }
-    if let Some(t) = bearer {
-        b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
-    }
-    let res = app
-        .oneshot(b.body(axum::body::Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = res.status();
-    let headers = res.headers().clone();
-    let body = to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (status, headers, body)
+    oneshot(app, "GET", uri, false, cookie, bearer, None).await
 }
 
 pub(crate) async fn post_json(
@@ -82,24 +92,7 @@ pub(crate) async fn post_json(
     cookie: Option<&str>,
     json: &str,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut b = axum::http::Request::builder()
-        .method("POST")
-        .uri(uri)
-        .header(header::CONTENT_TYPE, "application/json");
-    if let Some(c) = cookie {
-        b = b.header(header::COOKIE, c);
-    }
-    let res = app
-        .oneshot(b.body(axum::body::Body::from(json.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = res.status();
-    let headers = res.headers().clone();
-    let body = to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (status, headers, body)
+    oneshot(app, "POST", uri, false, cookie, None, Some(json)).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -111,47 +104,25 @@ pub(crate) async fn send(
     bearer: Option<&str>,
     body: Option<&str>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut b = axum::http::Request::builder().method(method).uri(uri);
-    if let Some(c) = cookie {
-        b = b.header(header::COOKIE, c);
-    }
-    if let Some(t) = bearer {
-        b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
-    }
-    if body.is_some() {
-        b = b.header(header::CONTENT_TYPE, "application/json");
-    }
-    let body = body.map_or_else(axum::body::Body::empty, |s| {
-        axum::body::Body::from(s.to_string())
-    });
-    let res = app.oneshot(b.body(body).unwrap()).await.unwrap();
-    let status = res.status();
-    let headers = res.headers().clone();
-    let bytes = to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (status, headers, bytes)
+    oneshot(app, method, uri, false, cookie, bearer, body).await
+}
+
+/// Request with an explicit `Authorization` value (any scheme: Basic,
+/// Bearer, malformed) instead of the synthesized bearer header.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_with_authorization(
+    app: Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    authorization: Option<&str>,
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    on_req(app, method, uri, false, cookie, authorization, body).await
 }
 
 pub(crate) async fn get_with_origin(app: Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let res = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri(uri)
-                .header("Origin", "https://evil.example.com")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = res.status();
-    let headers = res.headers().clone();
-    let body = to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (status, headers, body)
+    oneshot(app, "GET", uri, true, None, None, None).await
 }
 
 pub(crate) fn assert_security_headers(headers: &HeaderMap) {
