@@ -16,7 +16,7 @@
 import type { BookDto, SearchResponse } from "../api.js";
 import { describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
 
 const PAGE_SIZE = 50;
 
@@ -175,6 +175,11 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     const select = document.createElement("select");
     select.setAttribute("aria-label", "Choose a shelf");
     select.disabled = true;
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Choose shelf…";
+    select.append(placeholder);
+    const picker = h("label", { class: "shelf-picker" }, "Shelf", select);
     const addBtn = h("button", { type: "button", class: "btn btn-primary" }, "Add to shelf");
     addBtn.disabled = true;
     const mergeBtn = h("button", { type: "button", class: "btn" }, "Merge");
@@ -292,13 +297,35 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       );
     });
 
-    // Shelves are optional decoration on this view: a picker failure
-    // disables Add but never breaks browsing.
+    const bar = h(
+      "div",
+      { class: "bulk-bar inline-form" },
+      h("label", { class: "check" }, selectAll, " Select all on page"),
+      count,
+      picker,
+      addBtn,
+      mergeBtn,
+      status,
+    );
+
+    // Shelves are optional decoration on this view: with no shelves at
+    // all the picker leaves the bar and a help block points at Shelves;
+    // a picker failure leaves the disabled picker in place.
     void (async () => {
       try {
         const shelves = await ctx.api.listShelves();
         if (shelves.length === 0) {
-          status.append(h("p", { class: "muted" }, "You have no shelves yet."));
+          picker.remove();
+          addBtn.remove();
+          bar.after(
+            h(
+              "p",
+              { class: "help-block" },
+              "No shelves yet — ",
+              link("/shelves", "create one on the Shelves page"),
+              " to file books here.",
+            ),
+          );
           return;
         }
         for (const shelf of shelves) {
@@ -314,16 +341,6 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       }
     })();
 
-    const bar = h(
-      "div",
-      { class: "bulk-bar inline-form" },
-      h("label", { class: "check" }, selectAll, " Select all on page"),
-      count,
-      select,
-      addBtn,
-      mergeBtn,
-      status,
-    );
     return { bar, panel, sync, selectionChanged, boxes };
   }
 
