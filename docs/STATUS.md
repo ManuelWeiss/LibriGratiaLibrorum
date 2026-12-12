@@ -425,19 +425,31 @@ two-step); `frontend/dist/` is git-ignored.
   script, hashed asset `text/javascript`, deep link serves index,
   `/api/nope` stays JSON 404, login → `/me` round-trip 200.
 
-## Next — Phase 3 (per `docs/implementation-plan.md` §10)
+## Next — consolidated (2026-12-12, pre-test-drive)
 
-All planned slices merged (HTTP skeleton, auth, detail/downloads/covers,
-matrix-rest, OPDS+SSE, embedded SPA, Docker image + drill) plus the API
-contract-test suite (landed below) and the small follow-ups batch
-(landed below: relation edits, OPDS pagination + OpenSearch, spec
-tightening, Docker SPA). Deliberately deferred past v1: shelf sharing
-(needs a `shelf_shares` table; view-vs-grant decision recorded —
-sharing must never confer access, collection membership stays the
-only grant). Next up: real-usage dogfooding, then UI end-to-end tests
-(browser-driven login → browse → download flows), then the queued
-follow-ups: outbox retention + webhook delivery (HMAC, EgressGuard,
-retries).
+Landed since the last queue update: merge/split backend + UI,
+filename fallback + display leftovers, bulk shelf add, login hero,
+correct Latin (`lgl-*` IDs), license allowlist fix, server + storage
+splits with area-consolidation, jscpd dedup (workspace 6.14% →
+2.47%), `lgl-frontend` skill, Node 26 on the worker box, and two
+dogfooding rounds (login width, loading indicator, search links,
+author/series links, select-all bulk bar).
+
+Standing conventions now recorded in `AGENTS.md`: file size is a
+guideline (~250, split by area not count, justify over ~400);
+`lgl-gates` = fmt + clippy + tests + `jscpd crates frontend/src`
+(threshold 5%). Deliberately deferred past v1: shelf sharing
+(`shelf_shares` table; sharing must never confer access).
+Decided: `webapp-testing` skill gets installed (for UI e2e), React
+and generic-rust skill collections skipped (vanilla TS; repo gates
+already cover style).
+
+Remaining, in order:
+1. Finish the crate splits already staged in the worker worktree
+   (formats/calibre, then scanner/cli — same area-grouped rules).
+2. Outbox retention + webhook delivery (HMAC, EgressGuard, retries).
+3. UI end-to-end tests (install `webapp-testing` first — needs a
+   worker restart, so bundle it with a quiet window).
 
 ## Phase 3 — API contract tests over the OpenAPI spec (landed, `opencode/contract-tests`)
 
