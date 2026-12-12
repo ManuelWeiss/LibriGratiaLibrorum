@@ -5,9 +5,13 @@
 //
 // Multi-select: checkboxes on cards/rows feed a page-scoped selection
 // (cleared on every re-render — no cross-page memory). The bulk bar
-// (count + shelf picker + Add) calls the batch endpoint exactly once;
-// the API is all-or-nothing, so the UI reports a single 204 success
-// or the problem detail — partial states cannot happen.
+// (count + shelf picker + Add + Merge) calls the batch endpoint
+// exactly once for Add (all-or-nothing, so the UI reports a single
+// 204 success or the problem detail — partial states cannot happen);
+// Merge (≥2 selected) opens a survivor picker and calls
+// mergeBooks(uuids, survivor) once — success clears the selection
+// with an info banner, errors banner the problem detail and keep
+// the selection (no navigation).
 
 import type { BookDto, SearchResponse } from "../api.js";
 import { describeError } from "../api.js";
@@ -126,7 +130,9 @@ function pagination(total: number, limit: number, offset: number, onPage: (offse
 
 interface BulkBar {
   bar: HTMLElement;
+  panel: HTMLElement;
   sync: () => void;
+  selectionChanged: () => void;
   boxes: HTMLInputElement[];
 }
 
@@ -154,12 +160,14 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
 
   /**
    * Bulk bar for one rendered page: select-all-on-page toggle, live
-   * count, shelf picker (the caller's shelves), and one Add button
-   * that calls the batch endpoint once for every selected book.
+   * count, shelf picker (the caller's shelves), one Add button that
+   * calls the batch endpoint once for every selected book, and a
+   * Merge button (≥2 selected) opening a survivor-picker panel.
    */
   function buildBulkBar(items: BookDto[]): BulkBar {
     const boxes: HTMLInputElement[] = [];
     const status = h("div", {});
+    const panel = h("div", {});
     const count = h("span", { class: "muted" }, "0 selected");
     const selectAll = document.createElement("input");
     selectAll.type = "checkbox";
@@ -169,6 +177,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     select.disabled = true;
     const addBtn = h("button", { type: "button", class: "btn btn-primary" }, "Add to shelf");
     addBtn.disabled = true;
+    const mergeBtn = h("button", { type: "button", class: "btn" }, "Merge");
+    mergeBtn.disabled = true;
 
     function sync(): void {
       count.textContent = `${selected.size} selected`;
@@ -176,6 +186,13 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       selectAll.checked = items.length > 0 && pageSelected === items.length;
       selectAll.indeterminate = pageSelected > 0 && pageSelected < items.length;
       addBtn.disabled = selected.size === 0 || select.value === "";
+      mergeBtn.disabled = selected.size < 2;
+    }
+
+    // A checkbox change invalidates any open merge snapshot.
+    function selectionChanged(): void {
+      clear(panel);
+      sync();
     }
 
     selectAll.addEventListener("change", () => {
@@ -187,7 +204,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         }
       }
       for (const box of boxes) box.checked = selectAll.checked;
-      sync();
+      selectionChanged();
     });
     select.addEventListener("change", sync);
     addBtn.addEventListener("click", () => {
@@ -201,12 +218,78 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           await ctx.api.addShelfBooks(select.value, uuids);
           selected.clear();
           for (const box of boxes) box.checked = false;
+          clear(panel);
           status.append(infoBanner(`Added ${uuids.length} book${uuids.length === 1 ? "" : "s"} to shelf.`));
         } catch (error) {
           status.append(errorBanner(describeError(error)));
         }
         sync();
       })();
+    });
+    mergeBtn.addEventListener("click", () => {
+      // Page order (not click order) keeps the default survivor stable.
+      const chosen = items.filter((book) => selected.has(book.uuid));
+      if (chosen.length < 2) return;
+      const first = chosen[0];
+      if (!first) return;
+      clear(status);
+      clear(panel);
+      let survivorUuid = first.uuid;
+      const text = h("p", {});
+      function setText(): void {
+        const title = displayTitle(chosen.find((book) => book.uuid === survivorUuid) ?? first);
+        text.textContent = `Merge ${chosen.length} books into "${title}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
+      }
+      const picker = h("div", {});
+      chosen.forEach((book, index) => {
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = "merge-survivor";
+        radio.value = book.uuid;
+        radio.checked = index === 0;
+        radio.setAttribute("aria-label", `Keep ${displayTitle(book)}`);
+        radio.addEventListener("change", () => {
+          survivorUuid = radio.value;
+          setText();
+        });
+        picker.append(h("label", { class: "check" }, radio, ` ${displayTitle(book)}`));
+      });
+      setText();
+      const cancelBtn = h("button", { type: "button", class: "btn" }, "Cancel");
+      const confirmBtn = h("button", { type: "button", class: "btn btn-danger" }, "Confirm merge");
+      cancelBtn.addEventListener("click", () => {
+        clear(panel);
+        sync();
+      });
+      confirmBtn.addEventListener("click", () => {
+        void (async () => {
+          const uuids = chosen.map((book) => book.uuid);
+          const survivor = survivorUuid;
+          const survivorTitle = displayTitle(chosen.find((book) => book.uuid === survivor) ?? first);
+          confirmBtn.disabled = true;
+          cancelBtn.disabled = true;
+          mergeBtn.disabled = true;
+          clear(status);
+          try {
+            await ctx.api.mergeBooks(uuids, survivor);
+            selected.clear();
+            for (const box of boxes) box.checked = false;
+            clear(panel);
+            status.append(infoBanner(`Merged ${uuids.length} books into "${survivorTitle}".`));
+            sync();
+          } catch (error) {
+            // Nothing cleared, no navigation: the selection and the
+            // open panel stay for a retry; only the banner reports.
+            status.append(errorBanner(describeError(error)));
+            confirmBtn.disabled = false;
+            cancelBtn.disabled = false;
+            mergeBtn.disabled = selected.size < 2;
+          }
+        })();
+      });
+      panel.append(
+        h("div", { class: "bulk-bar" }, text, picker, h("div", { class: "inline-form" }, cancelBtn, confirmBtn)),
+      );
     });
 
     // Shelves are optional decoration on this view: a picker failure
@@ -238,21 +321,22 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       count,
       select,
       addBtn,
+      mergeBtn,
       status,
     );
-    return { bar, sync, boxes };
+    return { bar, panel, sync, selectionChanged, boxes };
   }
 
   /** Checkbox wired to `bulk`, registered for select-all/success clears. */
   function cardFor(book: BookDto, bulk: BulkBar): HTMLElement {
-    const box = selectionCheckbox(book, selected, bulk.sync);
+    const box = selectionCheckbox(book, selected, bulk.selectionChanged);
     bulk.boxes.push(box);
     return bookCard(book, box);
   }
 
   /** Row wired to `bulk`, registered for select-all/success clears. */
   function rowFor(book: BookDto, bulk: BulkBar): HTMLElement {
-    const box = selectionCheckbox(book, selected, bulk.sync);
+    const box = selectionCheckbox(book, selected, bulk.selectionChanged);
     bulk.boxes.push(box);
     return bookRow(book, box);
   }
@@ -283,7 +367,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           );
           items.append(table);
         }
-        if (search.items.length > 0) container.append(bulk.bar);
+        if (search.items.length > 0) container.append(bulk.bar, bulk.panel);
         container.append(items, pagination(search.total, search.limit, search.offset, (o) => { offset = o; void render(); }));
         bulk.sync();
         loadingEl.remove();
@@ -298,7 +382,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         if (page.items.length === 0) {
           container.append(emptyState("Your library is empty. Scan a collection to add books."));
         }
-        if (page.items.length > 0) container.append(bulk.bar);
+        if (page.items.length > 0) container.append(bulk.bar, bulk.panel);
         if (mode === "grid" && page.items.length > 0) {
           const grid = h("div", { class: "book-grid" });
           for (const book of page.items) grid.append(cardFor(book, bulk));
