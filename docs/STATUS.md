@@ -902,7 +902,6 @@ dependency, or API change; `CONTRACT_MAP` byte-identical.
   warnings (`clippy --workspace --all-targets -- -D warnings`), fmt
   clean. No other crate touched; no new deps.
 
-<<<<<<< HEAD
 ## Phase 3 — Merge/split UI (frontend only) (landed, `opencode/merge-split-ui`)
 
 Frontend-only slice over the live merge/split backend (`crates/*`
