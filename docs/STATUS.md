@@ -1109,3 +1109,49 @@ identical to main (8, all `clippy::too_many_arguments` on the public
   129 lines, 44 files; rust 1.91%)**; workspace
   `jscpd crates --threshold 5` at **4.71%** (102 clones), exit 0.
 
+## Phase 3 — Merge button in library bulk bar + shelf-detail layout parity (frontend only) (landed, `opencode/merge-shelf-ui`)
+
+Frontend-only dogfooding slice over the live merge/split backend
+(`crates/*` untouched — owned by the parallel `opencode/split-rest2`
+slice; this slice touches only `frontend/` + this file). No new
+dependencies; reuses `displayTitle`, `h`/`errorBanner`/`infoBanner`
+helpers and the existing styles (`.bulk-bar`, `.inline-form`, `.btn`/
+`.btn-primary`/`.btn-danger`, `.muted`/`.card`/`.table`, `.check`
+nowrap) — `style.css`, `package.json`, `package-lock.json` unchanged.
+
+| Surface | Behaviour |
+|---|---|
+| Library bulk bar (`frontend/src/views/library.ts`, `buildBulkBar`) | "Merge" button (`btn`) next to "Add to shelf", enabled iff ≥2 books are selected (`mergeBtn.disabled = selected.size < 2` in `sync()`). Clicking snapshots the selection in page order (not click order) and opens the `panel` survivor picker: a radio list of exactly the selected books (first in page order checked by default, each label is a `.check` nowrap label whose text tracks the survivor) plus the confirm wording reused from `duplicates.ts` — `Merge N books into "X"? Authors and files are unioned, locked metadata wins, and the other N-1 books are hidden into the survivor.` — and Cancel / "Confirm merge" (`btn-danger`). Confirm calls the existing `ctx.api.mergeBooks(uuids, survivor)` once. Success clears the selection + unchecks the boxes, closes the panel, and banners `Merged N books into "X".` (no navigation — the page stays put; hidden losers disappear on the next render). Any problem (422 `not_editable` or otherwise) banners the problem detail and clears nothing: selection, checkboxes and the open panel stay for a retry, and there is no navigation. A checkbox/select-all change dismisses the open panel (stale-snapshot guard, same rule as duplicates); the shelf-picker change does not. Selection stays page-scoped (cleared on every `render()`). |
+| Shelf detail (`frontend/src/views/shelves.ts`, `renderShelfDetail`) | Same layout as the library: grid mode shows book cards with covers (`.book-grid`, `coverImg`, authors/series/year/lang/rating sub-line via `displayTitle`); list mode shows table rows with the library's columns (checkbox, Title, Authors, Series, Year, Lang) plus a Remove column; same grid/list toggle control (`.view-toggle`, `Grid`/`List` with `aria-pressed`, `aria-label="Layout"`). Per-book Remove is kept in both modes (one button per card/row, same handler as before). New page-scoped bulk bar like the library (`.check` " Select all on page" with indeterminate state + live "N selected" count + "Remove selected"): there is no batch-remove endpoint, so it calls the existing `removeShelfBook` sequentially in page order; success clears the selection, re-renders the shelf, and banners `Removed N books from shelf.` via the existing `message` slot; errors banner the problem detail and keep the selection. The add-by-search form (`addForm`/`addResults`) is untouched. No shelf-to-shelf moves, no sharing (still no shelf-shares table). |
+
+File-size note (AGENTS.md guideline): `library.ts` is now 440 lines
+and `shelves.ts` 395 — the library bulk bar (exported-page plumbing
++ facets + pagination + survivor panel) is one cohesive responsibility
+and splitting it would add cross-module wiring for no benefit;
+`shelves.ts` stays just under the ~400 line the guideline flags.
+
+### Verification
+
+- Frontend build green on Node 26 (see `lgl-frontend`):
+  `npm ci` (0 vulnerabilities) then `npm run build` — `tsc --noEmit`
+  silent, `vite build` succeeds (`dist/index.html` + hashed
+  `index-CJDNrTVL.css` + `index-V1svwmKD.js`, 37.29 kB).
+- Rust side unchanged (`git diff crates/` empty), but the `lgl-gates`
+  trio was still run on the final tree: `cargo fmt --check` clean,
+  `cargo clippy --workspace --all-targets -- -D warnings` zero
+  warnings, `cargo test --workspace` 178 passed / 0 failed
+  (api 2, auth 7, calibre 6, cli 8, collfs 11, core 2,
+  formats 13, jobs 4, scanner 20, server 92, storage 13).
+- `jscpd crates frontend/src --silent --min-lines 10 --min-tokens 50
+  --threshold 5` green (32 clones / 533 lines, 1.69%, exit 0);
+  the 4 new clones are the intentionally mirrored library
+  checkbox/card/row/sync snippets (the codebase already duplicates
+  this pattern per view — `duplicates.ts`, `book.ts`, `library.ts`).
+
+Next (this slice's remainder): a real-bundle browser pass of the two
+new flows (login → library select ≥2 → survivor picker → Confirm
+merge → banner stays on page; shelf grid/list toggle + Remove
+selected), then the still-open follow-ups: metadata-edit UI
+(PATCH/bulk-edit relations), move/copy + delete book (server not yet
+built), outbox retention + webhooks, and UI e2e.
+
