@@ -902,3 +902,47 @@ dependency, or API change; `CONTRACT_MAP` byte-identical.
   warnings (`clippy --workspace --all-targets -- -D warnings`), fmt
   clean. No other crate touched; no new deps.
 
+## Phase 3 — Storage split into small modules (pure refactor, `opencode/split-rest`)
+
+`crates/storage/src/lib.rs` (5,231 lines) is now 44 `.rs` files, every
+one ≤250 lines (largest: `storage_tests.rs` 248, `tx_split.rs` 221,
+`rows.rs` 215). Public API unchanged (re-exports in `lib.rs`: `Db`,
+`Tx`, `StorageError`/`db_err`/`new_uuid`, `fts_escape`, helpers,
+rows). No behaviour, dependency, or API change; `#[allow]` count
+identical to main (8, all `clippy::too_many_arguments` on the public
+`Db`/`Tx` wrappers).
+
+| Surface | Behaviour |
+|---|---|
+| Production | `lib.rs` is a thin crate root (mods + re-exports + `pub(crate) use error::db_err`); `error.rs` (`StorageError`/`db_err`/`new_uuid`), `db.rs` (`Db` + open/checkpoint/integrity), `collections`, `visible_books`/`visible_files`/`visible_in_collection`/`visible_subjects`, `search`/`search_facets`, `listings`, `book_read`, `shelves`/`shelf_books`, `users`/`access`, `books`/`relations`, `files`, `scan`, `fields`, `helpers`, rows (`rows`/`rows_book`/`rows2`), `outbox`/`job_queue`/`fts`, `tx` + `tx_books`/`tx_merge`/`tx_split`/`tx_relations`/`tx_files`/`tx_fill`/`tx_fields`. |
+| `sql_fragments.rs` (dedup) | Shared consts `BOOK_AUTHORS_AGG`, `BOOK_META_JOINS`, `VIS_{ADMIN,NONADMIN,COLL_ADMIN,COLL_NONADMIN}`, `FIRST_FILE_{ADMIN,NONADMIN,COLL_ADMIN,COLL_NONADMIN}`, `MATCHED_{ADMIN,USER,RANK_ADMIN,RANK_USER}` composed into the 10 visible-book rows queries (`list`/`detail`/`in-collection`/`search`/`shelf` × admin+nonadmin) + the 8 facet CTEs, via two SELECT builders (`visible_book_rows_sql`, `visible_shelf_book_rows_sql`) for the 8 rows queries sharing one head. Fragments are byte-equivalent modulo whitespace (same tables/columns/`?` order); proven with `EXPLAIN QUERY PLAN` (see Verification). |
+| `exec*.rs` (dedup) | 31 `Db`<->`Tx` statement-identical pairs factored into 30 `*_on` executor helpers (`ensure_author/series/tag/publisher/named_on`, `insert_book/get_book/update_book_metadata/patch_book_metadata_on`, `ensure_field_definition/count_book_authors/count_book_tags/has_field_value/identifier_exists/insert_field_value_on`, `upsert_asset/insert_identifier/link_author/link_tag/list_files_by_collection/mark_missing/refresh_file/set_file_hash_on`, `get_file/insert_file/update_file_format/set_file_present/find_present_by_hash/touch_file/update_file_paths_on`; the 31st pair shares `ensure_named_on` for author+series). `Db` methods acquire one pooled connection per call; `Tx` methods pass `&mut *self.tx`. Bind order unchanged (same `?` positions). The four many-arg impls take bundled `BookInsert`/`BookUpdate`/`BookPatch`/`FileInsert` param structs so the shared impls need no `#[allow]` (the 8 public-wrapper allows are kept as-is). |
+| Tests | `storage_tests.rs` (9 tests) + `storage_tx_tests.rs` (4 tests), `#[cfg(test)] mod` in `lib.rs`; shared `test_db` (`pub(crate)`, setup only, no asserts moved). All 13 test names identical to main; every assertion untouched. |
+
+### Verification
+
+- 13 `lgl-storage` tests passing (suite's own line) — identical to
+  main (pure move; no new or changed assertions). Full workspace
+  `cargo test --workspace` green (178 passed, 0 failed: api 2,
+  auth 7, calibre 6, cli 8, collfs 11, core 2, formats 13,
+  jobs 4, scanner 20, server 92, storage 13).
+- `cargo fmt --check` clean; `cargo clippy -p lgl-storage
+  --all-targets -- -D warnings` zero warnings. (Workspace clippy is
+  blocked by a later slice's file — `crates/cli/src/cli_tests2.rs`
+  unused `root` ×2 — left untouched per scope; storage alone is
+  green.)
+- **EXPLAIN audit (scratch DB from the 5 migrations, old queries
+  from `git show main:crates/storage/src/lib.rs`, new from
+  `sql_fragments.rs` consts + builders; `?` bound to dummies
+  identically on both sides): 19/19 pairs normalized-SQL-identical
+  AND `EXPLAIN QUERY PLAN` identical — 6 rows + 4 totals
+  (list/detail/in-collection × admin/nonadmin), 2 shelf, 2 search
+  totals, 2 search rows, 2 facet CTEs (rows 3–15 per query).**
+  Fragments occur 10× (authors/join), 4× (first-file), 1× (first-file
+  per-collection), 5× (matched CTE per side: 1 search total + 4
+  facets) in main, mapping 1:1 to the shared consts.
+- `jscpd crates/storage --min-lines 10 --min-tokens 50`: rust
+  **9.33% (31 clones, 488 lines, 1 file) → 2.19% total (11 clones,
+  129 lines, 44 files; rust 1.91%)**; workspace
+  `jscpd crates --threshold 5` at **4.71%** (102 clones), exit 0.
+

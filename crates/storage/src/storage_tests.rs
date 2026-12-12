@@ -1,0 +1,248 @@
+//! Storage tests: FK enforcement, users/sessions/tokens, sharing, outbox, jobs, FTS.
+
+use crate::Db;
+use crate::db_err;
+use crate::{StorageError, check_json_blob};
+use lgl_core::CollectionMode;
+
+pub(crate) async fn test_db() -> (tempfile::TempDir, Db) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("test.sqlite")).await.unwrap();
+    (dir, db)
+}
+
+#[tokio::test]
+async fn foreign_keys_are_enforced() {
+    let (_dir, db) = test_db().await;
+    // book_files references books + collections: both missing -> must fail.
+    let err = sqlx::query(
+        "INSERT INTO book_files (uuid, book_id, collection_id, rel_path_raw,
+                                     rel_path_norm, format, size, mtime_ns, fingerprint)
+             VALUES ('x', 999, 999, 'a.epub', 'a.epub', 'epub', 1, 1, 'fp')",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap_err();
+    assert!(matches!(db_err(err), StorageError::Db(_)));
+}
+
+#[tokio::test]
+async fn norm_collisions_conflict() {
+    let (_dir, db) = test_db().await;
+    let c = db
+        .create_collection("c", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    let b = db
+        .insert_book("T", "t", None, None, None, None, None)
+        .await
+        .unwrap();
+    db.insert_file(b.id, c.id, "a.epub", "n", "epub", 1, 1, "fp", None)
+        .await
+        .unwrap();
+    // Same norm, different raw -> UNIQUE(collection_id, rel_path_norm).
+    let err = db
+        .insert_file(b.id, c.id, "b.epub", "n", "epub", 1, 1, "fp", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StorageError::Conflict(_)));
+}
+
+#[tokio::test]
+async fn scan_lock_is_exclusive() {
+    let (_dir, db) = test_db().await;
+    let c = db
+        .create_collection("c", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    let g1 = db.claim_scan(c.id).await.unwrap();
+    assert!(matches!(
+        db.claim_scan(c.id).await,
+        Err(StorageError::Conflict(_))
+    ));
+    db.release_scan(c.id, "Completed").await.unwrap();
+    let g2 = db.claim_scan(c.id).await.unwrap();
+    assert_eq!(g2, g1 + 1);
+}
+
+#[test]
+fn json_blobs_are_validated() {
+    assert!(check_json_blob(r#"{"v":1}"#, 64).is_ok());
+    assert!(check_json_blob("nope", 64).is_err());
+    assert!(check_json_blob(r#"{"v":1}"#, 3).is_err());
+}
+
+#[tokio::test]
+async fn users_sessions_tokens() {
+    let (_d, db) = test_db().await;
+    let u = db
+        .create_user("alice", Some("Alice"), "phc-hash", "admin")
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.create_user("alice", None, "x", "user").await,
+        Err(StorageError::Conflict(_)) | Err(StorageError::Db(_))
+    ));
+    db.create_session("hash1", "abc123", u.id, "2099-01-01", "2099-01-01", None)
+        .await
+        .unwrap();
+    assert!(db.get_session("hash1").await.unwrap().is_some());
+    db.create_session("hash-old", "def456", u.id, "2000-01-01", "2099-01-01", None)
+        .await
+        .unwrap();
+    assert!(db.get_session("hash-old").await.unwrap().is_none());
+    // Absolute expiry alone also kills the session (fail-closed when NULL
+    // is modelled by an explicit past date here).
+    db.create_session("hash-abs", "ghi789", u.id, "2099-01-01", "2000-01-01", None)
+        .await
+        .unwrap();
+    assert!(db.get_session("hash-abs").await.unwrap().is_none());
+    let t = db
+        .create_token(u.id, "opds", "lgl01", "tokhash", "[\"read\"]", None)
+        .await
+        .unwrap();
+    assert!(db.get_token_by_prefix("lgl01").await.unwrap().is_some());
+    assert!(db.get_token_by_prefix("nope").await.unwrap().is_none());
+    db.revoke_token(t.id).await.unwrap();
+    assert!(db.get_token_by_prefix("lgl01").await.unwrap().is_none());
+    // Password change and disable revoke sessions.
+    db.set_password_hash(u.id, "new-hash").await.unwrap();
+    assert!(db.get_session("hash1").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn sharing_grant_revoke() {
+    let (_d, db) = test_db().await;
+    let c = db
+        .create_collection("fam", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    let u = db.create_user("bob", None, "h", "user").await.unwrap();
+    assert!(db.get_access(c.id, u.id).await.unwrap().is_none());
+    db.grant_access(c.id, u.id, "read", None).await.unwrap();
+    assert_eq!(
+        db.get_access(c.id, u.id).await.unwrap().as_deref(),
+        Some("read")
+    );
+    db.grant_access(c.id, u.id, "write", None).await.unwrap();
+    assert_eq!(
+        db.get_access(c.id, u.id).await.unwrap().as_deref(),
+        Some("write")
+    );
+    let members = db.list_members(c.id).await.unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].username, "bob");
+    db.revoke_access(c.id, u.id).await.unwrap();
+    assert!(db.get_access(c.id, u.id).await.unwrap().is_none());
+    assert!(db.list_members(c.id).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn outbox_claim_ack() {
+    let (_d, db) = test_db().await;
+    sqlx::query("INSERT INTO outbox (topic, payload_json) VALUES ('t', '{}'), ('t', '{}')")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let got = db.outbox_claim(10, 60, "w1").await.unwrap();
+    assert_eq!(got.len(), 2);
+    let more = db.outbox_claim(10, 60, "w2").await.unwrap();
+    assert!(more.is_empty());
+    for row in &got {
+        db.outbox_ack(row.id).await.unwrap();
+    }
+    let again = db.outbox_claim(10, 60, "w3").await.unwrap();
+    assert!(again.is_empty());
+}
+
+#[tokio::test]
+async fn job_lifecycle() {
+    let (_d, db) = test_db().await;
+    let j1 = db.enqueue_job("scan", "k1", "{}", 0, 3, 0).await.unwrap();
+    // Idempotent: same key returns the same job.
+    let j1b = db.enqueue_job("scan", "k1", "{}", 0, 3, 0).await.unwrap();
+    assert_eq!(j1.id, j1b.id);
+    let c = db.claim_job(&["scan"], 60, "w1").await.unwrap();
+    assert!(c.is_some());
+    assert!(db.claim_job(&["scan"], 60, "w2").await.unwrap().is_none());
+    db.complete_job(j1.id).await.unwrap();
+    assert_eq!(db.get_job(j1.id).await.unwrap().state, "done");
+    // Retryable failure requeues until the budget is spent.
+    let j2 = db.enqueue_job("hash", "k2", "{}", 0, 2, 0).await.unwrap();
+    let _ = db.claim_job(&["hash"], 60, "w1").await.unwrap().unwrap();
+    db.fail_job(j2.id, "boom", true, 0).await.unwrap();
+    assert_eq!(db.get_job(j2.id).await.unwrap().state, "queued");
+    let _ = db.claim_job(&["hash"], 60, "w1").await.unwrap().unwrap();
+    db.fail_job(j2.id, "boom", true, 0).await.unwrap();
+    assert_eq!(db.get_job(j2.id).await.unwrap().state, "dead");
+    // Crashed worker recovery.
+    let j3 = db.enqueue_job("x", "k3", "{}", 0, 3, 0).await.unwrap();
+    let _ = db.claim_job(&["x"], 60, "w1").await.unwrap().unwrap();
+    sqlx::query("UPDATE jobs SET lease_until = '2000-01-01' WHERE id = ?")
+        .bind(j3.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(db.recover_crashed().await.unwrap(), 1);
+    assert_eq!(db.get_job(j3.id).await.unwrap().state, "queued");
+}
+
+#[tokio::test]
+async fn fts_search_and_reindex() {
+    let (_d, db) = test_db().await;
+    let c = db
+        .create_collection("fam", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    let b = db
+        .insert_book(
+            "Dune Messiah",
+            "dune messiah",
+            None,
+            None,
+            None,
+            Some("en"),
+            Some("desert sequel"),
+        )
+        .await
+        .unwrap();
+    let aid = db.ensure_author("Frank Herbert").await.unwrap();
+    db.link_author(b.id, aid, 0).await.unwrap();
+    db.insert_file(
+        b.id,
+        c.id,
+        "d.epub",
+        "d.epub",
+        "epub",
+        10,
+        1,
+        "fp",
+        Some("h"),
+    )
+    .await
+    .unwrap();
+    let hits = db.search_books(&[c.id], "desert", 10).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].book_id, b.id);
+    let hits = db.search_books(&[c.id], "herbert", 10).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    // No access -> no results, never everything.
+    assert!(db.search_books(&[], "desert", 10).await.unwrap().is_empty());
+    assert!(
+        db.search_books(&[c.id + 999], "desert", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Syntax-hostile input cannot break the query.
+    let hits = db
+        .search_books(&[c.id], "desert\" OR \"1\"=\"1", 10)
+        .await
+        .unwrap();
+    assert!(hits.is_empty());
+    // Rebuild from relational truth.
+    let n = db.reindex_fts().await.unwrap();
+    assert_eq!(n, 1);
+    let hits = db.search_books(&[c.id], "messiah", 10).await.unwrap();
+    assert_eq!(hits.len(), 1);
+}
