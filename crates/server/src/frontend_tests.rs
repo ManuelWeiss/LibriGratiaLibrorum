@@ -1,14 +1,9 @@
 //! Embedded-SPA tests.
 
-use axum::body::{Body, to_bytes};
-use axum::extract::connect_info::MockConnectInfo;
-use axum::http::{HeaderMap, StatusCode, header};
-use std::net::SocketAddr;
-use tower::ServiceExt;
+use axum::http::{HeaderMap, StatusCode};
 
-use crate::app::build_router;
 use crate::frontend::mime_for;
-use crate::state::AppState;
+use crate::test_support::{cookie_from, get, send, temp_app};
 
 async fn request(
     app: axum::Router,
@@ -17,58 +12,15 @@ async fn request(
     cookie: Option<&str>,
     body: Option<&str>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut builder = axum::http::Request::builder().method(method).uri(uri);
-    if let Some(cookie) = cookie {
-        builder = builder.header(header::COOKIE, cookie);
-    }
-    if body.is_some() {
-        builder = builder.header(header::CONTENT_TYPE, "application/json");
-    }
-    let body = body.map_or_else(Body::empty, |s| Body::from(s.to_string()));
-    let res = app.oneshot(builder.body(body).unwrap()).await.unwrap();
-    let status = res.status();
-    let headers = res.headers().clone();
-    let bytes = to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .to_vec();
-    (status, headers, bytes)
-}
-
-async fn get(app: axum::Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    request(app, "GET", uri, None, None).await
-}
-
-fn temp_app() -> (tempfile::TempDir, axum::Router) {
-    let dir = tempfile::tempdir().unwrap();
-    let app = build_router(AppState::new(dir.path().to_path_buf()));
-    let app = app.layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    (dir, app)
+    send(app, method, uri, cookie, None, body).await
 }
 
 async fn db_app() -> (tempfile::TempDir, lgl_storage::Db, axum::Router) {
-    let dir = tempfile::tempdir().unwrap();
-    let db = lgl_storage::Db::open(&dir.path().join("db.sqlite"))
-        .await
-        .unwrap();
-    let state = AppState::with_db(dir.path().to_path_buf(), db.clone(), true);
-    let app = build_router(state);
-    let app = app.layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    (dir, db, app)
+    crate::test_support::db_app(true).await
 }
 
 async fn seed_user(db: &lgl_storage::Db, username: &str, password: &str) {
-    let hash = lgl_auth::hash_password(password).unwrap();
-    db.create_user(username, None, &hash, "user").await.unwrap();
-}
-
-fn cookie_from(headers: &HeaderMap) -> String {
-    let set_cookie = headers
-        .get(header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap()
-        .to_string();
-    set_cookie.split(';').next().unwrap().to_string()
+    crate::test_support::seed_user(db, username, password, "user").await;
 }
 
 fn assert_app_headers(headers: &HeaderMap) {

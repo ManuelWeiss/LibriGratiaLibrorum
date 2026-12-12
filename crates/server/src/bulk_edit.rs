@@ -9,10 +9,8 @@ use lgl_api::ProblemDetails;
 use crate::dto_edit::{BulkEditRequest, BulkEditResponse};
 use crate::edit_model::{MergedBook, merged_patch};
 use crate::edit_validate::{load_for_edit, locked_check, patched_field_names, validate_patch};
-use crate::errors::{
-    db_unavailable, internal_error, not_editable_response, problem, require_write_scope,
-};
-use crate::session::authenticated_user;
+use crate::errors::{internal_error, json_body, not_editable_response, problem};
+use crate::session::{authenticated_writer, db_ref};
 use crate::state::AppState;
 
 /// Hard cap for `POST /api/v1/books/bulk-edit` (documented in the API
@@ -37,23 +35,13 @@ pub(crate) async fn bulk_edit_book(
     headers: HeaderMap,
     body: Result<Json<BulkEditRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
+    let ctx = match authenticated_writer(&state, &headers).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let Json(req) = match body {
+    let req = match json_body(body, "bulk-edit body rejected") {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "bulk-edit body rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid request body",
-            );
-        }
+        Err(resp) => return resp,
     };
     if req.uuids.is_empty() || req.uuids.len() > MAX_BULK_EDIT {
         return problem(
@@ -80,9 +68,9 @@ pub(crate) async fn bulk_edit_book(
             uuids.push(u.clone());
         }
     }
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     // Phase 1: visibility + write for every book, before any locked
     // check (locked status of an invisible book must never leak).

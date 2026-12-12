@@ -7,11 +7,11 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_edit::{MergeRequest, MergeResponse};
-use crate::errors::{db_unavailable, internal_error, problem, require_write_scope};
+use crate::errors::{internal_error, json_body, problem};
 use crate::merge_load::load_candidates;
 use crate::merge_relations::resolve_relations;
 use crate::merge_resolve::resolve_scalars;
-use crate::session::authenticated_user;
+use crate::session::{authenticated_writer, db_ref};
 use crate::state::AppState;
 
 /// Hard cap for `POST /api/v1/books/merge` (plan section 11: at most 20
@@ -36,23 +36,13 @@ pub(crate) async fn merge_books(
     headers: HeaderMap,
     body: Result<Json<MergeRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
+    let ctx = match authenticated_writer(&state, &headers).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let Json(req) = match body {
+    let req = match json_body(body, "merge body rejected") {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "merge body rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid request body",
-            );
-        }
+        Err(resp) => return resp,
     };
     if req.book_uuids.is_empty() || req.book_uuids.len() > MAX_MERGE_BOOKS {
         return problem(
@@ -107,9 +97,9 @@ pub(crate) async fn merge_books(
         .iter()
         .position(|u| u == &survivor_uuid)
         .expect("survivor is listed");
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     // Phase 1-2: visibility, write check and locked sets (see `load_candidates`).
     let cands = match load_candidates(db, ctx.user_id, ctx.is_admin(), &uuids).await {

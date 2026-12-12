@@ -1,5 +1,6 @@
 //!
 //! Uniform RFC 9457 errors (`application/problem+json`) + pagination clamp.
+use axum::extract::Query;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lgl_api::{ApiError, ProblemDetails};
@@ -102,6 +103,43 @@ pub(crate) fn require_write_scope(ctx: &lgl_auth::AuthnContext) -> Result<(), Re
         None => Ok(()),
         Some(scopes) if scopes.iter().any(|s| s == "write") => Ok(()),
         Some(_) => Err(unauthenticated()),
+    }
+}
+
+/// Extract a query parameter struct, mapping an extractor rejection to
+/// the uniform 400 `invalid_input` (same shape for every paginated
+/// listing; `log` is the `tracing::warn!` message, `message` the
+/// generic 400 detail).
+pub(crate) fn query_params<Q>(
+    query: Result<Query<Q>, axum::extract::rejection::QueryRejection>,
+    log: &'static str,
+    message: &'static str,
+) -> Result<Q, Response> {
+    match query {
+        Ok(q) => Ok(q.0),
+        Err(e) => {
+            tracing::warn!(error = %e, "{}", log);
+            Err(problem(StatusCode::BAD_REQUEST, "invalid_input", message))
+        }
+    }
+}
+
+/// Extract a JSON request body, mapping an extractor rejection to the
+/// uniform 400 `invalid_input` (`log` is the warn message).
+pub(crate) fn json_body<T>(
+    body: Result<axum::Json<T>, axum::extract::rejection::JsonRejection>,
+    log: &'static str,
+) -> Result<T, Response> {
+    match body {
+        Ok(v) => Ok(v.0),
+        Err(e) => {
+            tracing::warn!(error = %e, "{}", log);
+            Err(problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "invalid request body",
+            ))
+        }
     }
 }
 

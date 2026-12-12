@@ -1,10 +1,10 @@
 //! The [`file_fixture`] builder (books with real on-disk files).
 
 use axum::Router;
-use lgl_core::CollectionMode;
 
 use crate::test_build::{add_book, epub_bytes, mobi_bytes, png_bytes};
-use crate::test_support::{cookie_from, db_app, login_ok, seed_user};
+use crate::test_library::{alice_bob_cookies, seed_library_users, two_private_collections};
+use crate::test_support::db_app;
 
 pub(crate) struct FileFixture {
     pub(crate) _dir: tempfile::TempDir,
@@ -30,38 +30,21 @@ pub(crate) struct FileFixture {
 
 pub(crate) async fn file_fixture() -> FileFixture {
     let (dir, db, app) = db_app(true).await;
-    let alice = seed_user(&db, "alice", "alice-password-123", "user").await;
-    let bob = seed_user(&db, "bob", "bob-password-123", "user").await;
+    let (alice, bob, _admin) = seed_library_users(&db).await;
     let alice_root = dir.path().join("lib-alice");
     let bob_root = dir.path().join("lib-bob");
     std::fs::create_dir_all(alice_root.join("sub")).unwrap();
     std::fs::create_dir_all(bob_root.join("sub")).unwrap();
-    let alice_coll = db
-        .create_collection(
-            "alice-priv",
-            alice_root.to_str().unwrap(),
-            CollectionMode::Readonly,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-    let bob_coll = db
-        .create_collection(
-            "bob-priv",
-            bob_root.to_str().unwrap(),
-            CollectionMode::Readonly,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-    db.grant_access(alice_coll.id, alice.id, "read", Some("test"))
-        .await
-        .unwrap();
-    db.grant_access(bob_coll.id, bob.id, "read", Some("test"))
-        .await
-        .unwrap();
+    let (alice_coll, bob_coll) = two_private_collections(
+        &db,
+        &alice,
+        &bob,
+        alice_root.to_str().unwrap(),
+        bob_root.to_str().unwrap(),
+        "read",
+        "read",
+    )
+    .await;
 
     let epub = epub_bytes();
     let mobi = mobi_bytes();
@@ -209,11 +192,7 @@ pub(crate) async fn file_fixture() -> FileFixture {
     .await
     .unwrap();
 
-    let (ah, _) = login_ok(app.clone(), "alice", "alice-password-123").await;
-    let alice_cookie = cookie_from(&ah);
-    let (bh, _) = login_ok(app.clone(), "bob", "bob-password-123").await;
-    let bob_cookie = cookie_from(&bh);
-    seed_user(&db, "admin", "admin-password-123", "admin").await;
+    let (alice_cookie, bob_cookie) = alice_bob_cookies(app.clone()).await;
 
     FileFixture {
         _dir: dir,

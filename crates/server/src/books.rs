@@ -2,13 +2,13 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_books::{BookDto, BookListQuery, BookListResponse};
-use crate::errors::{DEFAULT_BOOK_LIMIT, MAX_BOOK_LIMIT, db_unavailable, internal_error, problem};
-use crate::session::authenticated_user;
+use crate::errors::internal_error;
+use crate::session::authenticated_page;
 use crate::state::AppState;
 
 #[utoipa::path(
@@ -28,29 +28,17 @@ pub(crate) async fn list_books(
     headers: HeaderMap,
     query: Result<Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db, (limit, offset)) = match authenticated_page(
+        &state,
+        &headers,
+        query,
+        "books pagination rejected",
+        "invalid pagination parameters",
+    )
+    .await
+    {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let params = match query {
-        Ok(q) => q.0,
-        Err(e) => {
-            tracing::warn!(error = %e, "books pagination rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid pagination parameters",
-            );
-        }
-    };
-    let limit = params
-        .limit
-        .unwrap_or(DEFAULT_BOOK_LIMIT)
-        .clamp(1, MAX_BOOK_LIMIT);
-    let offset = params.offset.unwrap_or(0).max(0);
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     let is_admin = ctx.is_admin();
     let (rows, total) = match db
@@ -63,22 +51,7 @@ pub(crate) async fn list_books(
             return internal_error();
         }
     };
-    let items: Vec<BookDto> = rows
-        .into_iter()
-        .map(|r| BookDto {
-            file_name: book_file_name(r.first_file_rel_path_raw.as_deref()),
-            uuid: r.uuid,
-            title: r.title,
-            title_sort: r.title_sort,
-            series: r.series_name,
-            series_index: r.series_index,
-            publisher: r.publisher_name,
-            pubdate: r.pubdate,
-            language: r.language,
-            source_rating: r.source_rating,
-            authors: r.authors,
-        })
-        .collect();
+    let items: Vec<BookDto> = rows.into_iter().map(book_dto).collect();
     Json(BookListResponse {
         items,
         total,

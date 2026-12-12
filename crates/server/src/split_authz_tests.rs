@@ -13,27 +13,13 @@ async fn split_authz_zero_writes() {
     let zebra_id = book_id_by_uuid(&fx.db, &fx.alice_zebra_uuid).await;
     // Two present files on zebra so both valid and invalid splits
     // are reachable.
-    let f2 = fx
-        .db
-        .insert_file(
-            zebra_id,
-            fx.alice_coll_id,
-            "zebra-extra.epub",
-            "zebra-extra.epub",
-            "epub",
-            10,
-            1,
-            "fp-split-authz-extra",
-            None,
-        )
-        .await
-        .unwrap();
-    let f1_id: i64 = sqlx::query_scalar("SELECT id FROM book_files WHERE book_id = ? AND id != ?")
-        .bind(zebra_id)
-        .bind(f2.id)
-        .fetch_one(fx.db.pool())
-        .await
-        .unwrap();
+    let (f2, f1_id) = crate::test_extra::second_present_file(
+        &fx.db,
+        zebra_id,
+        fx.alice_coll_id,
+        "fp-split-authz-extra",
+    )
+    .await;
     let split = async |app: Router, uuid: &str, cookie: Option<&str>, ids: serde_json::Value| {
         let body = serde_json::json!({"file_ids": ids}).to_string();
         send(

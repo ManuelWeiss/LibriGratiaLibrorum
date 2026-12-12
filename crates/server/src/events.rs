@@ -9,9 +9,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::time::{Duration, Instant};
 
-use crate::errors::{db_unavailable, internal_error};
+use crate::errors::internal_error;
 use crate::events_filter::filtered_payload;
-use crate::session::authenticated_user;
+use crate::session::authenticated_db;
 use crate::state::AppState;
 
 const EVENTS_POLL_MS: u64 = 250;
@@ -29,20 +29,7 @@ pub(crate) fn parse_last_event_id(headers: &HeaderMap) -> Option<i64> {
     if n < 0 { None } else { Some(n) }
 }
 
-struct ChannelStream {
-    rx: tokio::sync::mpsc::Receiver<Result<Vec<u8>, std::convert::Infallible>>,
-}
-
-impl futures_core::Stream for ChannelStream {
-    type Item = Result<Vec<u8>, std::convert::Infallible>;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        self.rx.poll_recv(cx)
-    }
-}
+use crate::channel_stream::ChannelStream;
 
 #[utoipa::path(
     get,
@@ -55,13 +42,9 @@ impl futures_core::Stream for ChannelStream {
     )
 )]
 pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db) = match authenticated_db(&state, &headers).await {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let db = match state.db.as_ref() {
-        Some(db) => db.clone(),
-        None => return db_unavailable(),
     };
     let user_id = ctx.user_id;
     let is_admin = ctx.is_admin();

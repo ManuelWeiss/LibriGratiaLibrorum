@@ -8,10 +8,8 @@ use lgl_api::ProblemDetails;
 
 use crate::books::book_dto;
 use crate::dto_shelves::{CreateShelfRequest, ShelfDetailDto, ShelfDto};
-use crate::errors::{
-    db_unavailable, internal_error, not_found_response, problem, require_write_scope,
-};
-use crate::session::authenticated_user;
+use crate::errors::{internal_error, json_body, not_found_response, problem};
+use crate::session::{authenticated_db, authenticated_writer, authenticated_writer_db, db_ref};
 use crate::state::AppState;
 
 #[utoipa::path(
@@ -25,13 +23,9 @@ use crate::state::AppState;
     )
 )]
 pub(crate) async fn list_shelves(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db) = match authenticated_db(&state, &headers).await {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     let rows = match db.list_shelves(ctx.user_id, ctx.is_admin()).await {
         Ok(rows) => rows,
@@ -69,23 +63,13 @@ pub(crate) async fn create_shelf(
     headers: HeaderMap,
     body: Result<Json<CreateShelfRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
+    let ctx = match authenticated_writer(&state, &headers).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let Json(req) = match body {
+    let req = match json_body(body, "create shelf body rejected") {
         Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "create shelf body rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid request body",
-            );
-        }
+        Err(resp) => return resp,
     };
     let name = req.name.trim();
     if name.is_empty() || name.chars().count() > 200 || name.chars().any(char::is_control) {
@@ -95,9 +79,9 @@ pub(crate) async fn create_shelf(
             "shelf name must be 1-200 characters",
         );
     }
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     let shelf = match db.create_shelf(ctx.user_id, name, req.shared).await {
         Ok(s) => s,
@@ -132,13 +116,9 @@ pub(crate) async fn get_shelf(
     headers: HeaderMap,
     Path(uuid): Path<String>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db) = match authenticated_db(&state, &headers).await {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     let shelf = match db.get_shelf(ctx.user_id, ctx.is_admin(), &uuid).await {
         Ok(Some(s)) => s,
@@ -187,16 +167,9 @@ pub(crate) async fn delete_shelf(
     headers: HeaderMap,
     Path(uuid): Path<String>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
-        Ok(ctx) => ctx,
+    let (ctx, db) = match authenticated_writer_db(&state, &headers).await {
+        Ok(v) => v,
         Err(resp) => return resp,
-    };
-    if let Err(resp) = require_write_scope(&ctx) {
-        return resp;
-    }
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
     };
     match db.delete_shelf(ctx.user_id, &uuid).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),

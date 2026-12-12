@@ -7,15 +7,66 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::books::book_file_name;
+use crate::dto_books::BookDto;
 use crate::dto_search::{
     FacetCountDto, SearchFacetsDto, SearchHitDto, SearchQuery, SearchResponse,
 };
-use crate::errors::{db_unavailable, internal_error, parse_pagination, problem};
-use crate::session::authenticated_user;
+use crate::errors::{internal_error, parse_pagination, problem, query_params};
+use crate::session::{authenticated_user, db_ref};
 use crate::state::AppState;
 
 /// Hard cap for the search `q` parameter (characters, before trimming).
 const MAX_SEARCH_QUERY_LEN: usize = 500;
+
+/// Build one search hit from a search row (the same core book fields
+/// as [`crate::books::book_dto`], plus the FTS rank + snippet). The
+/// row is destructured so the two DTO conversions share no field-list
+/// spelling.
+fn search_hit_dto(r: lgl_storage::SearchRow) -> SearchHitDto {
+    let lgl_storage::SearchRow {
+        uuid,
+        title,
+        title_sort,
+        series_name,
+        series_index,
+        publisher_name,
+        pubdate,
+        language,
+        source_rating,
+        authors,
+        first_file_rel_path_raw,
+        rank,
+        snippet,
+    } = r;
+    let base = BookDto {
+        uuid,
+        title,
+        title_sort,
+        series: series_name,
+        series_index,
+        publisher: publisher_name,
+        pubdate,
+        language,
+        source_rating,
+        authors,
+        file_name: book_file_name(first_file_rel_path_raw.as_deref()),
+    };
+    SearchHitDto {
+        uuid: base.uuid,
+        title: base.title,
+        title_sort: base.title_sort,
+        series: base.series,
+        series_index: base.series_index,
+        publisher: base.publisher,
+        pubdate: base.pubdate,
+        language: base.language,
+        source_rating: base.source_rating,
+        authors: base.authors,
+        file_name: base.file_name,
+        rank,
+        snippet,
+    }
+}
 
 #[utoipa::path(
     get,
@@ -38,16 +89,9 @@ pub(crate) async fn search_books(
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    let params = match query {
-        Ok(q) => q.0,
-        Err(e) => {
-            tracing::warn!(error = %e, "search query rejected");
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "invalid search parameters",
-            );
-        }
+    let params = match query_params(query, "search query rejected", "invalid search parameters") {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let q = params.q.unwrap_or_default();
     if q.trim().is_empty() || q.chars().count() > MAX_SEARCH_QUERY_LEN {
@@ -58,9 +102,9 @@ pub(crate) async fn search_books(
         );
     }
     let (limit, offset) = parse_pagination(params.limit, params.offset);
-    let db = match state.db.as_ref() {
-        Some(db) => db,
-        None => return db_unavailable(),
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
     };
     let (rows, total, facets) = match db
         .search_visible_books(ctx.user_id, ctx.is_admin(), &q, limit, offset)
@@ -72,24 +116,7 @@ pub(crate) async fn search_books(
             return internal_error();
         }
     };
-    let items: Vec<SearchHitDto> = rows
-        .into_iter()
-        .map(|r| SearchHitDto {
-            file_name: book_file_name(r.first_file_rel_path_raw.as_deref()),
-            uuid: r.uuid,
-            title: r.title,
-            title_sort: r.title_sort,
-            series: r.series_name,
-            series_index: r.series_index,
-            publisher: r.publisher_name,
-            pubdate: r.pubdate,
-            language: r.language,
-            source_rating: r.source_rating,
-            authors: r.authors,
-            rank: r.rank,
-            snippet: r.snippet,
-        })
-        .collect();
+    let items: Vec<SearchHitDto> = rows.into_iter().map(search_hit_dto).collect();
     let facet = |v: Vec<lgl_storage::FacetCount>| {
         v.into_iter()
             .map(|f| FacetCountDto {

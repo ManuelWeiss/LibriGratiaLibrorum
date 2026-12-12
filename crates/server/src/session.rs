@@ -5,7 +5,11 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
 use std::net::SocketAddr;
 
-use crate::errors::{db_unavailable, internal_error, unauthenticated};
+use crate::dto_books::BookListQuery;
+use crate::errors::{
+    db_unavailable, internal_error, parse_pagination, query_params, require_write_scope,
+    unauthenticated,
+};
 use crate::state::AppState;
 
 const SESSION_COOKIE: &str = "lgl_session";
@@ -82,6 +86,66 @@ fn presented_credential(headers: &HeaderMap) -> PresentedCredential {
         Some(secret) => PresentedCredential::Session(secret),
         None => PresentedCredential::None,
     }
+}
+
+/// Authenticate and load the database reference in one step for
+/// handlers whose first step is authentication followed immediately by
+/// the database check (same 401-then-503 order as calling the two
+/// helpers in sequence).
+pub(crate) async fn authenticated_db(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(lgl_auth::AuthnContext, lgl_storage::Db), Response> {
+    let ctx = authenticated_user(state, headers).await?;
+    let db = state.db.clone().ok_or_else(db_unavailable)?;
+    Ok((ctx, db))
+}
+
+/// The database reference or the uniform 503 (same shape for every
+/// handler: `db_unavailable()` when the server has no database).
+pub(crate) fn db_ref(state: &AppState) -> Result<&lgl_storage::Db, Response> {
+    state.db.as_ref().ok_or_else(db_unavailable)
+}
+
+/// Authenticate and require the `write` scope in one step for
+/// state-changing handlers (same 401 order as
+/// [`authenticated_user`] then [`require_write_scope`]).
+pub(crate) async fn authenticated_writer(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<lgl_auth::AuthnContext, Response> {
+    let ctx = authenticated_user(state, headers).await?;
+    require_write_scope(&ctx)?;
+    Ok(ctx)
+}
+
+/// Authenticate, extract + clamp `limit`/`offset`, and load the
+/// database reference for the paginated BookListQuery listings (same
+/// 401 → 400 → 503 order as the three steps in sequence).
+pub(crate) async fn authenticated_page(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: Result<axum::extract::Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
+    log: &'static str,
+    message: &'static str,
+) -> Result<(lgl_auth::AuthnContext, lgl_storage::Db, (i64, i64)), Response> {
+    let ctx = authenticated_user(state, headers).await?;
+    let params = query_params(query, log, message)?;
+    let page = parse_pagination(params.limit, params.offset);
+    let db = state.db.clone().ok_or_else(db_unavailable)?;
+    Ok((ctx, db, page))
+}
+
+/// Authenticate, require the `write` scope, and load the database
+/// reference in one step for handlers with no request body between
+/// those checks (the handful of single-object write handlers).
+pub(crate) async fn authenticated_writer_db(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(lgl_auth::AuthnContext, lgl_storage::Db), Response> {
+    let ctx = authenticated_writer(state, headers).await?;
+    let db = state.db.clone().ok_or_else(db_unavailable)?;
+    Ok((ctx, db))
 }
 
 /// Authenticate a protected route: session cookie **or**

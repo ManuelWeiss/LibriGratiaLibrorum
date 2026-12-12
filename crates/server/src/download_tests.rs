@@ -2,28 +2,23 @@
 
 use axum::http::StatusCode;
 
-use crate::test_build::{epub_bytes, mobi_bytes};
+use crate::test_build::{download_expect, epub_bytes, mobi_bytes};
+use crate::test_extra::assert_problem_title;
 use crate::test_files::file_fixture;
 use crate::test_support::*;
 
 #[tokio::test]
 async fn download_happy_path_and_sniffed_mime() {
     let fx = file_fixture().await;
-    let (s, h, body) = get_with_cookie(
+    let h = download_expect(
         fx.app.clone(),
-        &format!(
-            "/api/v1/books/{}/files/{}/download",
-            fx.bob_book_uuid, fx.bob_file_id
-        ),
+        &fx.bob_book_uuid,
+        fx.bob_file_id,
         Some(&fx.bob_cookie),
+        &epub_bytes(),
+        "application/epub+zip",
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, epub_bytes());
-    assert_eq!(
-        h.get("content-type").and_then(|v| v.to_str().ok()),
-        Some("application/epub+zip")
-    );
     assert_eq!(
         h.get("content-disposition").and_then(|v| v.to_str().ok()),
         Some("attachment; filename=\"bob.epub\"")
@@ -35,42 +30,30 @@ async fn download_happy_path_and_sniffed_mime() {
     assert_security_headers(&h);
 
     // `.epub` name, MOBI content: sniffed MIME wins over extension.
-    let (s, h, body) = get_with_cookie(
+    let h = download_expect(
         fx.app.clone(),
-        &format!(
-            "/api/v1/books/{}/files/{}/download",
-            fx.lying_book_uuid, fx.lying_file_id
-        ),
+        &fx.lying_book_uuid,
+        fx.lying_file_id,
         Some(&fx.bob_cookie),
+        &mobi_bytes(),
+        "application/x-mobipocket-ebook",
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, mobi_bytes());
-    assert_eq!(
-        h.get("content-type").and_then(|v| v.to_str().ok()),
-        Some("application/x-mobipocket-ebook")
-    );
     assert_eq!(
         h.get("content-disposition").and_then(|v| v.to_str().ok()),
         Some("attachment; filename=\"lying.epub\"")
     );
 
     // `.mobi` name, EPUB content: same, reversed.
-    let (s, h, body) = get_with_cookie(
+    let _h = download_expect(
         fx.app.clone(),
-        &format!(
-            "/api/v1/books/{}/files/{}/download",
-            fx.epub_lying_book_uuid, fx.epub_lying_file_id
-        ),
+        &fx.epub_lying_book_uuid,
+        fx.epub_lying_file_id,
         Some(&fx.bob_cookie),
+        &epub_bytes(),
+        "application/epub+zip",
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, epub_bytes());
-    assert_eq!(
-        h.get("content-type").and_then(|v| v.to_str().ok()),
-        Some("application/epub+zip")
-    );
 
     // Bob downloads his own file of the shared book.
     let (s, _, body) = get_with_cookie(
@@ -177,11 +160,7 @@ async fn download_missing_on_disk_is_503() {
     )
     .await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        h.get("content-type").and_then(|v| v.to_str().ok()),
-        Some("application/problem+json")
-    );
+    assert_problem_title(&h, &b, "file_unavailable");
     let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
-    assert_eq!(v["title"], "file_unavailable");
     assert_eq!(v["status"], 503);
 }
