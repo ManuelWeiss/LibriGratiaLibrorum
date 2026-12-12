@@ -1,10 +1,86 @@
-// Shelves: list + create, and per-shelf detail (add/remove books).
+// Shelves: list + create, and per-shelf detail (library-style grid/list
+// with covers, page-scoped bulk remove, add/remove books).
 // Shelves are own-only; the `shared` flag is accepted for API
 // compatibility but grants nothing server-side (no share table yet).
 
 import { ApiProblemError, describeError } from "../api.js";
+import type { BookDto } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, displayTitle, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, loading, seriesLabel } from "../ui.js";
+
+type ViewMode = "grid" | "list";
+
+interface ShelfBulk {
+  bar: HTMLElement;
+  sync: () => void;
+  boxes: HTMLInputElement[];
+}
+
+/** One page's checkbox for a book; `onChange` resyncs the bulk bar. */
+function selectionCheckbox(
+  book: BookDto,
+  selected: Set<string>,
+  onChange: () => void,
+): HTMLInputElement {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = selected.has(book.uuid);
+  input.setAttribute("aria-label", `Select ${displayTitle(book)}`);
+  input.addEventListener("change", () => {
+    if (input.checked) {
+      selected.add(book.uuid);
+    } else {
+      selected.delete(book.uuid);
+    }
+    onChange();
+  });
+  return input;
+}
+
+function shelfCard(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLButtonElement): HTMLElement {
+  const sub: string[] = [];
+  if (book.authors) sub.push(book.authors);
+  const series = seriesLabel(book.series, book.series_index);
+  if (series) sub.push(series);
+  if (book.pubdate) sub.push(book.pubdate);
+  if (book.language) sub.push(book.language);
+  if (book.source_rating !== null) sub.push(`★ ${book.source_rating}`);
+
+  const title = displayTitle(book);
+  const titleLink = document.createElement("a");
+  titleLink.href = `/books/${encodeURIComponent(book.uuid)}`;
+  titleLink.textContent = title;
+  titleLink.dataset.route = "";
+
+  return h(
+    "article",
+    { class: "book-card card" },
+    h("label", { class: "check" }, checkbox, " Select"),
+    coverImg(book.uuid, `Cover of ${title}`),
+    h("h3", {}, titleLink),
+    h("p", { class: "muted" }, sub.join(" · ") || "No metadata"),
+    removeBtn,
+  );
+}
+
+function shelfRow(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLButtonElement): HTMLElement {
+  const titleLink = document.createElement("a");
+  titleLink.href = `/books/${encodeURIComponent(book.uuid)}`;
+  titleLink.textContent = displayTitle(book);
+  titleLink.dataset.route = "";
+  const series = seriesLabel(book.series, book.series_index);
+  return h(
+    "tr",
+    {},
+    h("td", {}, checkbox),
+    h("td", {}, titleLink),
+    h("td", {}, book.authors ?? "—"),
+    h("td", {}, series ?? "—"),
+    h("td", {}, book.pubdate ?? "—"),
+    h("td", {}, book.language ?? "—"),
+    h("td", {}, removeBtn),
+  );
+}
 
 export async function renderShelves(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   clear(host);
@@ -142,17 +218,117 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
     }
   };
 
+  let mode: ViewMode = "grid";
+  // Page-scoped selection (the whole shelf is one page here): cleared
+  // at the top of every render, so it never leaks across re-renders.
+  const selected = new Set<string>();
+
+  function makeRemoveBtn(book: BookDto): HTMLButtonElement {
+    const removeBtn = h("button", { type: "button", class: "btn" }, "Remove");
+    removeBtn.addEventListener("click", () => {
+      void (async () => {
+        clear(message);
+        try {
+          await ctx.api.removeShelfBook(shelfUuid, book.uuid);
+          await renderShelf();
+        } catch (error) {
+          message.replaceChildren(errorBanner(describeError(error)));
+        }
+      })();
+    });
+    return removeBtn;
+  }
+
+  function buildModeButtons(): { controls: HTMLElement; sync: () => void } {
+    const controls = h("div", { class: "view-toggle", role: "group", "aria-label": "Layout" });
+    const gridBtn = h("button", { type: "button", class: "btn" }, "Grid");
+    const listBtn = h("button", { type: "button", class: "btn" }, "List");
+    gridBtn.addEventListener("click", () => { mode = "grid"; sync(); void renderShelf(); });
+    listBtn.addEventListener("click", () => { mode = "list"; sync(); void renderShelf(); });
+    function sync(): void {
+      gridBtn.setAttribute("aria-pressed", mode === "grid" ? "true" : "false");
+      listBtn.setAttribute("aria-pressed", mode === "list" ? "true" : "false");
+    }
+    sync();
+    controls.append(gridBtn, listBtn);
+    return { controls, sync };
+  }
+
+  function buildShelfBulkBar(items: BookDto[]): ShelfBulk {
+    const boxes: HTMLInputElement[] = [];
+    const count = h("span", { class: "muted" }, "0 selected");
+    const selectAll = document.createElement("input");
+    selectAll.type = "checkbox";
+    selectAll.setAttribute("aria-label", "Select all on this page");
+    const removeBtn = h("button", { type: "button", class: "btn" }, "Remove selected");
+    removeBtn.disabled = true;
+
+    function sync(): void {
+      count.textContent = `${selected.size} selected`;
+      const pageSelected = items.filter((book) => selected.has(book.uuid)).length;
+      selectAll.checked = items.length > 0 && pageSelected === items.length;
+      selectAll.indeterminate = pageSelected > 0 && pageSelected < items.length;
+      removeBtn.disabled = selected.size === 0;
+    }
+
+    selectAll.addEventListener("change", () => {
+      for (const book of items) {
+        if (selectAll.checked) {
+          selected.add(book.uuid);
+        } else {
+          selected.delete(book.uuid);
+        }
+      }
+      for (const box of boxes) box.checked = selectAll.checked;
+      sync();
+    });
+    removeBtn.addEventListener("click", () => {
+      void (async () => {
+        const uuids = items.filter((book) => selected.has(book.uuid)).map((book) => book.uuid);
+        if (uuids.length === 0) return;
+        removeBtn.disabled = true;
+        clear(message);
+        try {
+          // No batch-remove endpoint: sequential single removes.
+          for (const uuid of uuids) await ctx.api.removeShelfBook(shelfUuid, uuid);
+          selected.clear();
+          await renderShelf();
+          message.replaceChildren(infoBanner(`Removed ${uuids.length} book${uuids.length === 1 ? "" : "s"} from shelf.`));
+        } catch (error) {
+          message.replaceChildren(errorBanner(describeError(error)));
+          sync();
+        }
+      })();
+    });
+
+    const bar = h(
+      "div",
+      { class: "bulk-bar inline-form" },
+      h("label", { class: "check" }, selectAll, " Select all on page"),
+      count,
+      removeBtn,
+    );
+    return { bar, sync, boxes };
+  }
+
+  function cardFor(book: BookDto, bulk: ShelfBulk): HTMLElement {
+    const box = selectionCheckbox(book, selected, bulk.sync);
+    bulk.boxes.push(box);
+    return shelfCard(book, box, makeRemoveBtn(book));
+  }
+
+  function rowFor(book: BookDto, bulk: ShelfBulk): HTMLElement {
+    const box = selectionCheckbox(book, selected, bulk.sync);
+    bulk.boxes.push(box);
+    return shelfRow(book, box, makeRemoveBtn(book));
+  }
+
   const booksHost = h("div", { class: "shelf-books" });
   const renderShelf = async (): Promise<void> => {
+    selected.clear();
     clear(booksHost);
     try {
       const shelf = await ctx.api.getShelf(shelfUuid);
-      const head = h(
-        "div",
-        { class: "page-head" },
-        h("h1", {}, shelf.name),
-        h("p", { class: "muted" }, `${shelf.book_count} ${shelf.book_count === 1 ? "book" : "books"}`),
-      );
       const deleteBtn = h("button", { type: "button", class: "btn btn-danger" }, "Delete shelf");
       deleteBtn.addEventListener("click", () => {
         void (async () => {
@@ -164,39 +340,36 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
           }
         })();
       });
-      head.append(deleteBtn);
+      const { controls: modeButtons } = buildModeButtons();
+      const head = h(
+        "div",
+        { class: "page-head" },
+        h("h1", {}, shelf.name),
+        h("p", { class: "muted" }, `${shelf.book_count} ${shelf.book_count === 1 ? "book" : "books"}`),
+        modeButtons,
+        deleteBtn,
+      );
       booksHost.append(head);
       if (shelf.books.length === 0) {
         booksHost.append(emptyState("This shelf is empty."));
       } else {
-        const table = h("table", { class: "table" });
-        const tbody = h("tbody", {});
-        for (const book of shelf.books) {
-          const titleLink = document.createElement("a");
-          titleLink.href = `/books/${encodeURIComponent(book.uuid)}`;
-          titleLink.textContent = displayTitle(book);
-          titleLink.dataset.route = "";
-          const removeBtn = h("button", { type: "button", class: "btn" }, "Remove");
-          removeBtn.addEventListener("click", () => {
-            void (async () => {
-              clear(message);
-              try {
-                await ctx.api.removeShelfBook(shelfUuid, book.uuid);
-                await renderShelf();
-              } catch (error) {
-                message.replaceChildren(errorBanner(describeError(error)));
-              }
-            })();
-          });
-          tbody.append(
-            h("tr", {}, h("td", {}, titleLink), h("td", {}, book.authors ?? "—"), h("td", {}, removeBtn)),
+        const bulk = buildShelfBulkBar(shelf.books);
+        booksHost.append(bulk.bar);
+        if (mode === "grid") {
+          const grid = h("div", { class: "book-grid" });
+          for (const book of shelf.books) grid.append(cardFor(book, bulk));
+          booksHost.append(grid);
+        } else {
+          const table = h("table", { class: "table" });
+          const tbody = h("tbody", {});
+          for (const book of shelf.books) tbody.append(rowFor(book, bulk));
+          table.append(
+            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"), h("th", {}, ""))),
+            tbody,
           );
+          booksHost.append(table);
         }
-        table.append(
-          h("thead", {}, h("tr", {}, h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, ""))),
-          tbody,
-        );
-        booksHost.append(table);
+        bulk.sync();
       }
     } catch (error) {
       const notFound = error instanceof ApiProblemError && error.status === 404;
