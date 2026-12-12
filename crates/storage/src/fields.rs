@@ -2,7 +2,7 @@
 
 use crate::Db;
 use crate::db_err;
-use crate::exec_fields::{
+use crate::exec::{
     count_book_authors_on, count_book_tags_on, ensure_field_definition_on, has_field_value_on,
     identifier_exists_on, insert_field_value_on,
 };
