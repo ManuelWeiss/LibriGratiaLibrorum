@@ -59,11 +59,13 @@ All three must be green, plus the manual live check from the
 
 ## Module layout (`crates/server/src`, since `opencode/split-server`)
 
-- **250-line cap:** no `.rs` file over 250 lines (including tests and
-  test helpers). The only accepted exception is a single static table
-  that genuinely cannot be split sensibly — report it with reasons.
-  Large functions, handlers, fixtures, and test bodies split into
-  helpers instead; assertions never change.
+- **File size guideline (~250 lines, NOT a hard limit):** split
+  by cohesive area (one module = one responsibility), not by line
+  count. A focused module that reads better whole may exceed 250
+  lines — prefer that over fragmenting it into splinters
+  (`rows`/`rows2`, a dozen `tx_*`/`exec_*` shards). Never split just
+  to satisfy a number; never keep a giant file just because it
+  "works". Justify any file over ~400 lines in the final report.
 - **Test placement:** tests live in `src/<name>_tests.rs` files,
   declared as `#[cfg(test)] mod <name>_tests;` in `main.rs`. Never an
   inline `#[cfg(test)] mod tests` block over 20 lines, and production
