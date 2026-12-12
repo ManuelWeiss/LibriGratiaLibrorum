@@ -1,0 +1,211 @@
+use super::*;
+use lgl_core::CollectionMode;
+use lgl_formats::ParseLimits;
+use lgl_storage::Db;
+use std::path::{Path, PathBuf};
+
+pub(crate) fn test_opts(cache: &Path) -> ScanOptions {
+    ScanOptions {
+        deep: false,
+        ignore_patterns: Vec::new(),
+        cache_dir: cache.to_path_buf(),
+        parse_limits: ParseLimits::default(),
+    }
+}
+
+pub(crate) async fn test_setup() -> (tempfile::TempDir, Db, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("lib");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let cache = dir.path().join("cache");
+    let db = Db::open(&dir.path().join("lib.sqlite")).await.unwrap();
+    db.create_collection(
+        "main",
+        root.to_str().unwrap(),
+        CollectionMode::Readonly,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    (dir, db, root, cache)
+}
+
+pub(crate) fn sample_epub(title: &str, creator: &str, marker: &str) -> Vec<u8> {
+    let container = r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#;
+    let opf = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>{title}</dc:title>
+    <dc:creator>{creator}</dc:creator>
+    <dc:language>en</dc:language>
+    <dc:subject>Adventure</dc:subject>
+  </metadata>
+  <manifest><item id="t" href="t.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="t"/></spine>
+</package>"#
+    );
+    let xhtml = format!("<html><body>{marker}</body></html>");
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in [
+        ("mimetype", "application/epub+zip".as_bytes()),
+        ("META-INF/container.xml", container.as_bytes()),
+        ("OEBPS/content.opf", opf.as_bytes()),
+        ("OEBPS/t.xhtml", xhtml.as_bytes()),
+    ] {
+        w.start_file(
+            name,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        use std::io::Write as _;
+        w.write_all(data).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+fn sample_mobi(title: &str, marker: &str) -> Vec<u8> {
+    // Minimal valid PDB+MOBI. Title carries the seed so contents differ.
+    let mut b = vec![0u8; 512];
+    let name = format!("{title} {marker}");
+    let nb = name.as_bytes();
+    let n = nb.len().min(31);
+    b[0..n].copy_from_slice(&nb[..n]);
+    b[60..64].copy_from_slice(b"BOOK");
+    b[64..68].copy_from_slice(b"MOBI");
+    b[76..78].copy_from_slice(&1u16.to_be_bytes());
+    b[78..82].copy_from_slice(&128u32.to_be_bytes());
+    let r = 128;
+    b[r..r + 2].copy_from_slice(&1u16.to_be_bytes());
+    b[r + 16..r + 20].copy_from_slice(b"MOBI");
+    let m = r + 16;
+    b[m + 4..m + 8].copy_from_slice(&0xE8u32.to_be_bytes());
+    b[m + 8..m + 12].copy_from_slice(&2u32.to_be_bytes());
+    b[m + 12..m + 16].copy_from_slice(&65001u32.to_be_bytes());
+    let title_b = format!("{title}-{marker}");
+    let tb = title_b.as_bytes();
+    let tpos = 200;
+    b[tpos..tpos + tb.len()].copy_from_slice(tb);
+    b[m + 0x54..m + 0x58].copy_from_slice(&72u32.to_be_bytes());
+    b[m + 0x58..m + 0x5C].copy_from_slice(&(tb.len() as u32).to_be_bytes());
+    b[m + 0x5C..m + 0x60].copy_from_slice(&9u32.to_be_bytes());
+    b
+}
+
+pub(crate) fn sample_file(name: &str, title: &str, creator: &str, marker: &str) -> Vec<u8> {
+    if name.ends_with(".epub") {
+        sample_epub(title, creator, marker)
+    } else {
+        sample_mobi(title, marker)
+    }
+}
+
+pub(crate) fn write(root: &Path, rel: &str, bytes: &[u8]) {
+    let p = root.join(rel);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(p, bytes).unwrap();
+}
+
+pub(crate) async fn scan(db: &Db, cache: &Path) -> ScanReport {
+    let mut opts = test_opts(cache);
+    opts.cache_dir = cache.to_path_buf();
+    scan_collection(db, "main", &opts).await.unwrap()
+}
+
+#[tokio::test]
+async fn only_completed_marks_missing() {
+    assert!(ScanOutcome::Completed.may_mark_missing());
+    assert!(!ScanOutcome::CompletedWithWarnings.may_mark_missing());
+}
+
+#[tokio::test]
+async fn scan_emits_outbox_events_atomically() {
+    let (_d, db, root, cache) = test_setup().await;
+    write(&root, "a.epub", &sample_epub("A", "Auth", "one"));
+    let r1 = scan(&db, &cache).await;
+    assert_eq!(r1.outcome, ScanOutcome::Completed);
+    let events = db.outbox_claim(100, 60, "test").await.unwrap();
+    let topics: Vec<&str> = events.iter().map(|e| e.topic.as_str()).collect();
+    assert!(topics.contains(&"scan.started"), "{topics:?}");
+    assert!(topics.contains(&"scan.finished"), "{topics:?}");
+    assert!(topics.contains(&"book.created"), "{topics:?}");
+    assert!(topics.contains(&"file.added"), "{topics:?}");
+    for e in &events {
+        db.outbox_ack(e.id).await.unwrap();
+    }
+    // Second scan: no changes, but lifecycle events still bracket it.
+    let r2 = scan(&db, &cache).await;
+    assert_eq!((r2.added, r2.updated, r2.moved, r2.missing), (0, 0, 0, 0));
+    let events = db.outbox_claim(100, 60, "test").await.unwrap();
+    let topics: Vec<&str> = events.iter().map(|e| e.topic.as_str()).collect();
+    assert_eq!(topics, vec!["scan.started", "scan.finished"]);
+}
+
+#[tokio::test]
+async fn scan_adds_and_converges() {
+    let (_d, db, root, cache) = test_setup().await;
+    write(&root, "a.epub", &sample_epub("A", "Auth", "one"));
+    write(&root, "sub/b.epub", &sample_epub("B", "Auth", "two"));
+    let r1 = scan(&db, &cache).await;
+    assert_eq!(r1.outcome, ScanOutcome::Completed);
+    assert_eq!(r1.added, 2);
+    let r2 = scan(&db, &cache).await;
+    assert_eq!((r2.added, r2.updated, r2.moved, r2.missing), (0, 0, 0, 0));
+}
+
+#[tokio::test]
+async fn metadata_less_file_in_subdirectory_stores_bare_stem_title() {
+    let (_d, db, root, cache) = test_setup().await;
+    write(
+        &root,
+        "sub/no-metadata.epub",
+        &sample_epub("", "Auth", "nomd"),
+    );
+    let r1 = scan(&db, &cache).await;
+    assert_eq!(r1.added, 1);
+    let rows = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let book = db.get_book(rows[0].book_id).await.unwrap();
+    assert_eq!(book.title, "no-metadata");
+}
+
+#[tokio::test]
+async fn rename_preserves_book_identity() {
+    let (_d, db, root, cache) = test_setup().await;
+    write(&root, "a.epub", &sample_epub("A", "Auth", "one"));
+    scan(&db, &cache).await;
+    let before = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(before.len(), 1);
+    let book_id = before[0].book_id;
+    std::fs::rename(root.join("a.epub"), root.join("renamed.epub")).unwrap();
+    let r = scan(&db, &cache).await;
+    assert_eq!(r.moved, 1);
+    assert_eq!(r.added, 0);
+    let after = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].book_id, book_id);
+    assert_eq!(after[0].rel_path_raw, "renamed.epub");
+    // The moved row must not be marked missing in the same scan.
+    assert_eq!(after[0].status, "present");
+}
+
+#[tokio::test]
+async fn exact_duplicate_links_same_book() {
+    let (_d, db, root, cache) = test_setup().await;
+    let bytes = sample_epub("A", "Auth", "one");
+    write(&root, "a.epub", &bytes);
+    write(&root, "sub/copy.epub", &bytes);
+    let r = scan(&db, &cache).await;
+    assert_eq!(r.added, 2);
+    let rows = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].book_id, rows[1].book_id);
+}
