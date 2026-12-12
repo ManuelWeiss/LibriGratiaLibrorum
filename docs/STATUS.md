@@ -1239,3 +1239,57 @@ plus this section.
   `crates/auth/Cargo.toml` + `crates/collfs/Cargo.toml` unchanged
   (no dependency change).
 
+## Phase 3 — Api/core/jobs test splits (pure refactor, `opencode/split-rest` — slice 3 of 3)
+
+Finished the `api`/`core`/`jobs` test splits carried as WIP in the
+formats/calibre/scanner/cli slice (`cc5fafd`): verified each is a
+pure test move — inline `mod tests` out of `lib.rs` into the
+`src/<name>_tests.rs` file declared as `#[cfg(test)] mod
+<name>_tests;` in `lib.rs`, per the AGENTS.md test-placement rule.
+No test file needed a change in this slice (the WIP moves were
+already verbatim), and the production diff versus this slice's
+starting HEAD is empty (`git diff HEAD -- crates/api/src/lib.rs
+crates/core/src/lib.rs crates/jobs/src/lib.rs` prints nothing);
+auth/collfs/formats/calibre/scanner/cli/frontend/server/storage
+untouched.
+
+| Surface | Behaviour |
+|---|---|
+| `api` (2 files, 98 lines) | `lib.rs` (73) production only (`Health`/`ApiError`/`ProblemDetails`); `api_tests.rs` (25) tests. |
+| `core` (3 files, 218 lines) | `lib.rs` (90) production only (`Actor`/`ExecutionContext`/`AccessLevel`/`CoreError`/`Versioned` + `domain` re-exports); `domain.rs` (108) unchanged; `core_tests.rs` (20) tests. |
+| `jobs` (2 files, 306 lines) | `lib.rs` (204) production only (`JobState`/`JobKind`/`idempotency_key` + lease `Worker`); `jobs_tests.rs` (102) tests. |
+
+### Verification
+
+- 178 tests passing (suite's own lines) — identical to main, same
+  test names: api 2, auth 7, calibre 6, cli 8, collfs 11, core 2,
+  formats 13, jobs 4, scanner 20, server 92, storage 13. Pure moves
+  (test-name sets diffed against `main` exactly). Assertion
+  integrity: extracted each crate's inline `mod tests` from
+  `3bc0451` and the new `*_tests.rs`, stripped only the import
+  lines (`super::*` → `crate::{...}`/`crate::*` + `uuid::Uuid` in
+  core) and whitespace-normalized — **all three crates are token-
+  identical** (api 2 tests / 12 `assert*` sites, core 2 / 2, jobs
+  4 / 12; 0 `#[ignore]` added, no test weakened, deleted, or
+  renamed). No test-helper extraction in this slice — the jobs
+  handlers/`test_db` fixture moved verbatim with the tests.
+- Production parity: each `lib.rs` minus its `#[cfg(test)] mod`
+  declaration is byte-identical to `3bc0451`; versus `main` the
+  only `lib.rs` change is that declaration (`mod tests` → `mod
+  api_tests`/`core_tests`/`jobs_tests`); `#[allow]` count identical
+  to main (api 0, core 0, jobs 1 — `async_fn_in_trait`, unchanged
+  in place); `crates/{api,core,jobs}/Cargo.toml` unchanged (no
+  dependency change).
+- `cargo fmt --check` clean; `cargo clippy --workspace
+  --all-targets -- -D warnings` zero warnings.
+  `jscpd crates --min-lines 10 --min-tokens 50 --threshold 5`
+  green (26 clones / 438 lines, 1.51%, exit 0) — no clone in
+  `crates/api`, `crates/core`, or `crates/jobs`; the 26 are the
+  same pre-existing pairs as slice 2.
+
+Next: orchestrator merge of `opencode/split-rest` (all crate
+splits complete on this branch after slices 1–3); the standing
+queue after that is collection sharing over HTTP + Share dialog,
+move/copy between collections, outbox retention + webhooks, and UI
+e2e (see "Next — consolidated" above).
+
