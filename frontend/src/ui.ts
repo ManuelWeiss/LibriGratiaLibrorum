@@ -46,7 +46,7 @@ export function loading(label = "Loading…"): HTMLElement {
 }
 
 export function emptyState(message: string): HTMLElement {
-  return h("p", { class: "status" }, message);
+  return h("div", { class: "empty-state" }, h("p", {}, message));
 }
 
 /** Error banner. Shows the RFC 9457 detail as plain text. */

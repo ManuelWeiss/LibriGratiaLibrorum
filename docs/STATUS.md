@@ -494,18 +494,24 @@ Decided: `webapp-testing` skill gets installed (for UI e2e), React
 and generic-rust skill collections skipped (vanilla TS; repo gates
 already cover style).
 
+Reprioritization (2026-12-13, owner): collection sharing is NOT
+important — deferred indefinitely (stays CLI-only). Order going
+forward: UI polish, then admin UI (users, jobs/scans,
+collections management), then move/copy, outbox + webhooks, UI e2e.
+
 Remaining, in order:
-1. Finish the crate splits already staged in the worker worktree
-   (formats/calibre, then scanner/cli — same area-grouped rules).
-2. Collection sharing over HTTP + Share dialog (plan §2.1/§7:
-   members list/grant/revoke/level-change with audit, private by
-   default, revocation immediate everywhere incl. live SSE; UI:
-   multi-select users, read/write picker, member list, revoke).
-3. Move/copy between collections (plan §2.2: physical move,
+1. Crate splits — LANDED (`908ee80`, 178/178 green).
+2. UI polish P1 (this branch): shell/topbar, button/disabled
+   system, bulk-bar shelf picker + help blocks, empty states.
+3. Admin UI over HTTP (new endpoints + views): users admin
+   (list/create/disable, password reset, session revoke); jobs &
+   scans (trigger scan, live SSE progress, cancel); collections
+   management (create/delete, members read-only — no sharing UI).
+4. Move/copy between collections (plan §2.2: physical move,
    reference transfer, copy as a queued audited `move_files` job;
    service first, UI on book detail + bulk selection after).
-4. Outbox retention + webhook delivery (HMAC, EgressGuard, retries).
-5. UI end-to-end tests (install `webapp-testing` first — needs a
+5. Outbox retention + webhook delivery (HMAC, EgressGuard, retries).
+6. UI end-to-end tests (install `webapp-testing` first — needs a
    worker restart, so bundle it with a quiet window).
 
 ## Phase 3 — API contract tests over the OpenAPI spec (landed, `opencode/contract-tests`)
@@ -1293,3 +1299,34 @@ queue after that is collection sharing over HTTP + Share dialog,
 move/copy between collections, outbox retention + webhooks, and UI
 e2e (see "Next — consolidated" above).
 
+
+## Polish P1 — shell + bulk bars + empty states (2026-12-13, `hermes/polish-p1-shell-bulk`)
+
+Owner reprioritization: sharing deferred indefinitely, polish first,
+then admin UI. First polish slice, done locally with browser
+verification (Chromium against a scratch instance: 5-book fixture
+library, admin + reader users):
+
+- Topbar stays a single row at every width (`nowrap`, nav scrolls
+  horizontally, user area pinned right); active nav gets an
+  underline in addition to bold. Narrow-width topbar padding/brand
+  tightening under 700px.
+- Button system: `:disabled` keeps 0.55 opacity and now shows
+  `not-allowed`; searchbar stretches so input/button heights match.
+- Bulk bars (library + book detail): shelf `<select>` gets a visible
+  `Shelf` label and a `Choose shelf…` placeholder; with zero shelves
+  the picker + Add leave the bar and a `help-block` below it links
+  to `/shelves` instead of the old inline `muted` text. Book-detail
+  Add stays disabled until a shelf is chosen (plus an empty-value
+  guard in the handler).
+- `emptyState()` is now a centered `.empty-state` block instead of
+  a bare muted paragraph (library, shelves, shelf detail).
+
+Verification: `tsc --noEmit` clean, `vite build` green; browser
+walk: login, library (both no-shelf help and populated picker),
+shelf create, book detail, collections/shelves/duplicates/missing.
+No Rust touched — cargo suite untouched (still 178/178 on `main`).
+
+Next: P2 (loading/error/empty consistency across views,
+collections table actions) then admin UI slices (users, jobs/scans,
+collections management) per the reordered queue above.
