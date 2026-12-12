@@ -1,10 +1,10 @@
 //! Transactional book-file writes (insert / refresh / presence / hash).
 
 use crate::Tx;
-use crate::exec_files::{mark_missing_on, refresh_file_on, set_file_hash_on};
-use crate::exec_files_io::{
-    FileInsert, find_present_by_hash_on, get_file_on, insert_file_on, set_file_present_on,
-    touch_file_on, update_file_format_on, update_file_paths_on,
+use crate::exec_files::{
+    FileInsert, find_present_by_hash_on, get_file_on, insert_file_on, mark_missing_on,
+    refresh_file_on, set_file_hash_on, set_file_present_on, touch_file_on, update_file_format_on,
+    update_file_paths_on,
 };
 use crate::{BookFileRow, StorageError};
 
