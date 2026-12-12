@@ -3,7 +3,7 @@
 
 import { ApiProblemError, describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
 
 export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   const uuid = ctx.match.params["uuid"] ?? "";
@@ -139,19 +139,37 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
   try {
     const shelves = await ctx.api.listShelves();
     if (shelves.length === 0) {
-      shelfSection.append(h("p", { class: "muted" }, "You have no shelves yet."));
+      shelfSection.append(
+        h(
+          "p",
+          { class: "help-block" },
+          "No shelves yet — ",
+          link("/shelves", "create one on the Shelves page"),
+          " to file this book here.",
+        ),
+      );
     } else {
       const select = document.createElement("select");
       select.setAttribute("aria-label", "Choose a shelf");
+      const placeholder = document.createElement("option");
+      placeholder.value = "";
+      placeholder.textContent = "Choose shelf…";
+      select.append(placeholder);
       for (const shelf of shelves) {
         const option = document.createElement("option");
         option.value = shelf.uuid;
         option.textContent = shelf.name;
         select.append(option);
       }
+      const picker = h("label", { class: "shelf-picker" }, "Shelf", select);
       const addBtn = h("button", { type: "button", class: "btn" }, "Add");
+      addBtn.disabled = true;
+      select.addEventListener("change", () => {
+        addBtn.disabled = select.value === "";
+      });
       addBtn.addEventListener("click", () => {
         void (async () => {
+          if (select.value === "") return;
           clear(shelfStatus);
           try {
             await ctx.api.addShelfBook(select.value, detail.uuid);
@@ -161,7 +179,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
           }
         })();
       });
-      shelfSection.append(h("div", { class: "inline-form" }, select, addBtn));
+      shelfSection.append(h("div", { class: "inline-form" }, picker, addBtn));
     }
   } catch {
     // Shelves are optional here; the detail page stays usable.
