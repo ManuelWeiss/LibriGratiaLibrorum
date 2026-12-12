@@ -430,6 +430,51 @@ two-step); `frontend/dist/` is git-ignored.
   script, hashed asset `text/javascript`, deep link serves index,
   `/api/nope` stays JSON 404, login → `/me` round-trip 200.
 
+## Phase 3 — Formats/calibre/scanner/cli splits (pure refactor, `opencode/split-rest`)
+
+Salvaged the superseded storage-split worktree's WIP onto the
+consolidated `main` (rebased `eb2c6d7`, stash-applied; one conflict in
+`crates/auth/src/lib.rs` — kept the WIP module split and re-applied the
+`access_allows` dedup from `opencode/dedup` (`b151f40`) on top, so no
+dedup was lost) and finished the remaining crate splits.
+`crates/formats/src/lib.rs` (1,793), `crates/calibre/src/lib.rs`
+(1,445), `crates/scanner/src/lib.rs` + `watch.rs` (1,399 + 598), and
+`crates/cli/src/main.rs` (1,307) are now module trees, every file
+≤250 lines (largest: `epub/opf.rs` 251, `cli_tests.rs` 229,
+`epub/package.rs` 227). The WIP also carried `api`/`auth`/`collfs`/
+`core`/`jobs` splits; each was inspected and kept after verifying it
+is a pure area-split (details below) — none was dropped, and nothing
+else changed. Public APIs unchanged (thin roots with `pub use`
+re-exports; `pub(crate)` widened only where cross-module use
+requires it). No behaviour, dependency, or API change; `#[allow]`
+count identical to main (re-added main's `too_many_lines` on
+`parse_opf` verbatim — it moved with the function).
+
+| Surface | Behaviour |
+|---|---|
+| `formats` (12 files, 1,836 lines) | `lib.rs` holds the format-neutral types (`Format`, `RawMetadata`, `Cover`, `TocEntry`, `ParseLimits`, `FormatError`, the `FormatHandler` port) + text helpers (`sort_key`, `truncate_field`, `unescape_xml`); `epub.rs` is the `EpubHandler` + `OpfData` plumbing, `epub/opf.rs` OPF metadata, `epub/package.rs` ZIP/package + cover wiring, `epub/toc.rs` cover-decode + nav/NCX TOC; `mobi.rs` is the `MobiHandler` + `mobi/parse.rs` record parsing; `xml.rs` the XML-side helpers (`sanitize_description`, `check_xml_bytes`, `Deadline`). Tests: `epub_tests.rs`, `mobi_tests.rs`, `formats_tests.rs` + `formats_test_support.rs`. |
+| `calibre` (10 files, 1,506 lines) | `lib.rs` holds `CalibreImportOptions`/`CalibreReport` + re-exports; `import.rs` the orchestration (`import_collection`), `import_apply.rs` book filling (locked-field aware, fill-empty-only), `load.rs` datatype/language maps + linked-name loading, `load_data.rs` books/identifiers/comments/data loading, `load_custom.rs` custom columns, `locks.rs` `metadata_locked_json` parsing, `norms.rs` row structs + schema/column introspection + path normalizations. Tests: `calibre_tests.rs` (fixtures) + `calibre_import_tests.rs`. |
+| `scanner` (14 files, 2,093 lines) | `lib.rs` is the thin root (re-exports `CollectionRow`, `scan_collection`, `ScanError`/`ScanOptions`/`ScanOutcome`/`ScanReport`); `types.rs` the public scan types, `scan.rs` the orchestration loop (`scan_collection`, candidate iteration), `discover.rs` the tree walk, `classify.rs` path/format classification + handler dispatch, `fingerprint.rs` blake3 fingerprint + full hash, `parse.rs` parse-new/refresh-changed, `scan_commit.rs` the commit phase (move detection, grouping, duplicates, missing), `books.rs` book creation + metadata/cover storage, `watch.rs` + `watch_sched.rs` the notify watcher + scheduled rescan. Tests: `scanner_tests.rs` + `scan_state_tests.rs` + `watch_tests.rs` + `watch_run_tests.rs`. |
+| `cli` (12 files, 1,423 lines) | `main.rs` holds the Clap definitions for all subcommands (204 lines: `Cli`, `Cmd`, `UserCmd`, `TokenCmd`, `ShareCmd`, `WorkerCmd`, `CalibreCmd` + `main`); `commands.rs` top-level dispatch (collections, scan, watch, inspect, reindex, backup, search, calibre); `commands_admin.rs` admin dispatch (user/token/share/worker); `cmd_helpers.rs` scan/enqueue/worker/search/calibre/stdin implementations; `users.rs`/`tokens.rs`/`shares.rs` the per-domain admin operations (kept separate: each is one domain, matching the server-split handler pattern); `backend.rs` data-dir/runtime/Db-open/jobs-handler wiring; `watch.rs` the watcher command. Tests: `cli_test_support.rs` + `cli_tests.rs` (users/tokens/shares/scan/worker) + `cli_tests2.rs` (search/watch/expiry/calibre). |
+| Kept WIP (`api` 2 files, `auth` 7, `collfs` 4, `core` 2+1, `jobs` 2) | `api`: tests extracted to `api_tests.rs` (lib 73, tests 25). `core`: tests extracted to `core_tests.rs` (lib 90, domain 108, tests 20). `jobs`: tests extracted to `jobs_tests.rs` (lib 204, tests 102). `collfs`: `lib.rs` (port types + trait, 190), `fs_linux.rs` (Linux backend, 286 — merged back the WIP's `fs_linux.rs`/`fs_linux_write.rs` pair: one backend, one module; read vs. write was a splinter), `fs_fallback.rs` (fallback, 217), `collfs_tests.rs` (202). `auth`: `lib.rs` (error, constants, `expiry_after_days`, re-exports, 67), `authz.rs` (`DbAuthz` authenticate + `access_allows`/`can_read`/`can_write`, 216), `password.rs` (argon2id, 58), `session.rs` (64-hex cookie secrets, 54), `token.rs` (`lgl_<hex>` bearer secrets, 31), `types.rs` (`Presented`/`Role`/`AuthnContext`, 41), `auth_tests.rs` (235). |
+
+### Verification
+
+- 178 tests passing (suite's own lines) — identical to main, same
+  test names: api 2, auth 7, calibre 6, cli 8, collfs 11, core 2,
+  formats 13, jobs 4, scanner 20, server 92, storage 13. Pure moves
+  (test-name sets diffed against `main` exactly; every assertion
+  untouched). Zero clippy warnings
+  (`cargo clippy --workspace --all-targets -- -D warnings`;
+  the earlier storage-slice clippy blocker in `cli_tests2.rs` no
+  longer exists — workspace clippy is clean), `cargo fmt --check`
+  clean.
+- `jscpd crates frontend/src --min-lines 10 --min-tokens 50
+  --threshold 5`: **28 clones / 463 lines (1.48%) → 28 clones /
+  462 lines (1.46%)**, exit 0 — the same pre-existing pairs
+  (calibre↔scanner test fixtures, `scan_commit` insert-file ×2,
+  storage/server/typescript/SQL pairs), only relocated by the moves.
+
 ## Next — consolidated (2026-12-12, pre-test-drive)
 
 Landed since the last queue update: merge/split backend + UI,
@@ -1154,4 +1199,97 @@ merge → banner stays on page; shelf grid/list toggle + Remove
 selected), then the still-open follow-ups: metadata-edit UI
 (PATCH/bulk-edit relations), move/copy + delete book (server not yet
 built), outbox retention + webhooks, and UI e2e.
+
+## Phase 3 — Auth/collfs splits (pure refactor, `opencode/split-rest` — slice 2 of 3)
+
+Finished the `auth` + `collfs` splits carried as WIP in the
+formats/calibre/scanner/cli slice: verified each module holds one
+cohesive area (no further split/merge beyond the two collfs
+fidelity fixes below), the `access_allows` dedup from `b151f40`
+is byte-identical, and there is no behaviour/API/dependency change
+(pure moves). `crates/auth/src/lib.rs` is the 67-line thin root
+(error, constants, `expiry_after_days`, re-exports); `crates/collfs/src/lib.rs`
+is the 192-line port root (types + trait + `open_collection`). Slice-3
+scope (`api`/`core`/`jobs` tests) untouched — diff is collfs-only
+plus this section.
+
+| Surface | Behaviour |
+|---|---|
+| `auth` (7 files, 702 lines) | `lib.rs` (67) is the crate root; `authz.rs` (216) is `DbAuthz` — `authenticate` (session/token/basic) + `scope_allows` + `access_allows`/`can_read_collection`/`can_write_collection`/`can_manage_users` + readable/writable collections; `password.rs` (58) is low-level secret crypto (argon2id `hash_password`/`verify_password`/`dummy_hash`, `os_random`, `random_hex`/`sha256_hex` shared by session/token — kept together, not splintered); `session.rs` (54) 64-hex cookie secrets (mint/hash/prefix/expiries/create/delete); `token.rs` (31) `lgl_<hex>` bearer secrets (mint/match/split); `types.rs` (41) `Presented`/`Role`/`AuthnContext`; `auth_tests.rs` (235) tests. No file changed in this slice — verified as one-area-per-module as-is. |
+| `collfs` (4 files, 899 lines) | `lib.rs` (192) port types (`RelativePath`, `FileMetadata`, `FsError`, `check_components`, `OpenedFile`) + `SecureCollectionFs` trait + `open_collection` dispatch + `mtime_ns_of`; `fs_linux.rs` (286) single merged Linux backend (`RustixCollectionFs`, one `openat2(RESOLVE_BENEATH)` per open; read/write pieces merged back — one backend, one module, justification: cohesive fd helpers + trait impl, under the ~400 guideline flag); `fs_fallback.rs` (219) non-Linux fallback; `collfs_tests.rs` (202) tests. This slice's only code changes: `fs_fallback.rs` dropped the split's duplicate `use std::path::{Path, PathBuf}` + unused top-level atomic import and restored the fallback module doc from main; `fs_linux.rs` tightened split-widened `pub(crate)` helpers/fields back to private (main parity — none are used cross-module); `lib.rs` restored the `open_collection` doc from main. |
+
+### Verification
+
+- 178 tests passing (suite's own lines) — identical to main, same
+  test names: api 2, auth 7, calibre 6, cli 8, collfs 11, core 2,
+  formats 13, jobs 4, scanner 20, server 92, storage 13. Pure moves
+  (test-name sets diffed against `main` exactly; every assertion
+  untouched).
+- `cargo fmt --check` clean; `cargo clippy --workspace --all-targets
+  -- -D warnings` zero warnings. `jscpd crates --min-lines 10
+  --min-tokens 50 --threshold 5` green (26 clones / 438 lines,
+  1.51%, exit 0) — the collfs `finish_open` pair is pre-existing
+  (both backends shared that tail before the split), no NEW clone
+  introduced by this slice.
+- `access_allows`/`can_read_collection`/`can_write_collection`
+  byte-identical to `b151f40` (diffed); `#[allow]` count identical
+  to main (0 in both crates); public API identical (auth: 6 `pub
+  fn`/`pub enum`/`pub struct` + 2 `pub const` sets match; collfs:
+  same `pub use` re-exports `RustixCollectionFs`/`FallbackCollectionFs`);
+  `crates/auth/Cargo.toml` + `crates/collfs/Cargo.toml` unchanged
+  (no dependency change).
+
+## Phase 3 — Api/core/jobs test splits (pure refactor, `opencode/split-rest` — slice 3 of 3)
+
+Finished the `api`/`core`/`jobs` test splits carried as WIP in the
+formats/calibre/scanner/cli slice (`cc5fafd`): verified each is a
+pure test move — inline `mod tests` out of `lib.rs` into the
+`src/<name>_tests.rs` file declared as `#[cfg(test)] mod
+<name>_tests;` in `lib.rs`, per the AGENTS.md test-placement rule.
+No test file needed a change in this slice (the WIP moves were
+already verbatim), and the production diff versus this slice's
+starting HEAD is empty (`git diff HEAD -- crates/api/src/lib.rs
+crates/core/src/lib.rs crates/jobs/src/lib.rs` prints nothing);
+auth/collfs/formats/calibre/scanner/cli/frontend/server/storage
+untouched.
+
+| Surface | Behaviour |
+|---|---|
+| `api` (2 files, 98 lines) | `lib.rs` (73) production only (`Health`/`ApiError`/`ProblemDetails`); `api_tests.rs` (25) tests. |
+| `core` (3 files, 218 lines) | `lib.rs` (90) production only (`Actor`/`ExecutionContext`/`AccessLevel`/`CoreError`/`Versioned` + `domain` re-exports); `domain.rs` (108) unchanged; `core_tests.rs` (20) tests. |
+| `jobs` (2 files, 306 lines) | `lib.rs` (204) production only (`JobState`/`JobKind`/`idempotency_key` + lease `Worker`); `jobs_tests.rs` (102) tests. |
+
+### Verification
+
+- 178 tests passing (suite's own lines) — identical to main, same
+  test names: api 2, auth 7, calibre 6, cli 8, collfs 11, core 2,
+  formats 13, jobs 4, scanner 20, server 92, storage 13. Pure moves
+  (test-name sets diffed against `main` exactly). Assertion
+  integrity: extracted each crate's inline `mod tests` from
+  `3bc0451` and the new `*_tests.rs`, stripped only the import
+  lines (`super::*` → `crate::{...}`/`crate::*` + `uuid::Uuid` in
+  core) and whitespace-normalized — **all three crates are token-
+  identical** (api 2 tests / 12 `assert*` sites, core 2 / 2, jobs
+  4 / 12; 0 `#[ignore]` added, no test weakened, deleted, or
+  renamed). No test-helper extraction in this slice — the jobs
+  handlers/`test_db` fixture moved verbatim with the tests.
+- Production parity: each `lib.rs` minus its `#[cfg(test)] mod`
+  declaration is byte-identical to `3bc0451`; versus `main` the
+  only `lib.rs` change is that declaration (`mod tests` → `mod
+  api_tests`/`core_tests`/`jobs_tests`); `#[allow]` count identical
+  to main (api 0, core 0, jobs 1 — `async_fn_in_trait`, unchanged
+  in place); `crates/{api,core,jobs}/Cargo.toml` unchanged (no
+  dependency change).
+- `cargo fmt --check` clean; `cargo clippy --workspace
+  --all-targets -- -D warnings` zero warnings.
+  `jscpd crates --min-lines 10 --min-tokens 50 --threshold 5`
+  green (26 clones / 438 lines, 1.51%, exit 0) — no clone in
+  `crates/api`, `crates/core`, or `crates/jobs`; the 26 are the
+  same pre-existing pairs as slice 2.
+
+Next: orchestrator merge of `opencode/split-rest` (all crate
+splits complete on this branch after slices 1–3); the standing
+queue after that is collection sharing over HTTP + Share dialog,
+move/copy between collections, outbox retention + webhooks, and UI
+e2e (see "Next — consolidated" above).
 
