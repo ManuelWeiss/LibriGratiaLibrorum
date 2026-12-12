@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn tmp_name() -> String {
+fn tmp_name() -> String {
     format!(
         ".lgl-tmp-{}-{}.part",
         std::process::id(),
@@ -32,8 +32,8 @@ pub(crate) fn tmp_name() -> String {
 /// root fd with `RESOLVE_BENEATH` (plus `NO_SYMLINKS` unless following is
 /// enabled). No canonicalize-then-open anywhere on this path.
 pub struct RustixCollectionFs {
-    pub(crate) root_fd: OwnedFd,
-    pub(crate) follow_symlinks: bool,
+    root_fd: OwnedFd,
+    follow_symlinks: bool,
 }
 
 impl std::fmt::Debug for RustixCollectionFs {
@@ -58,7 +58,7 @@ impl RustixCollectionFs {
         })
     }
 
-    pub(crate) fn resolve_flags(&self) -> ResolveFlags {
+    fn resolve_flags(&self) -> ResolveFlags {
         let mut r = ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS;
         if !self.follow_symlinks {
             r |= ResolveFlags::NO_SYMLINKS;
@@ -66,7 +66,7 @@ impl RustixCollectionFs {
         r
     }
 
-    pub(crate) fn open_fd(&self, raw: &str, oflags: OFlags) -> Result<OwnedFd, FsError> {
+    fn open_fd(&self, raw: &str, oflags: OFlags) -> Result<OwnedFd, FsError> {
         let _ = check_components(raw)?;
         openat2(
             &self.root_fd,
@@ -80,7 +80,7 @@ impl RustixCollectionFs {
 
     /// Resolve all but the last component to a directory fd, never
     /// following symlinks. The final name may not contain `/`.
-    pub(crate) fn open_parent(&self, raw: &str) -> Result<(OwnedFd, String), FsError> {
+    fn open_parent(&self, raw: &str) -> Result<(OwnedFd, String), FsError> {
         let comps = check_components(raw)?;
         let mut dir = openat(
             &self.root_fd,
@@ -102,7 +102,7 @@ impl RustixCollectionFs {
     }
 }
 
-pub(crate) fn map_err(e: rustix::io::Errno) -> FsError {
+fn map_err(e: rustix::io::Errno) -> FsError {
     match e {
         Errno::NOENT | Errno::NOTDIR => FsError::NotFound,
         Errno::LOOP | Errno::XDEV | Errno::NAMETOOLONG => FsError::UnsafePath,
@@ -110,7 +110,7 @@ pub(crate) fn map_err(e: rustix::io::Errno) -> FsError {
     }
 }
 
-pub(crate) fn finish_open(fd: OwnedFd) -> Result<OpenedFile, FsError> {
+fn finish_open(fd: OwnedFd) -> Result<OpenedFile, FsError> {
     let file = std::fs::File::from(fd);
     let md = file.metadata().map_err(|e| FsError::Io(e.to_string()))?;
     if !md.file_type().is_file() {
@@ -123,13 +123,13 @@ pub(crate) fn finish_open(fd: OwnedFd) -> Result<OpenedFile, FsError> {
 }
 
 #[cfg(unix)]
-pub(crate) fn dev_ino(md: &std::fs::Metadata) -> (u64, u64) {
+fn dev_ino(md: &std::fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt as _;
     (md.dev(), md.ino())
 }
 
 #[cfg(not(unix))]
-pub(crate) fn dev_ino(_md: &std::fs::Metadata) -> (u64, u64) {
+fn dev_ino(_md: &std::fs::Metadata) -> (u64, u64) {
     (0, 0)
 }
 
