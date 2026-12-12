@@ -430,6 +430,51 @@ two-step); `frontend/dist/` is git-ignored.
   script, hashed asset `text/javascript`, deep link serves index,
   `/api/nope` stays JSON 404, login → `/me` round-trip 200.
 
+## Phase 3 — Formats/calibre/scanner/cli splits (pure refactor, `opencode/split-rest`)
+
+Salvaged the superseded storage-split worktree's WIP onto the
+consolidated `main` (rebased `eb2c6d7`, stash-applied; one conflict in
+`crates/auth/src/lib.rs` — kept the WIP module split and re-applied the
+`access_allows` dedup from `opencode/dedup` (`b151f40`) on top, so no
+dedup was lost) and finished the remaining crate splits.
+`crates/formats/src/lib.rs` (1,793), `crates/calibre/src/lib.rs`
+(1,445), `crates/scanner/src/lib.rs` + `watch.rs` (1,399 + 598), and
+`crates/cli/src/main.rs` (1,307) are now module trees, every file
+≤250 lines (largest: `epub/opf.rs` 251, `cli_tests.rs` 229,
+`epub/package.rs` 227). The WIP also carried `api`/`auth`/`collfs`/
+`core`/`jobs` splits; each was inspected and kept after verifying it
+is a pure area-split (details below) — none was dropped, and nothing
+else changed. Public APIs unchanged (thin roots with `pub use`
+re-exports; `pub(crate)` widened only where cross-module use
+requires it). No behaviour, dependency, or API change; `#[allow]`
+count identical to main (re-added main's `too_many_lines` on
+`parse_opf` verbatim — it moved with the function).
+
+| Surface | Behaviour |
+|---|---|
+| `formats` (12 files, 1,836 lines) | `lib.rs` holds the format-neutral types (`Format`, `RawMetadata`, `Cover`, `TocEntry`, `ParseLimits`, `FormatError`, the `FormatHandler` port) + text helpers (`sort_key`, `truncate_field`, `unescape_xml`); `epub.rs` is the `EpubHandler` + `OpfData` plumbing, `epub/opf.rs` OPF metadata, `epub/package.rs` ZIP/package + cover wiring, `epub/toc.rs` cover-decode + nav/NCX TOC; `mobi.rs` is the `MobiHandler` + `mobi/parse.rs` record parsing; `xml.rs` the XML-side helpers (`sanitize_description`, `check_xml_bytes`, `Deadline`). Tests: `epub_tests.rs`, `mobi_tests.rs`, `formats_tests.rs` + `formats_test_support.rs`. |
+| `calibre` (10 files, 1,506 lines) | `lib.rs` holds `CalibreImportOptions`/`CalibreReport` + re-exports; `import.rs` the orchestration (`import_collection`), `import_apply.rs` book filling (locked-field aware, fill-empty-only), `load.rs` datatype/language maps + linked-name loading, `load_data.rs` books/identifiers/comments/data loading, `load_custom.rs` custom columns, `locks.rs` `metadata_locked_json` parsing, `norms.rs` row structs + schema/column introspection + path normalizations. Tests: `calibre_tests.rs` (fixtures) + `calibre_import_tests.rs`. |
+| `scanner` (14 files, 2,093 lines) | `lib.rs` is the thin root (re-exports `CollectionRow`, `scan_collection`, `ScanError`/`ScanOptions`/`ScanOutcome`/`ScanReport`); `types.rs` the public scan types, `scan.rs` the orchestration loop (`scan_collection`, candidate iteration), `discover.rs` the tree walk, `classify.rs` path/format classification + handler dispatch, `fingerprint.rs` blake3 fingerprint + full hash, `parse.rs` parse-new/refresh-changed, `scan_commit.rs` the commit phase (move detection, grouping, duplicates, missing), `books.rs` book creation + metadata/cover storage, `watch.rs` + `watch_sched.rs` the notify watcher + scheduled rescan. Tests: `scanner_tests.rs` + `scan_state_tests.rs` + `watch_tests.rs` + `watch_run_tests.rs`. |
+| `cli` (12 files, 1,423 lines) | `main.rs` holds the Clap definitions for all subcommands (204 lines: `Cli`, `Cmd`, `UserCmd`, `TokenCmd`, `ShareCmd`, `WorkerCmd`, `CalibreCmd` + `main`); `commands.rs` top-level dispatch (collections, scan, watch, inspect, reindex, backup, search, calibre); `commands_admin.rs` admin dispatch (user/token/share/worker); `cmd_helpers.rs` scan/enqueue/worker/search/calibre/stdin implementations; `users.rs`/`tokens.rs`/`shares.rs` the per-domain admin operations (kept separate: each is one domain, matching the server-split handler pattern); `backend.rs` data-dir/runtime/Db-open/jobs-handler wiring; `watch.rs` the watcher command. Tests: `cli_test_support.rs` + `cli_tests.rs` (users/tokens/shares/scan/worker) + `cli_tests2.rs` (search/watch/expiry/calibre). |
+| Kept WIP (`api` 2 files, `auth` 7, `collfs` 4, `core` 2+1, `jobs` 2) | `api`: tests extracted to `api_tests.rs` (lib 73, tests 25). `core`: tests extracted to `core_tests.rs` (lib 90, domain 108, tests 20). `jobs`: tests extracted to `jobs_tests.rs` (lib 204, tests 102). `collfs`: `lib.rs` (port types + trait, 190), `fs_linux.rs` (Linux backend, 286 — merged back the WIP's `fs_linux.rs`/`fs_linux_write.rs` pair: one backend, one module; read vs. write was a splinter), `fs_fallback.rs` (fallback, 217), `collfs_tests.rs` (202). `auth`: `lib.rs` (error, constants, `expiry_after_days`, re-exports, 67), `authz.rs` (`DbAuthz` authenticate + `access_allows`/`can_read`/`can_write`, 216), `password.rs` (argon2id, 58), `session.rs` (64-hex cookie secrets, 54), `token.rs` (`lgl_<hex>` bearer secrets, 31), `types.rs` (`Presented`/`Role`/`AuthnContext`, 41), `auth_tests.rs` (235). |
+
+### Verification
+
+- 178 tests passing (suite's own lines) — identical to main, same
+  test names: api 2, auth 7, calibre 6, cli 8, collfs 11, core 2,
+  formats 13, jobs 4, scanner 20, server 92, storage 13. Pure moves
+  (test-name sets diffed against `main` exactly; every assertion
+  untouched). Zero clippy warnings
+  (`cargo clippy --workspace --all-targets -- -D warnings`;
+  the earlier storage-slice clippy blocker in `cli_tests2.rs` no
+  longer exists — workspace clippy is clean), `cargo fmt --check`
+  clean.
+- `jscpd crates frontend/src --min-lines 10 --min-tokens 50
+  --threshold 5`: **28 clones / 463 lines (1.48%) → 28 clones /
+  462 lines (1.46%)**, exit 0 — the same pre-existing pairs
+  (calibre↔scanner test fixtures, `scan_commit` insert-file ×2,
+  storage/server/typescript/SQL pairs), only relocated by the moves.
+
 ## Next — consolidated (2026-12-12, pre-test-drive)
 
 Landed since the last queue update: merge/split backend + UI,

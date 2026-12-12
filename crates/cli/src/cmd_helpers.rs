@@ -1,0 +1,158 @@
+//! Scan, worker, search, calibre and stdin helpers.
+
+use crate::backend::CliHandler;
+use lgl_jobs::{JobKind, Worker, idempotency_key};
+use lgl_scanner::{ScanOutcome, ScanReport};
+use lgl_storage::{Db, JobRow, SearchHit};
+use std::path::Path;
+
+pub(crate) async fn scan_inline(
+    db: &Db,
+    data_dir: &Path,
+    collection: &str,
+    deep: bool,
+) -> anyhow::Result<ScanReport> {
+    let opts = lgl_scanner::ScanOptions {
+        deep,
+        cache_dir: data_dir.join("cache"),
+        ..Default::default()
+    };
+    let rep = lgl_scanner::scan_collection(db, collection, &opts).await?;
+    println!(
+        "scan {collection}: {:?} gen={} added={} updated={} moved={} restored={} missing={}",
+        rep.outcome, rep.generation, rep.added, rep.updated, rep.moved, rep.restored, rep.missing
+    );
+    for w in &rep.warnings {
+        println!("warning: {w}");
+    }
+    if matches!(rep.outcome, ScanOutcome::Aborted | ScanOutcome::Failed) {
+        anyhow::bail!("scan did not complete: {:?}", rep.outcome);
+    }
+    Ok(rep)
+}
+
+pub(crate) async fn scan_enqueue(
+    db: &Db,
+    data_dir: &Path,
+    collection: &str,
+    deep: bool,
+) -> anyhow::Result<JobRow> {
+    let _ = data_dir;
+    let key = idempotency_key(JobKind::ScanCollection, collection);
+    let payload = serde_json::json!({"collection": collection, "deep": deep}).to_string();
+    let job = db
+        .enqueue_job("scan_collection", &key, &payload, 0, 3, 0)
+        .await?;
+    println!("enqueued job id={} key={}", job.id, job.idempotency_key);
+    Ok(job)
+}
+
+pub(crate) async fn worker_run(
+    db: &Db,
+    data_dir: &Path,
+    once: bool,
+    until_idle: bool,
+    kinds: Vec<String>,
+    lease_secs: i64,
+) -> anyhow::Result<usize> {
+    let _ = until_idle;
+    for k in &kinds {
+        if k != "scan_collection" && k != "reindex" {
+            anyhow::bail!("unsupported kind: {k}");
+        }
+    }
+    let recovered = db.recover_crashed().await?;
+    println!("recovered {recovered} stale jobs");
+    let handler = CliHandler {
+        db: db.clone(),
+        data_dir: data_dir.to_path_buf(),
+    };
+    let worker = Worker::new(db.clone(), kinds, lease_secs, handler);
+    if once {
+        let did = worker.run_once().await?;
+        Ok(if did { 1 } else { 0 })
+    } else {
+        let n = worker.run_until_idle().await?;
+        Ok(n)
+    }
+}
+
+pub(crate) async fn search_cmd(
+    db: &Db,
+    data_dir: &Path,
+    query: &str,
+    collections: &[String],
+    limit: i64,
+) -> anyhow::Result<Vec<SearchHit>> {
+    let _ = data_dir;
+    let ids: Vec<i64> = if collections.is_empty() {
+        db.list_collections()
+            .await?
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
+    } else {
+        let mut out = Vec::new();
+        for name in collections {
+            let c = db.get_collection_by_name(name).await?;
+            out.push(c.id);
+        }
+        out
+    };
+    let hits = db.search_books(&ids, query, limit).await?;
+    for h in &hits {
+        println!("{} {}", h.book_id, h.title);
+        println!("  {}", h.snippet);
+    }
+    Ok(hits)
+}
+
+pub(crate) async fn calibre_import(
+    db: &Db,
+    data_dir: &Path,
+    collection: &str,
+    calibre_db: &Path,
+    dry_run: bool,
+) -> anyhow::Result<lgl_calibre::CalibreReport> {
+    let _ = data_dir;
+    let coll = match db.get_collection_by_name(collection).await {
+        Ok(c) => c,
+        Err(_) => {
+            if let Ok(id) = collection.parse::<i64>() {
+                db.get_collection(id).await?
+            } else {
+                db.get_collection_by_name(collection).await?
+            }
+        }
+    };
+    let opts = lgl_calibre::CalibreImportOptions { dry_run };
+    let rep = lgl_calibre::import_collection(db, coll.id, calibre_db, &opts).await?;
+    println!(
+        "calibre import {}: seen={} matched={} filled={} skipped={}",
+        if dry_run { "(dry-run)" } else { "" },
+        rep.books_seen,
+        rep.books_matched,
+        rep.fields_filled,
+        rep.books_skipped
+    );
+    for w in &rep.warnings {
+        println!("warning: {w}");
+    }
+    if dry_run {
+        println!("dry-run: no changes written");
+    }
+    Ok(rep)
+}
+
+pub(crate) fn read_password_stdin() -> anyhow::Result<String> {
+    use std::io::BufRead as _;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Ok(line)
+}
