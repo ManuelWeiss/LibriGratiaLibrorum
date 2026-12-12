@@ -234,7 +234,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     const bar = h(
       "div",
       { class: "bulk-bar inline-form" },
-      h("label", { class: "check" }, selectAll, " Select page"),
+      h("label", { class: "check" }, selectAll, " Select all on page"),
       count,
       select,
       addBtn,
