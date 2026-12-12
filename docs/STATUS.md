@@ -1200,3 +1200,42 @@ selected), then the still-open follow-ups: metadata-edit UI
 (PATCH/bulk-edit relations), move/copy + delete book (server not yet
 built), outbox retention + webhooks, and UI e2e.
 
+## Phase 3 — Auth/collfs splits (pure refactor, `opencode/split-rest` — slice 2 of 3)
+
+Finished the `auth` + `collfs` splits carried as WIP in the
+formats/calibre/scanner/cli slice: verified each module holds one
+cohesive area (no further split/merge beyond the two collfs
+fidelity fixes below), the `access_allows` dedup from `b151f40`
+is byte-identical, and there is no behaviour/API/dependency change
+(pure moves). `crates/auth/src/lib.rs` is the 67-line thin root
+(error, constants, `expiry_after_days`, re-exports); `crates/collfs/src/lib.rs`
+is the 192-line port root (types + trait + `open_collection`). Slice-3
+scope (`api`/`core`/`jobs` tests) untouched — diff is collfs-only
+plus this section.
+
+| Surface | Behaviour |
+|---|---|
+| `auth` (7 files, 702 lines) | `lib.rs` (67) is the crate root; `authz.rs` (216) is `DbAuthz` — `authenticate` (session/token/basic) + `scope_allows` + `access_allows`/`can_read_collection`/`can_write_collection`/`can_manage_users` + readable/writable collections; `password.rs` (58) is low-level secret crypto (argon2id `hash_password`/`verify_password`/`dummy_hash`, `os_random`, `random_hex`/`sha256_hex` shared by session/token — kept together, not splintered); `session.rs` (54) 64-hex cookie secrets (mint/hash/prefix/expiries/create/delete); `token.rs` (31) `lgl_<hex>` bearer secrets (mint/match/split); `types.rs` (41) `Presented`/`Role`/`AuthnContext`; `auth_tests.rs` (235) tests. No file changed in this slice — verified as one-area-per-module as-is. |
+| `collfs` (4 files, 899 lines) | `lib.rs` (192) port types (`RelativePath`, `FileMetadata`, `FsError`, `check_components`, `OpenedFile`) + `SecureCollectionFs` trait + `open_collection` dispatch + `mtime_ns_of`; `fs_linux.rs` (286) single merged Linux backend (`RustixCollectionFs`, one `openat2(RESOLVE_BENEATH)` per open; read/write pieces merged back — one backend, one module, justification: cohesive fd helpers + trait impl, under the ~400 guideline flag); `fs_fallback.rs` (219) non-Linux fallback; `collfs_tests.rs` (202) tests. This slice's only code changes: `fs_fallback.rs` dropped the split's duplicate `use std::path::{Path, PathBuf}` + unused top-level atomic import and restored the fallback module doc from main; `fs_linux.rs` tightened split-widened `pub(crate)` helpers/fields back to private (main parity — none are used cross-module); `lib.rs` restored the `open_collection` doc from main. |
+
+### Verification
+
+- 178 tests passing (suite's own lines) — identical to main, same
+  test names: api 2, auth 7, calibre 6, cli 8, collfs 11, core 2,
+  formats 13, jobs 4, scanner 20, server 92, storage 13. Pure moves
+  (test-name sets diffed against `main` exactly; every assertion
+  untouched).
+- `cargo fmt --check` clean; `cargo clippy --workspace --all-targets
+  -- -D warnings` zero warnings. `jscpd crates --min-lines 10
+  --min-tokens 50 --threshold 5` green (26 clones / 438 lines,
+  1.51%, exit 0) — the collfs `finish_open` pair is pre-existing
+  (both backends shared that tail before the split), no NEW clone
+  introduced by this slice.
+- `access_allows`/`can_read_collection`/`can_write_collection`
+  byte-identical to `b151f40` (diffed); `#[allow]` count identical
+  to main (0 in both crates); public API identical (auth: 6 `pub
+  fn`/`pub enum`/`pub struct` + 2 `pub const` sets match; collfs:
+  same `pub use` re-exports `RustixCollectionFs`/`FallbackCollectionFs`);
+  `crates/auth/Cargo.toml` + `crates/collfs/Cargo.toml` unchanged
+  (no dependency change).
+

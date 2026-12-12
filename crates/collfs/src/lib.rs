@@ -166,6 +166,8 @@ pub use fs_fallback::FallbackCollectionFs;
 #[cfg(target_os = "linux")]
 pub use fs_linux::RustixCollectionFs;
 
+/// Open a collection root. The root itself must be a real directory
+/// (never a symlink).
 pub fn open_collection(
     root: &std::path::Path,
     follow_symlinks: bool,

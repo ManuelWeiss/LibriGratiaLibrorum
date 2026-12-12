@@ -1,11 +1,13 @@
+//! Non-Linux fallback for developer machines: component-wise checks under a
+//! process-local lock, symlinks rejected (intermediate components always;
+//! final component unless `follow_symlinks` and the target stays beneath the
+//! root). Best effort only: production deployments run the Linux backend.
+//! The trait shape is identical, so callers never branch.
+
 use crate::{
     FileMetadata, FsError, OpenedFile, RelativePath, SecureCollectionFs, check_components,
     mtime_ns_of,
 };
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use std::path::{Path, PathBuf};
 
 pub struct FallbackCollectionFs {
