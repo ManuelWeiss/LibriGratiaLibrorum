@@ -93,13 +93,10 @@ export async function renderShelves(host: HTMLElement, ctx: ViewCtx): Promise<vo
   nameInput.maxLength = 200;
   nameInput.placeholder = "Shelf name";
   nameInput.setAttribute("aria-label", "New shelf name");
-  const sharedInput = document.createElement("input");
-  sharedInput.type = "checkbox";
   const createForm = h(
     "form",
     { class: "inline-form card", method: "post" },
     nameInput,
-    h("label", { class: "check" }, sharedInput, "Shared (stored only; no sharing yet)"),
     h("button", { type: "submit", class: "btn btn-primary" }, "Create shelf"),
     errorSlot,
   );
@@ -108,8 +105,10 @@ export async function renderShelves(host: HTMLElement, ctx: ViewCtx): Promise<vo
 
   const renderList = async (): Promise<void> => {
     clear(list);
+    list.append(loading("Loading shelves…"));
     try {
       const shelves = await ctx.api.listShelves();
+      clear(list);
       if (shelves.length === 0) {
         list.append(emptyState("You have no shelves yet."));
         return;
@@ -133,6 +132,7 @@ export async function renderShelves(host: HTMLElement, ctx: ViewCtx): Promise<vo
         );
       }
     } catch (error) {
+      clear(list);
       list.append(errorBanner(describeError(error)));
     }
   };
@@ -147,9 +147,10 @@ export async function renderShelves(host: HTMLElement, ctx: ViewCtx): Promise<vo
         return;
       }
       try {
-        await ctx.api.createShelf(name, sharedInput.checked);
+        // Sharing is deferred: always create unshared (api_client
+        // sends `shared` explicitly; server default is also false).
+        await ctx.api.createShelf(name, false);
         nameInput.value = "";
-        sharedInput.checked = false;
         await renderList();
       } catch (error) {
         errorSlot.append(errorBanner(describeError(error)));
