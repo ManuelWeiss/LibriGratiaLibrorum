@@ -84,16 +84,21 @@ Delivered on `main` via `opencode/*` branches (reviewed and merged:
   (new EPUB picked up live, scan converged to zero, SIGTERM → `watch
   stopped`, exit 0).
 
-### Phase 2 remaining (checked against `docs/implementation-plan.md` §6)
+### Phase 2 remaining (checked against `docs/implementation-plan.md` §6; updated 2026-12-12)
 
 - Move/copy service + `move_files` job (§2.2, plan item 11) — not started.
-- Lifecycle semantics (§11: delete/merge/split/upload/job-cancel rules,
-  plan item 9) — not implemented.
-- Login hardening (per-IP + per-account rate limiting, enumeration-safe
-  failure path, plan item 3) — not present; needed before login is exposed
-  over HTTP.
+- Sharing over HTTP (§2.1, plan item 10): service logic exists
+  behind the CLI (`lgl share`); the members API
+  (`GET/POST /collections/{id}/members`,
+  `PATCH/DELETE /collections/{id}/members/{user_id}`) and Share
+  dialog are not built.
 - Exit gate (authz-matrix integration tests per endpoint, kill-9
-  fault-injection) — blocked on the HTTP layer, moves to Phase 3.
+  fault-injection) — the HTTP-layer matrix landed with the contract
+  suite; kill-9 fault-injection still open.
+- Done since (was listed here before): lifecycle merge/split (§11,
+  `POST /books/merge` + `POST /books/{uuid}/split`), login
+  hardening (per-IP + per-account rate limiting, dummy-hash
+  enumeration guard).
 
 ## Phase 3 — HTTP skeleton (landed, `opencode/http-skeleton` reviewed + merged)
 
@@ -447,8 +452,15 @@ already cover style).
 Remaining, in order:
 1. Finish the crate splits already staged in the worker worktree
    (formats/calibre, then scanner/cli — same area-grouped rules).
-2. Outbox retention + webhook delivery (HMAC, EgressGuard, retries).
-3. UI end-to-end tests (install `webapp-testing` first — needs a
+2. Collection sharing over HTTP + Share dialog (plan §2.1/§7:
+   members list/grant/revoke/level-change with audit, private by
+   default, revocation immediate everywhere incl. live SSE; UI:
+   multi-select users, read/write picker, member list, revoke).
+3. Move/copy between collections (plan §2.2: physical move,
+   reference transfer, copy as a queued audited `move_files` job;
+   service first, UI on book detail + bulk selection after).
+4. Outbox retention + webhook delivery (HMAC, EgressGuard, retries).
+5. UI end-to-end tests (install `webapp-testing` first — needs a
    worker restart, so bundle it with a quiet window).
 
 ## Phase 3 — API contract tests over the OpenAPI spec (landed, `opencode/contract-tests`)
