@@ -337,6 +337,7 @@ a {
   display: inline-flex;
   gap: 0.25rem;
   align-items: center;
+  white-space: nowrap;
 }
 
 .shelf-list,
