@@ -6,11 +6,14 @@ import { clear, emptyState, errorBanner, h, loading } from "../ui.js";
 
 export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   clear(host);
-  host.append(h("h1", {}, "Collections"), loading("Loading collections…"));
+  host.append(
+    h("div", { class: "page-head" }, h("h1", {}, "Collections")),
+    loading("Loading collections…"),
+  );
   try {
     const collections = await ctx.api.listCollections();
     clear(host);
-    host.append(h("h1", {}, "Collections"));
+    host.append(h("div", { class: "page-head" }, h("h1", {}, "Collections")));
     if (collections.length === 0) {
       host.append(emptyState("No collections are shared with you."));
       return;
@@ -35,6 +38,10 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
     );
     host.append(table);
   } catch (error) {
-    host.append(errorBanner(describeError(error)));
+    clear(host);
+    host.append(
+      h("div", { class: "page-head" }, h("h1", {}, "Collections")),
+      errorBanner(describeError(error)),
+    );
   }
 }
