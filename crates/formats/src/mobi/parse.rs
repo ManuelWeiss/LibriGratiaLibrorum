@@ -152,7 +152,7 @@ pub(crate) fn parse_mobi(
                 }
                 103 => {
                     description =
-                        clean_description(&decode_text(data, encoding), limits.max_field_len);
+                        clean_description(&decode_text(data, encoding), limits.max_description_len);
                 }
                 104 => {
                     isbn = clean_text_field(&decode_text(data, encoding), 128);

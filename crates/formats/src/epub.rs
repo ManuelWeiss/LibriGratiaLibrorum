@@ -102,7 +102,7 @@ impl OpfData {
             description: self
                 .description
                 .as_deref()
-                .and_then(|d| clean_description(d, limits.max_field_len)),
+                .and_then(|d| clean_description(d, limits.max_description_len)),
             identifiers: self
                 .identifiers
                 .iter()

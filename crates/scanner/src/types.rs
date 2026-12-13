@@ -79,3 +79,19 @@ pub struct ScanReport {
     pub missing: usize,
     pub warnings: Vec<String>,
 }
+
+/// Maximum real warning entries kept in `ScanReport::warnings`
+/// (fuzz-leftovers S5). Beyond this a single summary entry is kept.
+pub const MAX_SCAN_WARNINGS: usize = 50;
+
+/// Collapse `rep.warnings` to at most `MAX_SCAN_WARNINGS` real entries
+/// plus one summary entry `… and N more` (ellipsis, space, `and`, count,
+/// `more`) where N is the number of dropped warnings. Final vector length
+/// is therefore at most 51. Called before a report leaves the scan.
+pub fn cap_scan_warnings(rep: &mut ScanReport) {
+    if rep.warnings.len() > MAX_SCAN_WARNINGS {
+        let overflow = rep.warnings.len() - MAX_SCAN_WARNINGS;
+        rep.warnings.truncate(MAX_SCAN_WARNINGS);
+        rep.warnings.push(format!("… and {overflow} more"));
+    }
+}
