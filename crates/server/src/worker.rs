@@ -15,6 +15,7 @@
 //! and a job claimed at shutdown is recovered by the next startup's
 //! `recover_crashed`.
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use lgl_jobs::{HandlerError, JobHandler, JobOutcome, Worker};
 use lgl_scanner::ScanOutcome;
@@ -27,6 +28,20 @@ const LEASE_SECS: i64 = 300;
 /// Poll interval when no job is claimable. See module docs: there
 /// is no jobs-crate wake mechanism to wait on instead.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Minimum interval between outbox prunes. The last-run timestamp is
+/// in-memory only: a restart resets it, so the first loop iteration
+/// after startup prunes immediately.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Whether an outbox prune is due: always on the first run
+/// (`last_run = None`), then at most once per [`PRUNE_INTERVAL`].
+pub(crate) fn prune_due(last_run: Option<Instant>, now: Instant) -> bool {
+    match last_run {
+        None => true,
+        Some(t) => now.duration_since(t) >= PRUNE_INTERVAL,
+    }
+}
 
 /// Server-side job handler. Handles exactly the two kinds the CLI
 /// worker handles; anything else is a permanent error (never a
@@ -85,7 +100,11 @@ impl JobHandler for ServerHandler {
 /// spawning it in state would make every in-process test fixture
 /// run a claim loop against its scratch DB and race assertions
 /// that enqueue jobs and expect them to stay `queued`.
-pub(crate) fn spawn_worker(db: Db, data_dir: PathBuf) -> tokio::task::JoinHandle<()> {
+pub(crate) fn spawn_worker(
+    db: Db,
+    data_dir: PathBuf,
+    outbox_retention_days: u32,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // Startup recovery mirrors the CLI worker (`worker_run`):
         // jobs whose previous worker died un-heartbeated go back
@@ -97,13 +116,23 @@ pub(crate) fn spawn_worker(db: Db, data_dir: PathBuf) -> tokio::task::JoinHandle
             db: db.clone(),
             data_dir,
         };
+        let prune_db = db.clone();
         let worker = Worker::new(
             db,
             vec!["scan_collection".to_string(), "reindex".to_string()],
             LEASE_SECS,
             handler,
         );
+        let mut last_prune: Option<Instant> = None;
         loop {
+            let now = Instant::now();
+            if prune_due(last_prune, now) {
+                last_prune = Some(now);
+                match prune_db.prune_outbox(outbox_retention_days).await {
+                    Ok(pruned) => tracing::info!(pruned, "outbox prune"),
+                    Err(e) => tracing::warn!(error = %e, "outbox prune failed"),
+                }
+            }
             match worker.run_until_idle().await {
                 Ok(n) if n > 0 => tracing::info!(processed = n, "worker drained jobs"),
                 Ok(_) => {}
