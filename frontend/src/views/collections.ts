@@ -50,18 +50,42 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
   clear(host);
   const status = h("div", {});
   const isAdmin = ctx.auth.user?.role === "admin";
-  if (collections.length === 0) {
-    host.append(
-      h("div", { class: "page-head" }, h("h1", {}, "Collections")),
-      status,
-      emptyState("No collections are shared with you."),
-    );
-    return;
+
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.required = true;
+  nameInput.maxLength = 200;
+  nameInput.placeholder = "Collection name";
+  nameInput.setAttribute("aria-label", "New collection name");
+
+  const pathInput = document.createElement("input");
+  pathInput.type = "text";
+  pathInput.required = true;
+  pathInput.placeholder = "/absolute/dir";
+  pathInput.setAttribute("aria-label", "New collection path");
+
+  const modeSelect = document.createElement("select");
+  modeSelect.setAttribute("aria-label", "New collection mode");
+  for (const mode of ["readonly", "managed"]) {
+    const option = document.createElement("option");
+    option.value = mode;
+    option.textContent = mode;
+    modeSelect.append(option);
   }
-  const table = h("table", { class: "table" });
-  // Keep the status banner across table refreshes: rebuilding the
-  // tbody only replaces the rows, never the banner above them.
-  function buildRows(rows: CollectionDto[]): HTMLTableSectionElement {
+
+  const createForm = h(
+    "form",
+    { class: "inline-form card", method: "post" },
+    h("h2", {}, "New collection"),
+    nameInput,
+    pathInput,
+    modeSelect,
+    h("button", { type: "submit", class: "btn btn-primary" }, "Create collection"),
+  );
+
+  const listHost = h("div", {});
+
+  function buildRows(rows: CollectionDto[], onScanDone: () => Promise<void>): HTMLTableSectionElement {
     const tbody = h("tbody", {});
     for (const collection of rows) {
       const cells = [
@@ -80,13 +104,10 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
             button.disabled = true;
             button.textContent = "Scanning…";
             if (!isAdmin) {
-              // Non-admin writer: inline (see the split comment at
-              // the top of this file). Blocking, with the counts
-              // banner, exactly as before the async path existed.
               try {
                 const result = await ctx.api.scanCollection(collection.name);
                 status.append(infoBanner(scanMessage(collection.name, result)));
-                await refreshRows();
+                await onScanDone();
               } catch (error) {
                 status.append(errorBanner(describeError(error)));
                 button.disabled = false;
@@ -103,10 +124,6 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
               button.textContent = "Rescan";
               return;
             }
-            // Poll every 2s, following the Jobs view timer pattern:
-            // every tick checks `host.isConnected` and clears its
-            // own interval once the host is detached, and terminal
-            // states stop the poll — no timer leaks across views.
             const timer = window.setInterval(() => {
               if (!host.isConnected) {
                 window.clearInterval(timer);
@@ -117,7 +134,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
                   const job = await ctx.api.getJob(jobId);
                   if (job.state === "done") {
                     window.clearInterval(timer);
-                    await refreshRows();
+                    await onScanDone();
                     status.append(infoBanner(asyncScanMessage(collection.name)));
                   } else if (
                     job.state === "dead" ||
@@ -151,28 +168,61 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
     }
     return tbody;
   }
-  // Refresh the table (counts may have changed); the fresh rows
-  // carry fresh buttons, so the clicked button is gone after this.
-  async function refreshRows(): Promise<void> {
-    const refreshed = await ctx.api.listCollections();
-    const current = table.querySelector("tbody");
-    if (current) table.replaceChild(buildRows(refreshed), current);
-  }
-  table.append(
-    h(
-      "thead",
-      {},
+
+  function paint(rows: CollectionDto[]): void {
+    clear(listHost);
+    if (rows.length === 0) {
+      listHost.append(emptyState("No collections are shared with you."));
+      return;
+    }
+    const table = h("table", { class: "table" });
+    table.append(
       h(
-        "tr",
+        "thead",
         {},
-        h("th", {}, "Name"),
-        h("th", {}, "Mode"),
-        h("th", {}, "Access"),
-        h("th", {}, "Books"),
-        h("th", {}, "Actions"),
+        h(
+          "tr",
+          {},
+          h("th", {}, "Name"),
+          h("th", {}, "Mode"),
+          h("th", {}, "Access"),
+          h("th", {}, "Books"),
+          h("th", {}, "Actions"),
+        ),
       ),
-    ),
-    buildRows(collections),
-  );
-  host.append(h("div", { class: "page-head" }, h("h1", {}, "Collections")), status, table);
+      buildRows(rows, refresh),
+    );
+    listHost.append(table);
+  }
+
+  async function refresh(): Promise<void> {
+    const fresh = await ctx.api.listCollections();
+    paint(fresh);
+  }
+
+  createForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void (async () => {
+      clear(status);
+      const name = nameInput.value.trim();
+      const path = pathInput.value.trim();
+      const mode = modeSelect.value;
+      if (!name || !path) {
+        status.append(errorBanner("Name and path are both required."));
+        return;
+      }
+      try {
+        const created = await ctx.api.createCollection(name, path, mode);
+        nameInput.value = "";
+        pathInput.value = "";
+        await refresh();
+        status.append(infoBanner(`Collection "${created.name}" created.`));
+      } catch (error) {
+        status.append(errorBanner(describeError(error)));
+      }
+    })();
+  });
+
+  paint(collections);
+  host.append(h("div", { class: "page-head" }, h("h1", {}, "Collections")), createForm, status, listHost);
 }

@@ -11,6 +11,7 @@ mod doc;
 mod download;
 mod dto_auth;
 mod dto_books;
+mod dto_collections;
 mod dto_edit;
 mod dto_jobs;
 mod dto_scan;
@@ -83,6 +84,8 @@ mod contract_bulk_tests;
 mod contract_cases;
 #[cfg(test)]
 mod contract_client;
+#[cfg(test)]
+mod contract_collections_tests;
 #[cfg(test)]
 mod contract_counts_tests;
 #[cfg(test)]
@@ -203,11 +206,12 @@ async fn main() -> anyhow::Result<()> {
 
     std::fs::create_dir_all(&cfg.data_dir)?;
     let db = lgl_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
-    let state = state::AppState::with_db_and_basic(
+    let state = state::AppState::with_db_roots_and_basic(
         cfg.data_dir.clone(),
         db.clone(),
         cfg.https_enforced,
         cfg.allow_basic_over_http_lan,
+        cfg.allowed_roots.clone(),
     );
     // Background worker (scan_collection + reindex). Spawned only
     // here, at real server startup — not in `AppState` construction,

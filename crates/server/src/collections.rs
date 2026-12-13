@@ -1,15 +1,97 @@
-//! Visible-collections list (`GET /api/v1/collections`).
+//! Visible-collections list + private-collection creation.
+//!
+//! Create (`POST /api/v1/collections`, plan §2.1/§14.5): any
+//! authenticated user may create a private collection under
+//! admin-configured `allowed_roots`; admins may use a free-form
+//! absolute path. Owner = creator (write). Delete/unregister is
+//! explicitly the next slice, not this one.
+//!
+//! Validation order (before any FS access where possible):
+//! auth (401) -> JSON shape (400 unknown fields) -> name/path/mode
+//! bounds (400) -> duplicate name fast-path (409) -> allowlist policy
+//! for non-admins (403) -> descriptor-relative FS existence check
+//! (422). The stored `root_path` is the lexically normalized
+//! absolute path (trimmed); user input is never canonicalized-then-
+//! opened for validation.
+//!
+//! FS method (collfs rules): existence/is-dir is checked by opening
+//! the root descriptor-relative via `lgl_collfs::open_collection`
+//! (Linux `openat(NOFOLLOW|DIRECTORY)` against the root fd, so a
+//! symlink root is rejected). Configured `allowed_roots` entries
+//! are trusted config; candidate containment is a lexical
+//! component-prefix check on lexically normalized paths (no
+//! canonicalization of user input), so `..` escapes normalize
+//! outside the root and fail closed to 403 before any FS access.
+
+use std::path::{Component, Path, PathBuf};
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_auth::CollectionDto;
-use crate::errors::internal_error;
-use crate::session::authenticated_db;
+use crate::dto_collections::CreateCollectionRequest;
+use crate::errors::{forbidden_response, internal_error, json_body, problem};
+use crate::session::{authenticated_db, authenticated_writer, db_ref};
 use crate::state::AppState;
+
+/// Lexically normalize an absolute path without touching the FS:
+/// `CurDir` is skipped, `ParentDir` pops, `RootDir` is preserved.
+/// Returns `None` for a non-absolute path or a trailing `..` that
+/// would climb above the filesystem root.
+fn normalize_absolute(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::RootDir => out.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.pop() {
+                    // popped a real component; keep `/` if we popped to root
+                } else if out.as_os_str() == "/" {
+                    // `..` at the filesystem root stays at the root;
+                    // keep the leading `/` so the result remains absolute.
+                } else {
+                    return None;
+                }
+            }
+            Component::Normal(part) => out.push(part),
+            Component::Prefix(_) => return None,
+        }
+    }
+    // Ensure the result is absolute (`/` alone normalizes to `/`).
+    if out.as_os_str().is_empty() {
+        return Some(PathBuf::from("/"));
+    }
+    Some(out)
+}
+
+fn is_under_allowed_root(candidate: &Path, allowed_roots: &[PathBuf]) -> bool {
+    let Some(normalized) = normalize_absolute(candidate) else {
+        return false;
+    };
+    let normalized = if normalized.as_os_str().is_empty() {
+        PathBuf::from("/")
+    } else {
+        normalized
+    };
+    allowed_roots.iter().any(|root| {
+        let Some(normalized_root) = normalize_absolute(root) else {
+            return false;
+        };
+        let normalized_root = if normalized_root.as_os_str().is_empty() {
+            PathBuf::from("/")
+        } else {
+            normalized_root
+        };
+        normalized.starts_with(&normalized_root)
+    })
+}
 
 #[utoipa::path(
     get,
@@ -48,4 +130,173 @@ pub(crate) async fn list_collections(
         })
         .collect();
     Json(items).into_response()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/collections",
+    tag = "collections",
+    description = "Create a private collection owned by the caller. Any authenticated user may create under admin-configured `allowed_roots`; admins may use a free-form absolute path. `name` must be 1-200 characters after trimming (chars, not bytes), `path` a non-empty absolute directory path, `mode` `readonly` or `managed`. Duplicate name or root path is 409. A missing or non-directory path is 422. Non-admins outside `allowed_roots` (or any non-admin when none are configured) are 403 `forbidden`.",
+    request_body = CreateCollectionRequest,
+    responses(
+        (status = 201, description = "Collection created", body = CollectionDto),
+        (status = 400, description = "Invalid name/path/mode or request body", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Non-admin outside allowed_roots (or none configured)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Collection name or root path already exists", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Path does not exist or is not a directory", body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn create_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<CreateCollectionRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let ctx = match authenticated_writer(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let req = match json_body(body, "create collection body rejected") {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let name = req.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 200 || name.chars().any(char::is_control) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "name must be 1-200 characters",
+        );
+    }
+    let trimmed_path = req.path.trim().to_string();
+    if trimmed_path.is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "path must not be empty",
+        );
+    }
+    let candidate = PathBuf::from(&trimmed_path);
+    let Some(normalized) = normalize_absolute(&candidate) else {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "path must be absolute",
+        );
+    };
+    let mode = match req.mode.as_str() {
+        "readonly" => lgl_core::CollectionMode::Readonly,
+        "managed" => lgl_core::CollectionMode::Managed,
+        _ => {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "mode must be readonly or managed",
+            );
+        }
+    };
+    let mode_s = match mode {
+        lgl_core::CollectionMode::Readonly => "readonly",
+        lgl_core::CollectionMode::Managed => "managed",
+    };
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
+    };
+    // Duplicate fast-path before any FS access; insert Conflict below
+    // closes the name/root_path race.
+    match db.get_collection_by_name(&name).await {
+        Ok(_) => {
+            return problem(
+                StatusCode::CONFLICT,
+                "conflict",
+                "collection name already exists",
+            );
+        }
+        Err(lgl_storage::StorageError::NotFound(_)) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "create collection lookup failed");
+            return internal_error();
+        }
+    }
+    // Allowlist policy for non-admins, before any FS access. Empty
+    // config means non-admins cannot create at all (clear message);
+    // otherwise the denial is generic so the response cannot probe
+    // the allowlist contents.
+    if !ctx.is_admin() {
+        if state.allowed_roots.is_empty() {
+            return problem(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "collection creation is disabled for non-admin users (no allowed roots configured)",
+            );
+        }
+        if !is_under_allowed_root(&normalized, &state.allowed_roots) {
+            return forbidden_response();
+        }
+    }
+    // Descriptor-relative existence check: open_collection opens the
+    // root with NOFOLLOW|DIRECTORY (Linux backend) and rejects a
+    // symlink root, a file, or a missing path. Never
+    // canonicalize-then-open user input.
+    if lgl_collfs::open_collection(&normalized, false).is_err() {
+        return problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_path",
+            "path does not exist or is not a directory",
+        );
+    }
+    let root_str = match normalized.to_str() {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "path must be valid UTF-8",
+            );
+        }
+    };
+    let owner = match db.get_user(ctx.user_id).await {
+        Ok(row) => row.uuid,
+        Err(e) => {
+            tracing::warn!(error = %e, "create collection owner lookup failed");
+            return internal_error();
+        }
+    };
+    let row = match db
+        .create_collection(&name, &root_str, mode, false, Some(&owner))
+        .await
+    {
+        Ok(row) => row,
+        Err(lgl_storage::StorageError::Conflict(_)) => {
+            return problem(
+                StatusCode::CONFLICT,
+                "conflict",
+                "collection name already exists",
+            );
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "collection creation failed");
+            return internal_error();
+        }
+    };
+    // Owner write grant (plan §2.1: the owner row is inserted at
+    // creation). Without it the creator would not see their own
+    // collection; a failure here is a server error after the row
+    // insert (no combined storage transaction exists for this pair).
+    if let Err(e) = db
+        .grant_access(row.id, ctx.user_id, "write", Some("creator"))
+        .await
+    {
+        tracing::warn!(error = %e, "collection owner grant failed");
+        return internal_error();
+    }
+    let dto = CollectionDto {
+        uuid: row.uuid,
+        name: row.name,
+        mode: mode_s.to_string(),
+        level: "write".to_string(),
+        book_count: 0,
+    };
+    (StatusCode::CREATED, Json(dto)).into_response()
 }
