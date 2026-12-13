@@ -149,6 +149,11 @@ pub struct AppState {
     /// LAN flag is set; otherwise Basic is refused with 401 (see
     /// `crate::opds`).
     pub(crate) allow_basic_over_http_lan: bool,
+    /// Roots under which non-admins may create private collections
+    /// (`allowed_roots` in config, plan §2.1/§14.5). Empty means
+    /// non-admins cannot create any collection (403); admins may use
+    /// a free-form path.
+    pub(crate) allowed_roots: Vec<PathBuf>,
     login_guard: Arc<LoginGuard>,
 }
 
@@ -161,6 +166,7 @@ impl AppState {
             db: None,
             https_enforced: true,
             allow_basic_over_http_lan: false,
+            allowed_roots: vec![],
             login_guard: Arc::new(LoginGuard::default_guard()),
         }
     }
@@ -170,19 +176,47 @@ impl AppState {
         Self::with_db_and_basic(data_dir, db, https_enforced, false)
     }
 
+    #[cfg(test)]
     pub fn with_db_and_basic(
         data_dir: PathBuf,
         db: lgl_storage::Db,
         https_enforced: bool,
         allow_basic_over_http_lan: bool,
     ) -> Self {
+        Self::with_db_roots_and_basic(
+            data_dir,
+            db,
+            https_enforced,
+            allow_basic_over_http_lan,
+            vec![],
+        )
+    }
+
+    pub fn with_db_roots_and_basic(
+        data_dir: PathBuf,
+        db: lgl_storage::Db,
+        https_enforced: bool,
+        allow_basic_over_http_lan: bool,
+        allowed_roots: Vec<PathBuf>,
+    ) -> Self {
         Self {
             data_dir,
             db: Some(db),
             https_enforced,
             allow_basic_over_http_lan,
+            allowed_roots,
             login_guard: Arc::new(LoginGuard::default_guard()),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_db_roots(
+        data_dir: PathBuf,
+        db: lgl_storage::Db,
+        https_enforced: bool,
+        allowed_roots: Vec<PathBuf>,
+    ) -> Self {
+        Self::with_db_roots_and_basic(data_dir, db, https_enforced, false, allowed_roots)
     }
 
     /// OPDS HTTP Basic shares the login rate limiter (per-IP and
