@@ -92,7 +92,7 @@ async fn get_job_or_404(
     get,
     path = "/api/v1/admin/jobs",
     tag = "admin",
-    description = "List jobs, newest first (admin only). Reads at most 100 jobs via the storage layer (which orders by priority, then id) and re-sorts newest-first in the handler. Each entry carries id/kind/state/attempts/max_attempts/error/run_after/lease_until/worker_claim/created/started_at/finished_at plus a parsed `summary` (the collection name for scan jobs) — never the raw payload.",
+    description = "List jobs, newest first (admin only). Reads at most 100 jobs via the storage layer, which orders newest-first in SQL (`ORDER BY id DESC`). Each entry carries id/kind/state/attempts/max_attempts/error/run_after/lease_until/worker_claim/created/started_at/finished_at plus a parsed `summary` (the collection name for scan jobs) — never the raw payload.",
     responses(
         (status = 200, description = "Jobs, newest first", body = Vec<JobDto>),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
@@ -107,18 +107,18 @@ pub(crate) async fn list_admin_jobs(State(state): State<AppState>, headers: Head
     if let Err(resp) = require_admin(&ctx) {
         return resp;
     }
-    let mut rows = match db.list_jobs(None, JOB_LIST_LIMIT).await {
+    let mut rows = match db.list_jobs_newest(JOB_LIST_LIMIT).await {
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(error = %e, "admin list jobs failed");
             return internal_error();
         }
     };
-    // `list_jobs` orders by priority DESC, id — not newest-first — so
-    // the newest-first contract is enforced here on the returned vec
-    // (ids are monotonic with creation). The storage-side limit
-    // already caps the working set at JOB_LIST_LIMIT.
-    rows.sort_by_key(|a| std::cmp::Reverse(a.id));
+    // Newest-first is enforced in SQL (`ORDER BY id DESC` in
+    // `list_jobs_newest`); the truncate is only a belt-and-braces cap
+    // in case the storage limit is ever raised, not the paging
+    // mechanism (paging a priority-ordered window and re-sorting it
+    // here would drop the newest jobs once >100 exist).
     rows.truncate(JOB_LIST_LIMIT as usize);
     let items: Vec<JobDto> = rows.iter().map(job_dto).collect();
     Json(items).into_response()

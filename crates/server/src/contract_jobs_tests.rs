@@ -232,3 +232,54 @@ async fn admin_jobs_contract() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["state"], "done");
 }
+
+/// Newest-first must hold past the 100-job page window, regardless of
+/// priority: seeding >100 jobs with the oldest at the highest priority
+/// pins that the listing pages the newest window in SQL (`ORDER BY id
+/// DESC`), not a priority-ordered window re-sorted in the handler
+/// (which would drop the newest jobs once >100 exist).
+#[tokio::test]
+async fn admin_jobs_list_is_newest_first_by_id_past_the_limit() {
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let (admin_headers, _) = login_ok(fx.app.clone(), "admin", "admin-password-123").await;
+    let admin_cookie = cookie_from(&admin_headers);
+
+    // 105 jobs, oldest highest-priority: under priority-first paging
+    // the newest 5 would never reach the handler's re-sort.
+    let mut seeded_ids = Vec::new();
+    for i in 0..105i64 {
+        let job = fx
+            .db
+            .enqueue_job(
+                "reindex",
+                &format!("reindex:overflow-{i}"),
+                "{}",
+                105 - i,
+                3,
+                0,
+            )
+            .await
+            .unwrap();
+        seeded_ids.push(job.id);
+    }
+
+    let (status, _, body) = get_with_cookie(fx.app.clone(), LIST, Some(&admin_cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", LIST, status, &body);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = v.as_array().unwrap();
+    let ids: Vec<i64> = items.iter().map(|j| j["id"].as_i64().unwrap()).collect();
+    let expected: Vec<i64> = seeded_ids.iter().rev().take(100).copied().collect();
+    assert_eq!(items.len(), 100, "list is capped at the newest 100");
+    assert_eq!(
+        ids, expected,
+        "newest-first by id: the newest 100 jobs, highest id first"
+    );
+    assert_eq!(ids.first(), Some(&seeded_ids[104]), "newest job leads");
+    assert_eq!(
+        ids.last(),
+        Some(&seeded_ids[5]),
+        "6th-newest job ends the page"
+    );
+}
