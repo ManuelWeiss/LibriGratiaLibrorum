@@ -48,14 +48,36 @@ pub(crate) fn discover(
                 continue;
             }
         };
+        // Build the raw path from components, joining with `/`: on
+        // Linux a `\` is a valid filename char (single component),
+        // on Windows it is a separator. A blanket `replace` would
+        // turn the Linux file `a\b.epub` into the nested path
+        // `a/b.epub`, misattributing or crashing on `UNIQUE`
+        // collisions with a real `a/b.epub`.
         let raw = match rel.to_str() {
-            Some(s) => s.replace('\\', "/"),
+            Some(_) => rel
+                .components()
+                .map(|c| c.as_os_str().to_str().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("/"),
             None => {
                 rep.warnings.push("skipped non-UTF8 file name".to_string());
                 continue;
             }
         };
         if raw.is_empty() {
+            continue;
+        }
+        // Hostile names are rejected, never stored truthy: control
+        // chars (incl. NUL-adjacent, newline, DEL) cannot be
+        // normalized for I/O (the raw must name the disk file), so
+        // the file is skipped with a warning that does not echo the
+        // raw bytes (log injection). Whitespace-only stems are kept
+        // here; their title fallback normalizes via the single
+        // `clean_text_field` helper in `books`/`parse`.
+        if raw.chars().any(|c| c.is_control()) {
+            rep.warnings
+                .push("skipped file with control chars in name".to_string());
             continue;
         }
         let file_name = rel.file_name().and_then(|n| n.to_str()).unwrap_or_default();
