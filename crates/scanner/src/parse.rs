@@ -3,7 +3,7 @@ use crate::classify::{Candidate, ParsedFile, detect_format, file_basename, handl
 use crate::fingerprint::{fingerprint, full_hash};
 use crate::types::{ScanError, ScanOptions, ScanOutcome, ScanReport};
 use lgl_collfs::{FsError, RelativePath, SecureCollectionFs};
-use lgl_formats::{FormatError, RawMetadata, sort_key};
+use lgl_formats::{FormatError, RawMetadata, clean_text_field, sort_key};
 use lgl_storage::{BookFileRow, Tx};
 
 /// Parse a brand-new file. Returns None when the file must be retried later
@@ -15,12 +15,17 @@ pub(crate) async fn parse_new(
     opts: &ScanOptions,
     rep: &mut ScanReport,
 ) -> Result<Option<ParsedFile>, ScanError> {
-    let mut opened = fs
-        .open_read(&RelativePath {
-            raw: cand.raw.clone(),
-            norm: cand.norm.clone(),
-        })
-        .map_err(ScanError::from)?;
+    let mut opened = match fs.open_read(&RelativePath {
+        raw: cand.raw.clone(),
+        norm: cand.norm.clone(),
+    }) {
+        Ok(o) => o,
+        Err(FsError::NotFound) => return Ok(None),
+        Err(e) => {
+            rep.warnings.push(format!("cannot open {}: {e}", cand.raw));
+            return Ok(None);
+        }
+    };
     let format = match detect_format(&mut opened, &cand.raw, &opts.parse_limits) {
         Some(f) => f,
         None => {
@@ -61,13 +66,27 @@ pub(crate) async fn parse_new(
         }
     };
     // Fresh handle for hashing (parse consumed the stream position).
-    let mut opened = fs
-        .open_read(&RelativePath {
-            raw: cand.raw.clone(),
-            norm: cand.norm.clone(),
-        })
-        .map_err(ScanError::from)?;
-    let hash = full_hash(&mut opened)?;
+    // Per-file I/O failures are warnings (retry next scan), never a
+    // whole-scan abort: a file deleted/truncated mid-scan must not
+    // turn the scan `Failed` and block all other files.
+    let mut opened = match fs.open_read(&RelativePath {
+        raw: cand.raw.clone(),
+        norm: cand.norm.clone(),
+    }) {
+        Ok(o) => o,
+        Err(FsError::NotFound) => return Ok(None),
+        Err(e) => {
+            rep.warnings.push(format!("cannot open {}: {e}", cand.raw));
+            return Ok(None);
+        }
+    };
+    let hash = match full_hash(&mut opened) {
+        Ok(h) => h,
+        Err(e) => {
+            rep.warnings.push(format!("cannot hash {}: {e}", cand.raw));
+            return Ok(None);
+        }
+    };
     Ok(Some(ParsedFile {
         raw: cand.raw.clone(),
         norm: cand.norm.clone(),
@@ -113,7 +132,14 @@ pub(crate) async fn refresh_changed(
         }
     };
     let handler = handler_for(format, &opts.parse_limits);
-    let fp = fingerprint(&mut opened, cand.size)?;
+    let fp = match fingerprint(&mut opened, cand.size) {
+        Ok(f) => f,
+        Err(e) => {
+            rep.warnings
+                .push(format!("cannot fingerprint {}: {e}", cand.raw));
+            return Ok(());
+        }
+    };
     let parsed = match handler.extract_metadata(&mut opened) {
         Ok(md) => md,
         Err(FormatError::Drm) => {
@@ -127,18 +153,34 @@ pub(crate) async fn refresh_changed(
         }
     };
     // Hash the fresh bytes for future move/duplicate confirmation.
-    let mut opened = fs
-        .open_read(&RelativePath {
-            raw: cand.raw.clone(),
-            norm: cand.norm.clone(),
-        })
-        .map_err(ScanError::from)?;
-    let hash = full_hash(&mut opened)?;
+    let mut opened = match fs.open_read(&RelativePath {
+        raw: cand.raw.clone(),
+        norm: cand.norm.clone(),
+    }) {
+        Ok(o) => o,
+        Err(FsError::NotFound) => return Ok(()),
+        Err(e) => {
+            rep.warnings.push(format!("cannot open {}: {e}", cand.raw));
+            return Ok(());
+        }
+    };
+    let hash = match full_hash(&mut opened) {
+        Ok(h) => h,
+        Err(e) => {
+            rep.warnings.push(format!("cannot hash {}: {e}", cand.raw));
+            return Ok(());
+        }
+    };
     let book = tx.get_book(row.book_id).await?;
-    let title = parsed
-        .title
-        .clone()
-        .unwrap_or_else(|| stem_of(file_basename(&cand.raw)).to_string());
+    // Filename fallback reuses the single `clean_text_field` helper
+    // (see `create_book_with_files`).
+    let title = parsed.title.clone().unwrap_or_else(|| {
+        clean_text_field(
+            stem_of(file_basename(&cand.raw)),
+            opts.parse_limits.max_field_len,
+        )
+        .unwrap_or_default()
+    });
     tx.update_book_metadata(
         book.id,
         &title,
