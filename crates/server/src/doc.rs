@@ -5,6 +5,7 @@ use utoipa::OpenApi;
 
 use crate::dto_auth::{CollectionDto, CurrentUser, LoginRequest};
 use crate::dto_books::{BookDetailDto, BookDto, BookFileDto, BookListResponse};
+use crate::dto_collections::CreateCollectionRequest;
 use crate::dto_edit::{
     BookPatch, BulkEditRequest, BulkEditResponse, MergeRequest, MergeResponse, SplitRequest,
     SplitResponse,
@@ -32,6 +33,7 @@ use crate::dto_users::{
         crate::auth::logout,
         crate::auth::me,
         crate::collections::list_collections,
+        crate::collections::create_collection,
         crate::scan::trigger_scan,
         crate::books::list_books,
         crate::book_detail::book_detail,
@@ -71,6 +73,7 @@ use crate::dto_users::{
         LoginRequest,
         CurrentUser,
         CollectionDto,
+        CreateCollectionRequest,
         ScanResponse,
         ScanEnqueueResponse,
         BookDto,
