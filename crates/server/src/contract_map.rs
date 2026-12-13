@@ -54,4 +54,16 @@ pub(crate) const CONTRACT_MAP: &[(&str, &str, &str)] = &[
         "opds_acquisition_contract",
     ),
     ("get", "/api/v1/events", "events_contract"),
+    ("get", "/api/v1/admin/users", "admin_users_contract"),
+    ("post", "/api/v1/admin/users", "admin_users_contract"),
+    (
+        "patch",
+        "/api/v1/admin/users/{username}",
+        "admin_users_contract",
+    ),
+    (
+        "post",
+        "/api/v1/admin/users/{username}/password",
+        "admin_users_contract",
+    ),
 ];

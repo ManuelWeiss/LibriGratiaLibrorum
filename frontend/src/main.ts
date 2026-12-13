@@ -13,6 +13,7 @@ import { renderLibrary } from "./views/library.js";
 import { renderLogin } from "./views/login.js";
 import { renderMissing } from "./views/missing.js";
 import { renderShelfDetail, renderShelves } from "./views/shelves.js";
+import { renderUsers } from "./views/users.js";
 import { clear, errorBanner, h, loading } from "./ui.js";
 import "./style.css";
 
@@ -26,6 +27,7 @@ const router = new Router([
   { name: "shelf", pattern: "/shelves/:uuid" },
   { name: "missing", pattern: "/missing" },
   { name: "duplicates", pattern: "/duplicates" },
+  { name: "users", pattern: "/users" },
 ]);
 
 const auth = new AuthSession();
@@ -80,7 +82,12 @@ function renderShell(root: HTMLElement): HTMLElement {
 
   const nav = h("nav", { class: "main-nav" });
   const match = router.current();
-  for (const [label, href] of NAV) {
+  // "Users" is admin-only (me.role from /me); the server re-checks
+  // authorization on every admin route regardless of this nav link.
+  const navItems: Array<[string, string]> = user.role === "admin"
+    ? [...NAV, ["Users", "/users"]]
+    : NAV;
+  for (const [label, href] of navItems) {
     const current =
       href === "/" ? match.name === "library" : match.fullPath.startsWith(href);
     const a = document.createElement("a");
@@ -159,6 +166,9 @@ async function renderRoute(root: HTMLElement): Promise<void> {
         break;
       case "duplicates":
         await renderDuplicates(host, ctx);
+        break;
+      case "users":
+        await renderUsers(host, ctx);
         break;
       case "login":
         // Already authenticated: login view redirects home itself.
