@@ -8,6 +8,7 @@ import type {
   CollectionDto,
   CurrentUser,
   DuplicatesResponse,
+  JobDto,
   MergeResponse,
   MissingResponse,
   ScanResponse,
@@ -131,6 +132,8 @@ export interface Api {
   resetUserPassword(username: string, password: string): Promise<void>;
   listUserSessions(username: string): Promise<AdminSessionDto[]>;
   revokeUserSession(username: string, prefix: string): Promise<void>;
+  listJobs(): Promise<JobDto[]>;
+  cancelJob(id: number): Promise<JobDto>;
 }
 
 export function createApi(hooks: ApiClientHooks = {}): Api {
@@ -254,6 +257,10 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         "$",
       );
     },
+    listJobs: () =>
+      json("/api/v1/admin/jobs", { method: "GET" }, (value): value is JobDto[] => Array.isArray(value) && value.every(guards.isJobDto), "$"),
+    cancelJob: (id) =>
+      json(`/api/v1/admin/jobs/${encodeURIComponent(String(id))}/cancel`, { method: "POST" }, guards.isJobDto, "$"),
   };
 }
 

@@ -9,6 +9,7 @@ import type { ViewCtx } from "./view.js";
 import { renderBook } from "./views/book.js";
 import { renderCollections } from "./views/collections.js";
 import { renderDuplicates } from "./views/duplicates.js";
+import { renderJobs } from "./views/jobs.js";
 import { renderLibrary } from "./views/library.js";
 import { renderLogin } from "./views/login.js";
 import { renderMissing } from "./views/missing.js";
@@ -28,6 +29,7 @@ const router = new Router([
   { name: "missing", pattern: "/missing" },
   { name: "duplicates", pattern: "/duplicates" },
   { name: "users", pattern: "/users" },
+  { name: "jobs", pattern: "/jobs" },
 ]);
 
 const auth = new AuthSession();
@@ -82,10 +84,11 @@ function renderShell(root: HTMLElement): HTMLElement {
 
   const nav = h("nav", { class: "main-nav" });
   const match = router.current();
-  // "Users" is admin-only (me.role from /me); the server re-checks
-  // authorization on every admin route regardless of this nav link.
+  // "Users" and "Jobs" are admin-only (me.role from /me); the server
+  // re-checks authorization on every admin route regardless of this
+  // nav link.
   const navItems: Array<[string, string]> = user.role === "admin"
-    ? [...NAV, ["Users", "/users"]]
+    ? [...NAV, ["Users", "/users"], ["Jobs", "/jobs"]]
     : NAV;
   for (const [label, href] of navItems) {
     const current =
@@ -169,6 +172,9 @@ async function renderRoute(root: HTMLElement): Promise<void> {
         break;
       case "users":
         await renderUsers(host, ctx);
+        break;
+      case "jobs":
+        await renderJobs(host, ctx);
         break;
       case "login":
         // Already authenticated: login view redirects home itself.
