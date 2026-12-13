@@ -180,3 +180,19 @@ export interface SplitResponse {
   new_book_uuid: string;
   file_ids: number[];
 }
+
+export interface JobDto {
+  id: number;
+  kind: string;
+  state: string;
+  attempts: number;
+  max_attempts: number;
+  error: string | null;
+  run_after: string;
+  lease_until: string | null;
+  worker_claim: string | null;
+  created: string;
+  started_at: string | null;
+  finished_at: string | null;
+  summary: string | null;
+}
