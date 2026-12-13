@@ -56,8 +56,15 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
         return Err(invalid());
     }
     let max = lgl_formats::ParseLimits::default().max_field_len;
+    // Wimpy bug class (fuzz-api-2): blank, whitespace-only and
+    // control-only values must never become truthy stored text.
+    // This closure is the single server-side text check for the
+    // nullable scalars (title/relations/identifiers below use the
+    // same control rule inline); it mirrors
+    // `lgl_formats::clean_text_field`'s blank/control rule as a
+    // rejection, matching the pre-existing title/authors policy.
     let check_str = |v: &str| -> Result<(), Response> {
-        if v.len() > max || v.contains('\0') {
+        if v.len() > max || v.trim().is_empty() || v.chars().any(char::is_control) {
             Err(invalid())
         } else {
             Ok(())
@@ -65,7 +72,7 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
     };
     if let Some(title) = &patch.title {
         let title = title.trim();
-        if title.is_empty() || title.len() > max || title.contains('\0') {
+        if title.is_empty() || title.len() > max || title.chars().any(char::is_control) {
             return Err(invalid());
         }
     }
@@ -101,7 +108,7 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
             }
             for name in list {
                 let name = name.trim();
-                if name.is_empty() || name.len() > max || name.contains('\0') {
+                if name.is_empty() || name.len() > max || name.chars().any(char::is_control) {
                     return Err(invalid());
                 }
             }
@@ -116,10 +123,10 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
             let value = value.trim();
             if scheme.is_empty()
                 || scheme.len() > 128
-                || scheme.contains('\0')
+                || scheme.chars().any(char::is_control)
                 || value.is_empty()
                 || value.len() > max
-                || value.contains('\0')
+                || value.chars().any(char::is_control)
             {
                 return Err(invalid());
             }
