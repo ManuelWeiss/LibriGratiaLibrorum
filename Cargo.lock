@@ -1520,6 +1520,7 @@ dependencies = [
  "lgl-collfs",
  "lgl-core",
  "lgl-formats",
+ "lgl-scanner",
  "lgl-storage",
  "rust-embed",
  "serde",
