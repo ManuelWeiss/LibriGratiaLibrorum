@@ -325,6 +325,65 @@ pub struct BookFileRow {
     pub status: String,
     pub last_seen_at: String,
     pub missing_since: Option<String>,
+    /// Reference-transfer history (migration 0006): a versioned JSON
+    /// object `{"v":1,"transferred_from":[{collection_id, rel_path_raw,
+    /// rel_path_norm, content_hash}, ...]}` on the row that now fronts
+    /// the bytes. Past transfers are appended, never cleared: every
+    /// prior source collection must keep suppressing the bytes still
+    /// on disk under its root. `NULL` for files never transferred.
+    pub transferred_from_json: Option<String>,
+}
+
+/// One flattened reference-transfer marker entry: which collection the
+/// bytes were transferred out of, at which relative path, with which
+/// full hash. The scanner loads every entry once per scan
+/// ([`Db::list_transferred_marks`]) and skips a fresh candidate whose
+/// (collection, raw path, hash) match exactly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransferredMark {
+    pub source_collection_id: i64,
+    pub rel_path_raw: String,
+    pub rel_path_norm: String,
+    pub content_hash: String,
+}
+
+/// One file to re-home under the destination collection (storage
+/// executes the plan; the server resolves it). The marker `entry` is
+/// the source (collection, raw, norm, verified hash) history stamped
+/// onto the moved row. `verified_hash` is the byte hash confirmed at
+/// the destination path; when the stored row has no hash yet it is
+/// backfilled from it (mirrors scan refresh).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileMove {
+    pub file_id: i64,
+    pub from_book_id: i64,
+    pub from_collection_id: i64,
+    pub from_raw: String,
+    pub from_norm: String,
+    pub dest_book_id: i64,
+    pub dest_collection_id: i64,
+    pub dest_raw: String,
+    pub dest_norm: String,
+    pub verified_hash: String,
+    pub entry_collection_id: i64,
+    pub entry_raw: String,
+    pub entry_norm: String,
+    pub entry_hash: String,
+}
+
+/// One source row that collapses into an already-tracked destination
+/// row (same bytes at the alias path: the dest row already represents
+/// the file). The source row is deleted and its transfer history entry
+/// is appended to the survivor row (the row that keeps fronting the
+/// bytes), so every prior source collection stays suppressed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileJoin {
+    pub file_id: i64,
+    pub survivor_file_id: i64,
+    pub entry_collection_id: i64,
+    pub entry_raw: String,
+    pub entry_norm: String,
+    pub entry_hash: String,
 }
 
 impl BookFileRow {

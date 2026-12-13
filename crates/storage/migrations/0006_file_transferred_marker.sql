@@ -1,0 +1,16 @@
+-- 0006: transferred marker for reference transfer (plan §2.2).
+--
+-- `transferred_from_json` is a versioned JSON history on the row that now
+-- fronts the bytes in the destination collection:
+--   {"v":1,"transferred_from":[{"collection_id":<int>,
+--                               "rel_path_raw":"<path>",
+--                               "rel_path_norm":"<path>",
+--                               "content_hash":"<blake3 hex>"}, ...]}
+-- Each entry is one reference transfer that moved the file OUT of that
+-- collection at that relative path with those bytes. Entries accumulate
+-- (a second transfer out of the next destination appends; nothing is
+-- removed). The scanner suppresses a fresh candidate whose (collection,
+-- raw path, full hash) exactly match an entry, so the bytes still
+-- sitting under the source root never resurrect as a new book.
+-- Dropping the column (rollback) removes the suppression markers only.
+ALTER TABLE book_files ADD COLUMN transferred_from_json TEXT;

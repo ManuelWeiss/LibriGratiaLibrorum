@@ -94,6 +94,32 @@ pub(crate) fn not_scannable_response() -> Response {
     )
 }
 
+/// Book move rejected: a listed book is visible but the caller lacks
+/// the required access (read on a source collection — or write on the
+/// destination) for it, or a file is not verifiably under the
+/// destination root. Generic detail following [`not_editable_response`]:
+/// it names no book, file, or collection, so a move attempt cannot be
+/// used as an existence oracle for invisible books.
+pub(crate) fn not_movable_response() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
+        "one or more books are not movable",
+    )
+}
+
+/// Move `mode` is not `"transfer"`. Physical move and copy are later
+/// slices (plan §2.2); they are never silently submitted as a
+/// transfer, so the roadmap is answered honestly here. The detail
+/// names the mode the caller sent (caller-supplied, not a secret).
+pub(crate) fn unsupported_mode_response(mode: &str) -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_yet_supported",
+        &format!("move mode {mode:?} is not yet supported; only \"transfer\" is available"),
+    )
+}
+
 /// Batch shelf-add rejected because at least one listed book is not
 /// visible to the caller (invisible, nonexistent, or hidden). Generic
 /// detail: it never identifies which uuid failed, so a batch cannot be

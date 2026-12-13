@@ -3,9 +3,10 @@
 use crate::Db;
 use crate::db_err;
 use crate::exec_files::{
-    FileInsert, find_present_by_hash_on, get_file_on, insert_file_on, list_files_by_collection_on,
-    mark_missing_on, refresh_file_on, set_file_hash_on, set_file_present_on, touch_file_on,
-    update_file_format_on, update_file_paths_on, upsert_asset_on,
+    FileInsert, file_at_norm_on, file_at_path_on, find_present_by_hash_on, get_file_on,
+    insert_file_on, list_files_by_collection_on, mark_missing_on, refresh_file_on,
+    set_file_hash_on, set_file_present_on, touch_file_on, update_file_format_on,
+    update_file_paths_on, upsert_asset_on,
 };
 use crate::{BookFileRow, StorageError};
 
@@ -108,5 +109,50 @@ impl Db {
     ) -> Result<Vec<BookFileRow>, StorageError> {
         let mut conn = self.pool.acquire().await.map_err(db_err)?;
         find_present_by_hash_on(&mut conn, collection_id, hash).await
+    }
+    /// Any row of one collection at a raw path (transfer alias probe).
+    pub async fn file_at_path(
+        &self,
+        collection_id: i64,
+        raw: &str,
+    ) -> Result<Option<BookFileRow>, StorageError> {
+        let mut conn = self.pool.acquire().await.map_err(db_err)?;
+        file_at_path_on(&mut conn, collection_id, raw).await
+    }
+    /// Any row of one collection at a normalized path (NFC collision probe).
+    pub async fn file_at_norm(
+        &self,
+        collection_id: i64,
+        norm: &str,
+    ) -> Result<Option<BookFileRow>, StorageError> {
+        let mut conn = self.pool.acquire().await.map_err(db_err)?;
+        file_at_norm_on(&mut conn, collection_id, norm).await
+    }
+    /// Every flattened reference-transfer marker recorded for one
+    /// collection (scanner input: suppress exactly-matching fresh
+    /// candidates). The SQL filter selects marker rows carrying an
+    /// entry for the collection, then decodes them in Rust; transfers
+    /// are rare, so the row set is tiny.
+    pub async fn list_transferred_marks(
+        &self,
+        collection_id: i64,
+    ) -> Result<Vec<crate::TransferredMark>, StorageError> {
+        let rows: Vec<(Option<String>,)> = sqlx::query_as(
+            "SELECT transferred_from_json FROM book_files
+              WHERE transferred_from_json IS NOT NULL
+                AND EXISTS (SELECT 1 FROM json_each(
+                        transferred_from_json, '$.transferred_from')
+                     WHERE json_extract(value, '$.collection_id') = ?)",
+        )
+        .bind(collection_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let mut marks = Vec::new();
+        for (raw,) in rows {
+            marks.extend(crate::helpers::parse_transferred_marks(raw.as_deref()));
+        }
+        marks.retain(|m| m.source_collection_id == collection_id);
+        Ok(marks)
     }
 }
