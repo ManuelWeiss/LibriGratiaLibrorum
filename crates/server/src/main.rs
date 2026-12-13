@@ -129,6 +129,8 @@ mod file_name_tests;
 #[cfg(test)]
 mod frontend_tests;
 #[cfg(test)]
+mod fuzz_api_tests;
+#[cfg(test)]
 mod health_tests;
 #[cfg(test)]
 mod merge_authz_tests;
