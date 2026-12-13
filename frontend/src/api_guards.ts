@@ -5,6 +5,7 @@
 // instead of rendering unvalidated data.
 
 import type {
+  AdminUserDto,
   BookDetailDto,
   BookDto,
   BookListResponse,
@@ -243,6 +244,18 @@ function isSplitResponse(value: unknown): value is SplitResponse {
   );
 }
 
+function isAdminUserDto(value: unknown): value is AdminUserDto {
+  return (
+    isRecord(value) &&
+    isString(value["uuid"]) &&
+    isString(value["username"]) &&
+    isNullableString(value["display_name"]) &&
+    isString(value["role"]) &&
+    isBoolean(value["disabled"]) &&
+    isString(value["created"])
+  );
+}
+
 /** Guard registry: path → validator, shared with the client. */
 export const guards = {
   isCurrentUser,
@@ -258,4 +271,5 @@ export const guards = {
   isMergeResponse,
   isScanResponse,
   isSplitResponse,
+  isAdminUserDto,
 };
