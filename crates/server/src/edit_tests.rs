@@ -224,3 +224,152 @@ async fn single_edit_locked_readonly_and_invisible() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["language"], "it");
 }
+
+#[tokio::test]
+async fn single_null_clears_scalar() {
+    let fx = matrix_fixture().await;
+    // Seed values to clear.
+    let (s, v) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({
+            "publisher": "Acme Press",
+            "series": "Saga",
+            "series_index": 3.0,
+            "pubdate": "2024-01-01",
+            "description": "Blurb text",
+            "source_rating": 8,
+            "authors": ["Alice Author"],
+            "tags": ["zebra"],
+            "identifiers": {"isbn": "978-0000000001"}
+        }),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["publisher"], "Acme Press");
+    assert_eq!(v["series"], "Saga");
+    // Scalar-only null is 200 (not 400) and clears to null on re-read.
+    let (s, v) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"publisher": null}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["publisher"].is_null(), "cleared publisher: {v}");
+    let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+    assert!(v["publisher"].is_null(), "re-read cleared publisher: {v}");
+    // Mixed clear+set: publisher stays cleared, language sets.
+    let (s, v) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"publisher": "Acme Press", "language": "de"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["publisher"], "Acme Press");
+    let (s, v) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"publisher": null, "language": "it"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["publisher"].is_null(), "mixed cleared publisher: {v}");
+    assert_eq!(v["language"], "it");
+    let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+    assert!(v["publisher"].is_null());
+    assert_eq!(v["language"], "it");
+    // Remaining detail-carried scalars clear by null too (one patch
+    // each stays 200). `description` is write-only (not in
+    // `BookDetailDto`), so it is checked via the DB below.
+    for (field, seeded) in [
+        ("series", serde_json::json!("Saga")),
+        ("series_index", serde_json::json!(3.0)),
+        ("pubdate", serde_json::json!("2024-01-01")),
+        ("source_rating", serde_json::json!(8)),
+    ] {
+        let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        assert_eq!(v[field], seeded, "seeded {field}: {v}");
+    }
+    for field in ["series", "series_index", "pubdate", "source_rating"] {
+        let (s, v) = patch_book(
+            fx.app.clone(),
+            &fx.alice_zebra_uuid,
+            &fx.alice_cookie,
+            serde_json::json!({field: null}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{field}: {v}");
+        assert!(v[field].is_null(), "cleared {field}: {v}");
+        let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+        assert!(v[field].is_null(), "re-read cleared {field}: {v}");
+    }
+    // Description null clears too (200, verified in the DB since the
+    // detail DTO does not carry it).
+    let stored: Option<String> = sqlx::query_scalar("SELECT description FROM books WHERE uuid = ?")
+        .bind(&fx.alice_zebra_uuid)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some("Blurb text"));
+    let (s, v) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"description": null}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let stored: Option<String> = sqlx::query_scalar("SELECT description FROM books WHERE uuid = ?")
+        .bind(&fx.alice_zebra_uuid)
+        .fetch_one(fx.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, None, "description cleared");
+    // Relation null clears and empty list still clears.
+    let (s, v) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"tags": null, "authors": null, "identifiers": null}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["authors"].is_null());
+    assert_eq!(v["tags"], serde_json::json!([]));
+    assert_eq!(v["identifiers"], serde_json::json!({}));
+    // Re-set then clear via empty list/map (still a clear path).
+    let (s, _) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"tags": ["again"], "identifiers": {"isbn": "978-9"}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({"tags": [], "identifiers": {}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["tags"], serde_json::json!([]));
+    assert_eq!(v["identifiers"], serde_json::json!({}));
+    // `{}` is still 400 (no key present).
+    let (s, v) = patch_book(
+        fx.app.clone(),
+        &fx.alice_zebra_uuid,
+        &fx.alice_cookie,
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["title"], "invalid_input");
+}
