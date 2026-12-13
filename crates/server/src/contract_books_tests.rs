@@ -24,6 +24,9 @@ async fn collections_contract() {
     assert_eq!(arr[0]["name"], "alice-priv");
     assert_eq!(arr[0]["level"], "write");
     assert_eq!(arr[0]["book_count"], 1);
+    // Fixture collections carry no owner (NULL) and alice is not an
+    // admin, so the Delete button must not render.
+    assert_eq!(arr[0]["owner"], false, "{cols}");
     assert!(
         arr[0].get("root_path").is_none(),
         "server filesystem root is never exposed: {arr:?}"
