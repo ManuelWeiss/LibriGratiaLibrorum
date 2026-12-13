@@ -57,6 +57,7 @@ export async function renderMissing(host: HTMLElement, ctx: ViewCtx): Promise<vo
         h("div", { class: "pagination" }, prev, h("span", { class: "muted" }, `Showing ${from}–${to} of ${total}`), next),
       );
     } catch (error) {
+      clear(body);
       body.append(errorBanner(describeError(error)));
     }
   };

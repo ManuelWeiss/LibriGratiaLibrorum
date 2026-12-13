@@ -202,6 +202,7 @@ export async function renderDuplicates(host: HTMLElement, ctx: ViewCtx): Promise
         h("div", { class: "pagination" }, prev, h("span", { class: "muted" }, `Showing ${from}–${to} of ${total} groups`), next),
       );
     } catch (error) {
+      clear(body);
       body.append(errorBanner(describeError(error)));
     }
   };
