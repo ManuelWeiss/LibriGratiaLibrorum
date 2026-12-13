@@ -139,9 +139,15 @@ impl Db {
     /// Unregister a collection with the orphan cascade in one
     /// transaction. Unguarded by owner/admin policy (the server
     /// handler enforces 404/403 first); the scan lock is re-checked
-    /// inside the transaction and reported as
-    /// [`StorageError::Conflict`] so a concurrent `claim_scan`
-    /// cannot slip between the handler's pre-check and the deletes.
+    /// inside the transaction, then held for the delete duration via
+    /// [`crate::Tx::hold_scan_lock`] (the same `+15 minutes`
+    /// `locked_until` rule [`Self::claim_scan`] reads), and reported
+    /// as [`StorageError::Conflict`] so a concurrent `claim_scan`
+    /// cannot slip between the handler's pre-check and the deletes —
+    /// a racing scan aborts with `Conflict` (`LockHeld` in the
+    /// scanner) instead of running against rows being deleted.
+    /// The `scanner_state` row is deleted with the collection
+    /// (`CASCADE`), so nothing needs releasing.
     /// Returns `false` when the collection does not exist.
     ///
     /// What runs here, atomically:
@@ -201,6 +207,15 @@ impl Db {
         if exists == 0 {
             return Ok(false);
         }
+        // Hold the scan lock for the deletes: the conditional hold
+        // fails with `Conflict` if a scan claimed between the
+        // re-check above and here, and the future `locked_until`
+        // makes any later `claim_scan` abort with `Conflict`
+        // (`LockHeld` in the scanner) instead of racing the deletes.
+        // The writer lock also serializes the two writers in SQLite.
+        // Runs after the existence check so a nonexistent id still
+        // returns `Ok(false)` without a bogus `scanner_state` row.
+        tx.hold_scan_lock(collection_id).await?;
         sqlx::query(
             "DELETE FROM books WHERE id IN (
                SELECT DISTINCT stock.book_id FROM book_files stock

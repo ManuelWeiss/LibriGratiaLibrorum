@@ -65,6 +65,80 @@ async fn scan_lock_is_exclusive() {
     assert_eq!(g2, g1 + 1);
 }
 
+#[tokio::test]
+async fn delete_collection_conflicts_while_scan_holds_lock() {
+    let (_dir, db) = test_db().await;
+    let c = db
+        .create_collection("c", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    db.claim_scan(c.id).await.unwrap();
+    assert!(matches!(
+        db.delete_collection(c.id).await,
+        Err(StorageError::Conflict(_))
+    ));
+    assert!(db.scan_in_progress(c.id).await.unwrap());
+    db.release_scan(c.id, "Completed").await.unwrap();
+    assert!(db.delete_collection(c.id).await.unwrap());
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM scanner_state WHERE collection_id = ?")
+            .bind(c.id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows, 0, "scanner_state cascaded with the collection");
+    assert!(!db.delete_collection(c.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn hold_scan_lock_sets_future_locked_until() {
+    let (_dir, db) = test_db().await;
+    let c = db
+        .create_collection("c", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    {
+        let mut tx = db.transaction().await.unwrap();
+        tx.hold_scan_lock(c.id).await.unwrap();
+        let locked: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM scanner_state \
+             WHERE collection_id = ? AND locked_until IS NOT NULL \
+             AND locked_until > datetime('now'))",
+        )
+        .bind(c.id)
+        .fetch_one(&mut *tx.tx)
+        .await
+        .unwrap();
+        assert_eq!(locked, 1, "locked_until is in the future inside the tx");
+        // A second hold fails (conditional UPDATE affects 0 rows).
+        assert!(matches!(
+            tx.hold_scan_lock(c.id).await,
+            Err(StorageError::Conflict(_))
+        ));
+        tx.commit().await.unwrap();
+    }
+    assert!(db.scan_in_progress(c.id).await.unwrap());
+    // A racing scan aborts with the existing lock-held path.
+    assert!(matches!(
+        db.claim_scan(c.id).await,
+        Err(StorageError::Conflict(_))
+    ));
+    assert!(matches!(
+        db.delete_collection(c.id).await,
+        Err(StorageError::Conflict(_))
+    ));
+    db.release_scan(c.id, "Completed").await.unwrap();
+    // Hold fails when a scan already holds the lock.
+    db.claim_scan(c.id).await.unwrap();
+    let mut tx = db.transaction().await.unwrap();
+    assert!(matches!(
+        tx.hold_scan_lock(c.id).await,
+        Err(StorageError::Conflict(_))
+    ));
+    drop(tx);
+    db.release_scan(c.id, "Completed").await.unwrap();
+}
+
 #[test]
 fn json_blobs_are_validated() {
     assert!(check_json_blob(r#"{"v":1}"#, 64).is_ok());
