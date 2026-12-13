@@ -24,6 +24,7 @@ export type {
   MergeResponse,
   MissingItemDto,
   MissingResponse,
+  ScanResponse,
   SearchFacetsDto,
   SearchHitDto,
   SearchResponse,

@@ -9,6 +9,7 @@ import type {
   DuplicatesResponse,
   MergeResponse,
   MissingResponse,
+  ScanResponse,
   SearchResponse,
   ShelfDetailDto,
   ShelfDto,
@@ -83,6 +84,7 @@ export interface Api {
   logout(): Promise<void>;
   me(): Promise<CurrentUser>;
   listCollections(): Promise<CollectionDto[]>;
+  scanCollection(name: string): Promise<ScanResponse>;
   listBooks(limit: number, offset: number): Promise<BookListResponse>;
   getBook(uuid: string): Promise<BookDetailDto>;
   search(q: string, limit: number, offset: number): Promise<SearchResponse>;
@@ -123,6 +125,8 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
     me: () => json("/api/v1/auth/me", { method: "GET" }, guards.isCurrentUser, "$"),
     listCollections: () =>
       json("/api/v1/collections", { method: "GET" }, (value): value is CollectionDto[] => Array.isArray(value) && value.every(guards.isCollectionDto), "$"),
+    scanCollection: (name) =>
+      json(`/api/v1/collections/${encodeURIComponent(name)}/scan`, { method: "POST" }, guards.isScanResponse, "$"),
     listBooks: (limit, offset) =>
       json(`/api/v1/books?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isBookListResponse, "$"),
     getBook: (uuid) =>

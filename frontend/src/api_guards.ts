@@ -16,6 +16,7 @@ import type {
   MergeResponse,
   MissingItemDto,
   MissingResponse,
+  ScanResponse,
   SearchFacetsDto,
   SearchHitDto,
   SearchResponse,
@@ -215,6 +216,19 @@ function isMergeResponse(value: unknown): value is MergeResponse {
   );
 }
 
+function isScanResponse(value: unknown): value is ScanResponse {
+  return (
+    isRecord(value) &&
+    isNumber(value["added"]) &&
+    isNumber(value["updated"]) &&
+    isNumber(value["moved"]) &&
+    isNumber(value["restored"]) &&
+    isNumber(value["missing"]) &&
+    isNumber(value["generation"]) &&
+    isString(value["outcome"])
+  );
+}
+
 function isSplitResponse(value: unknown): value is SplitResponse {
   return (
     isRecord(value) &&
@@ -238,5 +252,6 @@ export const guards = {
   isMissingResponse,
   isDuplicatesResponse,
   isMergeResponse,
+  isScanResponse,
   isSplitResponse,
 };

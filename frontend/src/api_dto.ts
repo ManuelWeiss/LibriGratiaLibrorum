@@ -154,6 +154,16 @@ export interface MergeResponse {
   merged_from: string[];
 }
 
+export interface ScanResponse {
+  added: number;
+  updated: number;
+  moved: number;
+  restored: number;
+  missing: number;
+  generation: number;
+  outcome: string;
+}
+
 export interface SplitResponse {
   source_uuid: string;
   new_book_uuid: string;
