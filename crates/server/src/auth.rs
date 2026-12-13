@@ -67,6 +67,19 @@ pub(crate) async fn login(
             );
         }
     };
+    // Usernames are 1-64 chars at creation (CLI `user_add`), so any
+    // other length can never name an account. Answer the identical
+    // 401 before the rate-limiter key and the dummy argon2 verify:
+    // a hostile multi-MB username must not become a limiter key nor
+    // burn a password verification, and a 400/401 distinction here
+    // would leak nothing (no real account has such a name).
+    if req.username.is_empty() || req.username.chars().count() > 64 {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "invalid_credentials",
+            "invalid credentials",
+        );
+    }
     let ip = client_ip(&connect);
     let account = account_key(&req.username);
     if let Some(retry_after) = state.login_guard_check(&ip, &account) {

@@ -125,7 +125,17 @@ impl LoginGuard {
 }
 
 pub(crate) fn account_key(username: &str) -> String {
-    username.to_ascii_lowercase()
+    // Usernames are capped at 64 chars at creation (CLI `user_add`),
+    // so truncating the limiter key there is the identity for every
+    // real account and bounds the key size for hostile oversized
+    // names (a 2MB username must not become a 2MB map key in a
+    // 1024-entry limiter). Colliding hostile prefixes share one
+    // throttle bucket, which fails closed.
+    username
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase()
 }
 
 #[derive(Debug, Clone)]

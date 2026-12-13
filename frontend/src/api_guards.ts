@@ -80,6 +80,10 @@ function isBookDetailDto(value: unknown): value is BookDetailDto {
   return (
     isRecord(value) &&
     baseBookFields(value) &&
+    Array.isArray(value["tags"]) &&
+    value["tags"].every(isString) &&
+    isRecord(value["identifiers"]) &&
+    Object.values(value["identifiers"]).every(isString) &&
     Array.isArray(value["files"]) &&
     value["files"].every(isBookFileDto)
   );
