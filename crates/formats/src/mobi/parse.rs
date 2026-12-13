@@ -33,6 +33,19 @@ pub(crate) fn decode_win1252(bytes: &[u8]) -> String {
     out
 }
 
+/// Drop control chars, then trim. Blank, whitespace-only and
+/// control-only input becomes `None`, so a truthy control string can
+/// never reach `RawMetadata` and defeat scanner/UI fallbacks.
+fn clean_text_field(raw: &str, max: usize) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(truncate_field(cleaned, max))
+    }
+}
+
 pub(crate) fn parse_mobi(
     b: &[u8],
     limits: &ParseLimits,
@@ -81,33 +94,32 @@ pub(crate) fn parse_mobi(
         .take_while(|&&c| c != 0)
         .copied()
         .collect::<Vec<_>>();
-    let mut title = if pdb_name.is_empty() {
-        None
-    } else {
-        Some(truncate_field(
-            decode_text(&pdb_name, encoding).trim(),
-            limits.max_field_len,
-        ))
-    };
+    let mut title = clean_text_field(&decode_text(&pdb_name, encoding), limits.max_field_len);
 
-    let t_off = be_u32(b, m + 0x54)? as usize;
-    let t_len = be_u32(b, m + 0x58)? as usize;
+    // Title/language/EXTH-flag offsets are record-0-relative (the
+    // 16-byte PalmDOC header precedes MOBI), not MOBI-relative.
+    // Reading them from `m` (rec0+16) shifts by 16 and lands on
+    // PalmDOC/header bytes: a 0/6 title pair reads the PalmDOC
+    // header (`\0\x02\0\0\0\x02`), language 42, EXTH flag 0.
+    let t_off = be_u32(b, rec0 + 0x54)? as usize;
+    let t_len = be_u32(b, rec0 + 0x58)? as usize;
     let t_start = rec0
         .checked_add(t_off)
         .ok_or_else(|| malformed("bad title offset"))?;
     let t_end = t_start
         .checked_add(t_len)
         .ok_or_else(|| malformed("bad title offset"))?;
-    if t_end <= b.len() && t_len > 0 && t_len <= limits.max_field_len {
+    if t_off != 0 && t_end <= b.len() && t_len > 0 && t_len <= limits.max_field_len {
         let t = decode_text(&b[t_start..t_end], encoding);
-        let t = t.trim();
-        if !t.is_empty() {
-            title = Some(truncate_field(t, limits.max_field_len));
+        if let Some(t) = clean_text_field(&t, limits.max_field_len) {
+            title = Some(t);
         }
     }
 
-    let lang_id = be_u32(b, m + 0x5C)?;
-    let language = LANGS
+    // Language code packs the primary language in the low byte
+    // (1033 = en-US), so mask before the LANGS lookup.
+    let lang_id = be_u32(b, rec0 + 0x5C)? & 0xFF;
+    let mut language = LANGS
         .iter()
         .find(|(id, _)| *id == lang_id)
         .map(|(_, tag)| tag.to_string());
@@ -118,7 +130,7 @@ pub(crate) fn parse_mobi(
     let mut isbn: Option<String> = None;
     let mut exth_title: Option<String> = None;
 
-    if be_u32(b, m + 0x80)? & 0x40 != 0 {
+    if be_u32(b, rec0 + 0x80)? & 0x40 != 0 {
         let e = m + header_len;
         if e.checked_add(12).is_none_or(|x| x > b.len()) {
             return Err(malformed("truncated EXTH header"));
@@ -146,16 +158,11 @@ pub(crate) fn parse_mobi(
             let data = &b[cur + 8..cur + rlen];
             match rtype {
                 100 => {
-                    author = Some(truncate_field(
-                        decode_text(data, encoding).trim(),
-                        limits.max_field_len,
-                    ));
+                    author = clean_text_field(&decode_text(data, encoding), limits.max_field_len);
                 }
                 101 => {
-                    publisher = Some(truncate_field(
-                        decode_text(data, encoding).trim(),
-                        limits.max_field_len,
-                    ));
+                    publisher =
+                        clean_text_field(&decode_text(data, encoding), limits.max_field_len);
                 }
                 103 => {
                     description = Some(truncate_field(
@@ -164,13 +171,18 @@ pub(crate) fn parse_mobi(
                     ));
                 }
                 104 => {
-                    isbn = Some(truncate_field(decode_text(data, encoding).trim(), 128));
+                    isbn = clean_text_field(&decode_text(data, encoding), 128);
                 }
                 503 => {
-                    exth_title = Some(truncate_field(
-                        decode_text(data, encoding).trim(),
-                        limits.max_field_len,
-                    ));
+                    exth_title =
+                        clean_text_field(&decode_text(data, encoding), limits.max_field_len);
+                }
+                524 => {
+                    if let Some(lang) =
+                        clean_text_field(&decode_text(data, encoding), limits.max_field_len)
+                    {
+                        language = Some(lang);
+                    }
                 }
                 _ => {}
             }
@@ -181,9 +193,7 @@ pub(crate) fn parse_mobi(
         }
     }
 
-    if let Some(t) = exth_title
-        && !t.is_empty()
-    {
+    if let Some(t) = exth_title {
         title = Some(t);
     }
 
@@ -194,9 +204,15 @@ pub(crate) fn parse_mobi(
         identifiers.push(("isbn".to_string(), v));
     }
 
+    // Defense in depth at the RawMetadata boundary: re-clean
+    // title/creators so blank/control-only values can never be
+    // stored as truthy strings, whatever path produced them.
     Ok(RawMetadata {
-        title,
-        creators: author.into_iter().collect(),
+        title: title.and_then(|t| clean_text_field(&t, limits.max_field_len)),
+        creators: author
+            .and_then(|a| clean_text_field(&a, limits.max_field_len))
+            .into_iter()
+            .collect(),
         language,
         description,
         identifiers,
