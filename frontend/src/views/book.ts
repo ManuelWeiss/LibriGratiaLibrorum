@@ -1,11 +1,62 @@
 // Book detail: metadata, cover, readable files with download links,
-// "split selected into new book", and "add to shelf".
+// "split selected into new book", "add to shelf", and the single-book
+// "Edit metadata" form (rendered only when `detail.editable` is true;
+// the server enforces the write gate on PATCH regardless).
 
 import { ApiProblemError, describeError } from "../api.js";
+import type { BookPatch } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
 
-export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void> {
+// Frontend mirrors of the server validation caps (`edit_validate`
+// over the `ParseLimits` defaults): plain fields 8192, description
+// 65536, ratings 0..=10, relations at most 100 entries. The server
+// stays authoritative; a mismatch surfaces as its 400 `invalid_input`
+// via the error banner.
+const EDIT_FIELD_MAX = 8192;
+const EDIT_DESCRIPTION_MAX = 65536;
+const EDIT_RELATION_MAX_ENTRIES = 100;
+const EDIT_RATING_MIN = 0;
+const EDIT_RATING_MAX = 10;
+
+function textInput(type: "text" | "number", value: string, maxLength?: number): HTMLInputElement {
+  const input = document.createElement("input");
+  input.type = type;
+  input.value = value;
+  if (maxLength !== undefined) input.maxLength = maxLength;
+  return input;
+}
+function textArea(value: string, rows: number, maxLength?: number): HTMLTextAreaElement {
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.rows = rows;
+  if (maxLength !== undefined) area.maxLength = maxLength;
+  return area;
+}
+function labelled(text: string, control: HTMLElement): HTMLElement {
+  return h("div", {}, h("label", {}, `${text} `, control));
+}
+/**
+ * One nullable-string patch slot: `undefined` = unchanged (key
+ * omitted, server leaves it alone), `null` = cleared (explicit null
+ * clears), otherwise the new value. Frontend half of the server
+ * `Option<Option<T>>` convention; `title` is the exception
+ * (`Option<String>`: absent/null both unchanged, empty never sends).
+ */
+function nullableString(current: string, original: string | null): string | null | undefined {
+  const trimmed = current.trim();
+  if (trimmed === (original ?? "")) return undefined;
+  return trimmed === "" ? null : trimmed;
+}
+/** Split a relation field (authors one per line, tags comma-separated). */
+function splitList(raw: string, sep: "\n" | ","): string[] {
+  return raw.split(sep).map((part) => part.trim()).filter((part) => part !== "");
+}
+function relationTooLarge(list: string[]): boolean {
+  return list.length > EDIT_RELATION_MAX_ENTRIES || list.some((entry) => entry.length > EDIT_FIELD_MAX);
+}
+
+export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string): Promise<void> {
   const uuid = ctx.match.params["uuid"] ?? "";
   clear(host);
   host.append(loading("Loading book…"));
@@ -186,9 +237,163 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx): Promise<void>
     shelfSection.append(h("p", { class: "muted" }, "Shelf picker unavailable."));
   }
 
+  // Edit-metadata section (single-book slice; bulk edit is a later
+  // slice). No form at all when the server says the caller cannot
+  // write — the PATCH gate stays server-side regardless.
+  let editSection: HTMLElement | null = null;
+  if (detail.editable) {
+    const editStatus = h("div", {});
+    const titleInput = textInput("text", detail.title, EDIT_FIELD_MAX);
+    titleInput.required = true;
+    // Stored authors arrive as the legacy ", "-joined string, shown
+    // verbatim (it cannot be split back reliably); editing replaces
+    // the list with one author per line. Leaving it untouched omits
+    // `authors` from the patch.
+    const authorsInput = textArea(detail.authors ?? "", 3);
+    const publisherInput = textInput("text", detail.publisher ?? "", EDIT_FIELD_MAX);
+    const pubdateInput = textInput("text", detail.pubdate ?? "", EDIT_FIELD_MAX);
+    const languageInput = textInput("text", detail.language ?? "", EDIT_FIELD_MAX);
+    const ratingInput = textInput("number", detail.source_rating === null ? "" : String(detail.source_rating));
+    ratingInput.min = String(EDIT_RATING_MIN);
+    ratingInput.max = String(EDIT_RATING_MAX);
+    ratingInput.step = "1";
+    const seriesInput = textInput("text", detail.series ?? "", EDIT_FIELD_MAX);
+    const seriesIndexInput = textInput("number", detail.series_index === null ? "" : String(detail.series_index));
+    seriesIndexInput.step = "any";
+    // Description is write-only: the detail never carries the stored
+    // value, so the textarea starts empty, a non-empty value sets it,
+    // and an empty one is omitted (never a blind clear).
+    const descriptionInput = textArea("", 5, EDIT_DESCRIPTION_MAX);
+    const tagsInput = textInput("text", detail.tags.join(", "));
+    const saveBtn = h("button", { type: "submit", class: "btn btn-primary" }, "Save changes");
+    const controls: Array<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement> = [
+      titleInput, authorsInput, publisherInput, pubdateInput, languageInput,
+      ratingInput, seriesInput, seriesIndexInput, descriptionInput, tagsInput, saveBtn,
+    ];
+    const form = h(
+      "form",
+      {},
+      labelled("Title", titleInput),
+      labelled("Authors (one per line)", authorsInput),
+      labelled("Publisher", publisherInput),
+      labelled("Published", pubdateInput),
+      labelled("Language", languageInput),
+      labelled(`Rating (${EDIT_RATING_MIN}–${EDIT_RATING_MAX})`, ratingInput),
+      labelled("Series", seriesInput),
+      labelled("Series index", seriesIndexInput),
+      labelled("Description", descriptionInput),
+      labelled("Tags (comma-separated)", tagsInput),
+      saveBtn,
+      editStatus,
+    );
+    const setSaving = (saving: boolean): void => {
+      for (const control of controls) control.disabled = saving;
+    };
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void (async () => {
+        clear(editStatus);
+        const fail = (message: string): void => {
+          editStatus.append(errorBanner(message));
+        };
+        // Option<Option<T>> mapping (dto_edit.rs + BookPatch docs):
+        // unchanged fields are omitted (server: absent = keep), an
+        // emptied nullable field sends explicit null (server: null =
+        // clears), and an emptied author/tag list sends [] (server:
+        // empty list = clears). Identifiers have no inputs here (view-
+        // only this slice) and are never sent.
+        const patch: BookPatch = {};
+        const newTitle = titleInput.value.trim();
+        if (newTitle === "") {
+          fail("Title is required.");
+          return;
+        }
+        if (newTitle !== detail.title) patch.title = newTitle;
+        const nullableFields = [
+          ["series", seriesInput, detail.series],
+          ["publisher", publisherInput, detail.publisher],
+          ["pubdate", pubdateInput, detail.pubdate],
+          ["language", languageInput, detail.language],
+        ] as const;
+        for (const [key, input, original] of nullableFields) {
+          const value = nullableString(input.value, original);
+          if (value !== undefined) patch[key] = value;
+        }
+        const ratingRaw = ratingInput.value.trim();
+        if (ratingRaw === "") {
+          if (detail.source_rating !== null) patch.source_rating = null;
+        } else {
+          const rating = Number(ratingRaw);
+          if (!Number.isInteger(rating) || rating < EDIT_RATING_MIN || rating > EDIT_RATING_MAX) {
+            fail(`Rating must be a whole number from ${EDIT_RATING_MIN} to ${EDIT_RATING_MAX}.`);
+            return;
+          }
+          if (rating !== detail.source_rating) patch.source_rating = rating;
+        }
+        const indexRaw = seriesIndexInput.value.trim();
+        if (indexRaw === "") {
+          if (detail.series_index !== null) patch.series_index = null;
+        } else {
+          const index = Number(indexRaw);
+          if (!Number.isFinite(index)) {
+            fail("Series index must be a number.");
+            return;
+          }
+          if (index !== detail.series_index) patch.series_index = index;
+        }
+        const description = descriptionInput.value;
+        if (description !== "") {
+          if (description.trim() === "") {
+            fail("Description cannot be blank.");
+            return;
+          }
+          patch.description = description;
+        }
+        if (authorsInput.value !== (detail.authors ?? "")) {
+          const authors = splitList(authorsInput.value, "\n");
+          if (relationTooLarge(authors)) {
+            fail(`At most ${EDIT_RELATION_MAX_ENTRIES} authors, each at most ${EDIT_FIELD_MAX} characters.`);
+            return;
+          }
+          patch.authors = authors;
+        }
+        if (tagsInput.value !== detail.tags.join(", ")) {
+          const tags = splitList(tagsInput.value, ",");
+          if (relationTooLarge(tags)) {
+            fail(`At most ${EDIT_RELATION_MAX_ENTRIES} tags, each at most ${EDIT_FIELD_MAX} characters.`);
+            return;
+          }
+          patch.tags = tags;
+        }
+        // The server rejects a field-less patch 400, so never send one.
+        if (Object.keys(patch).length === 0) {
+          fail("No changes to save.");
+          return;
+        }
+        setSaving(true);
+        try {
+          await ctx.api.patchBook(detail.uuid, patch);
+        } catch (error) {
+          // Server matrix verbatim: 403 read-only, 422 locked field,
+          // 400 invalid, 404 gone — all as the problem detail.
+          editStatus.append(errorBanner(describeError(error)));
+          setSaving(false);
+          return;
+        }
+        // Re-rendered detail with fresh values; the banner survives
+        // the re-render through the `flash` parameter.
+        await renderBook(host, ctx, "Metadata saved.");
+      })();
+    });
+    editSection = h("section", { class: "edit-metadata card" }, h("h2", {}, "Edit metadata"), form);
+  }
+
   host.append(
     h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`), h("div", {}, h("h1", {}, title), dl)),
+    ...(flash === undefined ? [] : [infoBanner(flash)]),
     filesSection,
     shelfSection,
+    ...(editSection === null ? [] : [editSection]),
   );
 }
