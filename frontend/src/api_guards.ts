@@ -18,6 +18,7 @@ import type {
   MergeResponse,
   MissingItemDto,
   MissingResponse,
+  ScanEnqueueResponse,
   ScanResponse,
   SearchFacetsDto,
   SearchHitDto,
@@ -235,6 +236,10 @@ function isScanResponse(value: unknown): value is ScanResponse {
   );
 }
 
+function isScanEnqueueResponse(value: unknown): value is ScanEnqueueResponse {
+  return isRecord(value) && isNumber(value["id"]) && isString(value["state"]);
+}
+
 function isSplitResponse(value: unknown): value is SplitResponse {
   return (
     isRecord(value) &&
@@ -290,6 +295,7 @@ export const guards = {
   isDuplicatesResponse,
   isMergeResponse,
   isScanResponse,
+  isScanEnqueueResponse,
   isSplitResponse,
   isAdminUserDto,
   isJobDto,
