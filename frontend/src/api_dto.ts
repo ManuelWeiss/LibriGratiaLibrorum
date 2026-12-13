@@ -54,6 +54,8 @@ export interface BookDetailDto {
   source_rating: number | null;
   authors: string | null;
   file_name: string | null;
+  tags: string[];
+  identifiers: Record<string, string>;
   files: BookFileDto[];
 }
 

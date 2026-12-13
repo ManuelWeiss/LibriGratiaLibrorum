@@ -94,7 +94,10 @@ pub(crate) async fn search_books(
         Err(resp) => return resp,
     };
     let q = params.q.unwrap_or_default();
-    if q.trim().is_empty() || q.chars().count() > MAX_SEARCH_QUERY_LEN {
+    if q.trim().is_empty()
+        || q.chars().count() > MAX_SEARCH_QUERY_LEN
+        || q.chars().any(char::is_control)
+    {
         return problem(
             StatusCode::BAD_REQUEST,
             "invalid_input",
