@@ -17,7 +17,9 @@ use crate::dto_search::{
 use crate::dto_shelves::{
     CreateShelfRequest, ShelfBookRequest, ShelfBooksBatchRequest, ShelfDetailDto, ShelfDto,
 };
-use crate::dto_users::{AdminUserDto, CreateUserRequest, PatchUserRequest, ResetPasswordRequest};
+use crate::dto_users::{
+    AdminSessionDto, AdminUserDto, CreateUserRequest, PatchUserRequest, ResetPasswordRequest,
+};
 
 #[derive(Debug, Clone, OpenApi)]
 #[openapi(
@@ -55,7 +57,9 @@ use crate::dto_users::{AdminUserDto, CreateUserRequest, PatchUserRequest, ResetP
         crate::users::list_admin_users,
         crate::users::create_admin_user,
         crate::users::patch_admin_user,
-        crate::users::reset_admin_user_password
+        crate::users::reset_admin_user_password,
+        crate::users::list_admin_user_sessions,
+        crate::users::revoke_admin_user_session
     ),
     components(schemas(
         Health,
@@ -92,7 +96,8 @@ use crate::dto_users::{AdminUserDto, CreateUserRequest, PatchUserRequest, ResetP
         AdminUserDto,
         CreateUserRequest,
         PatchUserRequest,
-        ResetPasswordRequest
+        ResetPasswordRequest,
+        AdminSessionDto
     ))
 )]
 pub struct ApiDoc;

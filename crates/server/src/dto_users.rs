@@ -42,3 +42,19 @@ pub struct PatchUserRequest {
 pub struct ResetPasswordRequest {
     pub password: String,
 }
+
+/// One row of a user's session list (admin only). Deliberately carries
+/// ONLY the non-secret identification fields: the 12-char `prefix`
+/// (the first chars of the secret, stored for identification, useless
+/// as a credential on its own), the client-supplied `user_agent`, and
+/// the two expiries. The session `id` column is the SHA-256 hash of
+/// the cookie secret and IS the credential at rest — it is never
+/// serialized here, and revocation is keyed by `prefix` instead, so
+/// this DTO can never leak a usable secret.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct AdminSessionDto {
+    pub prefix: Option<String>,
+    pub user_agent: Option<String>,
+    pub expires_at: String,
+    pub absolute_expires_at: Option<String>,
+}
