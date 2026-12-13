@@ -48,7 +48,7 @@ fn session_dto(row: &lgl_storage::SessionRow) -> AdminSessionDto {
     }
 }
 
-fn require_admin(ctx: &lgl_auth::AuthnContext) -> Result<(), Response> {
+pub(crate) fn require_admin(ctx: &lgl_auth::AuthnContext) -> Result<(), Response> {
     if ctx.is_admin() {
         Ok(())
     } else {

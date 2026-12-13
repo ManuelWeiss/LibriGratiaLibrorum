@@ -22,6 +22,7 @@ export type {
   DuplicateGroupDto,
   DuplicatesResponse,
   FacetCountDto,
+  JobDto,
   MergeResponse,
   MissingItemDto,
   MissingResponse,

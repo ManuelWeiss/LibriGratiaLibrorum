@@ -25,6 +25,7 @@ use crate::edit::patch_book;
 use crate::errors::{not_found_response, problem};
 use crate::events::events_stream;
 use crate::health::{healthz, readyz};
+use crate::jobs::{cancel_admin_job, get_admin_job, list_admin_jobs};
 use crate::listings::{list_duplicates, list_missing};
 use crate::merge::merge_books;
 use crate::opds_acquisition::opds_collection_acquisition;
@@ -190,6 +191,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/users/{username}/sessions/{prefix}",
             delete(revoke_admin_user_session).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/admin/jobs",
+            get(list_admin_jobs).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/admin/jobs/{id}",
+            get(get_admin_job).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/admin/jobs/{id}/cancel",
+            post(cancel_admin_job).fallback(method_not_allowed),
         )
         .fallback(crate::frontend::fallback)
         .with_state(state)
