@@ -1,7 +1,27 @@
 //! Metadata-edit DTOs (patch / bulk-edit / merge / split).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
+
+/// Shared tri-state deserializer for every nullable `BookPatch` field.
+///
+/// Plain `Option<Option<T>>` collapses JSON `null` into outer `None`
+/// (absent/keep), so an explicit clear looks identical to a missing
+/// key. This visitor restores the contract: missing key → `None`
+/// (keep, via `#[serde(default)]`), explicit `null` → `Some(None)`
+/// (clear), value → `Some(Some(v))` (set). `deserialize_with` only
+/// runs when the key is present, so deserializing `Option<T>` here
+/// and re-wrapping yields exactly that split for every `T`.
+fn deserialize_opt_opt<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    match Option::<T>::deserialize(deserializer)? {
+        None => Ok(Some(None)),
+        Some(value) => Ok(Some(Some(value))),
+    }
+}
 
 /// Metadata patch (scalars + relations). Every field is optional:
 /// absent means unchanged, explicit `null` clears the field (scalar
@@ -17,29 +37,29 @@ use utoipa::ToSchema;
 pub struct BookPatch {
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub series: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub series_index: Option<Option<f64>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub publisher: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub pubdate: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub language: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub description: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub source_rating: Option<Option<i64>>,
     /// Full replacement author list in order; `[]` or `null` clears.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub authors: Option<Option<Vec<String>>>,
     /// Full replacement tag list; `[]` or `null` clears.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub tags: Option<Option<Vec<String>>>,
     /// Full replacement identifier map (scheme → value); `{}` or `null`
     /// clears.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
     pub identifiers: Option<Option<std::collections::BTreeMap<String, String>>>,
 }
 
