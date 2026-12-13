@@ -89,6 +89,9 @@ async fn book_detail_contract() {
     assert_eq!(v["files"].as_array().unwrap().len(), 1);
     assert_eq!(v["files"][0]["filename"], "bob.epub");
     assert!(v.get("files").is_some());
+    // Bob holds read only on his own collection: detail is valid and
+    // `editable` is false (the single-edit PATCH gate would 403 bob).
+    assert_eq!(v["editable"], false, "{v}");
     // Invisible and nonexistent are the identical 404 (deep comparison
     // lives in `authz_not_found_identical_invisible_vs_nonexistent`).
     let inv = format!("/api/v1/books/{}", fx.alice_book_uuid);
