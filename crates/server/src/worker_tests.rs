@@ -1,9 +1,11 @@
 //! Server worker handler tests (no background loop: the loop is
 //! spawned only from `main`, so tests drive `Worker` directly).
 
+use std::time::{Duration, Instant};
+
 use lgl_jobs::{JobHandler, Worker};
 
-use crate::worker::ServerHandler;
+use crate::worker::{ServerHandler, prune_due};
 
 async fn handler() -> (tempfile::TempDir, lgl_storage::Db, ServerHandler) {
     let dir = tempfile::tempdir().unwrap();
@@ -50,4 +52,14 @@ async fn scan_job_without_collection_is_permanent() {
     let err = handler.handle(&job).await.unwrap_err();
     assert!(!err.retryable);
     assert_eq!(err.message, "missing collection");
+}
+
+#[test]
+fn prune_due_first_run_and_hourly_throttle() {
+    let now = Instant::now();
+    assert!(prune_due(None, now));
+    assert!(!prune_due(Some(now), now));
+    assert!(!prune_due(Some(now), now + Duration::from_secs(3599)));
+    assert!(prune_due(Some(now), now + Duration::from_secs(3600)));
+    assert!(prune_due(Some(now), now + Duration::from_secs(7200)));
 }
