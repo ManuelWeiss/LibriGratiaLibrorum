@@ -363,13 +363,20 @@ fn epub_limits_matrix() {
             Err(FormatError::LimitExceeded(_))
         ));
     }
-    // Metadata field length: 70k title truncates to the 64 KiB cap.
+    // Metadata field length: 70k title truncates to the 8 KiB
+    // plain-text cap (owner-ordered tightening; descriptions exempt
+    // at 64 KiB).
     let long_title = "x".repeat(70_000);
     let bytes2 = epub_bytes(&long_title, "C", "d");
     let h = EpubHandler::new(ParseLimits::default());
     let mut cur = Cursor::new(&bytes2);
     let md = h.extract_metadata(&mut cur).unwrap();
-    assert_eq!(md.title.unwrap().len(), 65_536);
+    assert_eq!(md.title.unwrap().len(), 8_192);
+    let long_desc = "y".repeat(70_000);
+    let bytes_desc = epub_bytes("T", "C", &long_desc);
+    let mut cur = Cursor::new(&bytes_desc);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    assert_eq!(md.description.unwrap().len(), 65_536);
     // XML depth in the OPF and in the container document.
     let deep_opf = format!(
         "<?xml version=\"1.0\"?><package>{}<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>T</dc:title></metadata></package>",

@@ -90,6 +90,30 @@ impl SecureCollectionFs for FallbackCollectionFs {
             // a FIFO for read would block. (Symlinks are handled above.)
             return Err(FsError::NotRegularFile);
         }
+        // Mirror the Linux backend (fuzz-leftovers S3): open O_RDONLY|
+        // O_CLOEXEC|O_NONBLOCK so a FIFO swapped in after the pre-check
+        // cannot block, then fstat the opened fd and reject anything that
+        // is not a regular file. The pre-check alone is TOCTOU-vulnerable;
+        // NONBLOCK turns a hang into a fast `NotRegularFile`, and the
+        // post-open check is the enforcement. Dev-only path (non-Linux).
+        #[cfg(unix)]
+        let file = {
+            let mut oflags = rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NONBLOCK;
+            if !self.follow_symlinks {
+                oflags |= rustix::fs::OFlags::NOFOLLOW;
+            }
+            let fd = rustix::fs::open(&cur, oflags, rustix::fs::Mode::empty()).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    FsError::NotFound
+                } else {
+                    FsError::Io(e.to_string())
+                }
+            })?;
+            std::fs::File::from(fd)
+        };
+        #[cfg(not(unix))]
         let file = std::fs::File::open(&cur).map_err(|e| FsError::Io(e.to_string()))?;
         let md = file.metadata().map_err(|e| FsError::Io(e.to_string()))?;
         if !md.file_type().is_file() {

@@ -1,4 +1,5 @@
 use super::norms::{table_columns, table_exists};
+use lgl_formats::{ParseLimits, clean_text_field};
 use sqlx::{Row, SqlitePool};
 use std::collections::HashMap;
 
@@ -106,14 +107,17 @@ pub(crate) async fn load_linked_names(
         .fetch_all(pool)
         .await
         .map_err(|e| anyhow::anyhow!("reading calibre {vocab_table}: {e}"))?;
+    let limits = ParseLimits::default();
     let mut id_to_name: HashMap<i64, String> = HashMap::new();
     for r in &vocab_rows {
         let id: Option<i64> = r.try_get("id").ok();
         let name: Option<String> = r.try_get("name").ok();
+        // Single EPUB boundary (S1): authors/tags/series/publishers
+        // go through `clean_text_field` (strip + truncate).
         if let (Some(id), Some(name)) = (id, name)
-            && !name.trim().is_empty()
+            && let Some(cleaned) = clean_text_field(&name, limits.max_field_len)
         {
-            id_to_name.insert(id, name.trim().to_string());
+            id_to_name.insert(id, cleaned);
         }
     }
     let link_sql = format!("SELECT book, {link_value_col} FROM {link_table}");

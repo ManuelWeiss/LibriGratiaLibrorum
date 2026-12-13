@@ -1,9 +1,8 @@
-//! Hostile Calibre import round (fuzz-scanner-3): hostile `path`
-//! matching keys and hostile metadata/custom/lock values. Paths are
-//! pure string keys (never filesystem access); metadata text with
-//! control chars is left as a queued finding pending the Q1/Q2
-//! normalize-vs-reject decision (see report section 1) — these tests
-//! pin panic-safety and honest counts, not the final text policy.
+//! Hostile Calibre import round (fuzz-scanner-3, S1-decided in
+//! fuzz-leftovers): hostile `path` matching keys and hostile
+//! metadata/custom/lock values. Paths are pure string keys (never
+//! filesystem access); metadata text with control chars is normalized
+//! via the single `clean_text_field` boundary (strip + truncate).
 use super::calibre_tests::{
     book_id_by_stem, make_calibre_db, scan_and_clear, seed_two_books, test_setup,
 };
@@ -124,15 +123,11 @@ async fn hostile_numbers_and_languages_are_bounded() {
 }
 
 #[tokio::test]
-async fn control_metadata_text_is_pinned_as_queued() {
-    // QUEUED (pending Q1/Q2/F1/F9 normalize-vs-reject decision, see
-    // report section 1): `import_apply` checks `trim().is_empty()`
-    // but does not strip control chars, unlike the formats
-    // `clean_text_field` boundary. This test pins the *current*
-    // pass-through so the gap is visible and counted honestly
-    // (no panic/hang, `fields_filled` matches the stored writes).
-    // Do not "fix" here by cleaning or rejecting until the
-    // orchestrator decides the text-ingestion policy.
+async fn control_metadata_text_is_cleaned_via_single_helper() {
+    // S1 decided (Q1/Q2 ratified): parsers/scanner normalize. Calibre
+    // text now goes through `lgl_formats::clean_text_field` (strip +
+    // truncate) like the EPUB boundary: `A\x01B` stores as `AB`,
+    // blank/control-only becomes missing, overlong truncates.
     let (_d, db, root, cache) = test_setup().await;
     seed_two_books(&root);
     scan_and_clear(&db, &root, &cache).await;
@@ -158,7 +153,7 @@ async fn control_metadata_text_is_pinned_as_queued() {
         .get_book(book_id_by_stem(&db, "Herbert, Frank/Dune (1)/book1.epub").await)
         .await
         .unwrap();
-    assert_eq!(dune.title, "A\x01B", "current pass-through (queued)");
+    assert_eq!(dune.title, "AB", "cleaned via single helper (S1)");
 }
 
 #[tokio::test]

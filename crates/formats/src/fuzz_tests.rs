@@ -28,7 +28,7 @@ fn assert_normalized(md: &RawMetadata, limits: &ParseLimits) {
             !d.chars().any(|c| c.is_control()),
             "controls in desc: {d:?}"
         );
-        assert!(d.len() <= limits.max_field_len);
+        assert!(d.len() <= limits.max_description_len);
     }
     for c in &md.creators {
         assert!(!c.is_empty());

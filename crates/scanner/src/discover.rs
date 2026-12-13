@@ -4,6 +4,11 @@ use lgl_collfs::{FsError, RelativePath, SecureCollectionFs};
 use std::collections::HashMap;
 use std::path::Path;
 
+/// Owner-ordered tightening (fuzz-leftovers): subtrees deeper than 32
+/// levels are skipped with a warning naming the path. No count cap —
+/// a count cap could break legitimate 100k-file libraries.
+pub(crate) const MAX_SCAN_DEPTH: usize = 32;
+
 /// Walk the tree. Returns candidates plus whether the walk itself was clean.
 /// Enumeration only: every security decision happens in `fs` calls.
 pub(crate) fn discover(
@@ -37,6 +42,14 @@ pub(crate) fn discover(
             continue;
         }
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if entry.depth() > MAX_SCAN_DEPTH {
+            rep.warnings.push(format!(
+                "skipped deep path (depth {}): {}",
+                entry.depth(),
+                entry.path().display()
+            ));
             continue;
         }
         let rel = match entry.path().strip_prefix(root) {

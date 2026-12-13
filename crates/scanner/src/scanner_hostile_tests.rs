@@ -150,7 +150,10 @@ async fn fifo_and_socket_entries_are_skipped_without_hang() {
 }
 
 #[tokio::test]
-async fn deep_nesting_scans_cleanly() {
+async fn deep_nesting_beyond_32_is_skipped() {
+    // Owner-ordered tightening: subtrees deeper than 32 levels are
+    // skipped with a warning naming the path (was: 40-deep scanned
+    // cleanly and added). No count cap.
     let (_d, db, root, cache) = test_setup().await;
     let mut rel = String::new();
     for i in 0..40 {
@@ -162,11 +165,37 @@ async fn deep_nesting_scans_cleanly() {
     rel.push_str("/book.epub");
     write(&root, &rel, &sample_epub("Deep", "Auth", "deep"));
     let r = scan(&db, &cache).await;
-    assert_eq!(r.added, 1, "{:?}", r.warnings);
+    assert_eq!(r.added, 0, "{:?}", r.warnings);
     assert_eq!(r.outcome, ScanOutcome::Completed);
+    assert!(
+        r.warnings
+            .iter()
+            .any(|w| w.contains("deep") && w.contains("d39")),
+        "{:?}",
+        r.warnings
+    );
     let rows = db.list_files_by_collection(1).await.unwrap();
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].rel_path_raw.contains("d39/book.epub"));
+    assert_eq!(rows.len(), 0);
+    let r2 = scan(&db, &cache).await;
+    assert_eq!((r2.added, r2.missing), (0, 0));
+}
+
+#[tokio::test]
+async fn warnings_are_capped_with_summary() {
+    // S5: 60 control-name skips (one warning each) collapse to 50
+    // real entries plus `… and 10 more` (51 total).
+    let (_d, db, root, cache) = test_setup().await;
+    for i in 0..60 {
+        write(
+            &root,
+            &format!("bad\x01{i}.epub"),
+            &sample_epub("Evil", "Auth", &format!("w{i}")),
+        );
+    }
+    let r = scan(&db, &cache).await;
+    assert_eq!(r.added, 0, "{:?}", r.warnings);
+    assert_eq!(r.warnings.len(), 51, "{:?}", r.warnings);
+    assert_eq!(r.warnings[50], "… and 10 more", "{:?}", r.warnings);
 }
 
 #[tokio::test]

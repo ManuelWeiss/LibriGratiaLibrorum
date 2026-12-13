@@ -301,7 +301,8 @@ Enforced in `formats`, streaming, config-overridable with safe ceilings:
 | Path/filename length | ≤ 1024 bytes per entry, no absolute/`..` entries |
 | XML doc size / depth | ≤ 10 MB / depth ≤ 100 |
 | Image pixels / dimensions | ≤ 50 MP, ≤ 20000px/edge (cover path tighter) |
-| Metadata field length | ≤ 64 KB/field |
+| Metadata field length | ≤ 8 KB/plain-text field, ≤ 64 KB/descriptions |
+| Scan max depth | ≤ 32 levels (skip deeper subtrees) |
 | Per-file parse time | timeout (e.g. 30 s), `spawn_blocking` + cancellation |
 | API request body | capped globally (e.g. 10 MB; uploads separate route/limit) |
 
