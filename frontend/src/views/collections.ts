@@ -1,6 +1,7 @@
 // Collections: list of what the caller may see, plus a Rescan action
-// for collections the caller may write to (the server enforces the
-// write check regardless of whether the button is rendered).
+// for collections the caller may write to and a Delete action for
+// collections the caller owns (the server enforces both checks
+// regardless of whether the button is rendered).
 //
 // Rescan split (admin vs non-admin writer):
 // - Admins (`me.role === "admin"`): Rescan enqueues (`mode=enqueue`)
@@ -94,8 +95,9 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
         h("td", {}, collection.level),
         h("td", {}, String(collection.book_count)),
       ];
-      // The button renders only when the row's level grants write;
-      // the server re-checks write on every POST regardless.
+      const actions: HTMLElement[] = [];
+      // The Rescan button renders only when the row's level grants
+      // write; the server re-checks write on every POST regardless.
       if (collection.level === "write") {
         const button = h("button", { type: "button", class: "btn" }, "Rescan");
         button.addEventListener("click", () => {
@@ -160,10 +162,40 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
             }, POLL_MS);
           })();
         });
-        cells.push(h("td", {}, button));
-      } else {
-        cells.push(h("td", {}));
+        actions.push(button);
       }
+      // Delete renders only when the server says the caller owns
+      // the collection (or is an admin); the server re-checks
+      // owner/admin on every DELETE regardless. Native `confirm()`
+      // is the deliberate exception to the no-prompt rule here:
+      // the action is destructive and irreversible.
+      if (collection.owner) {
+        const del = h("button", { type: "button", class: "btn" }, "Delete");
+        del.addEventListener("click", () => {
+          const ok = window.confirm(
+            `Delete collection "${collection.name}"? This removes the collection and its exclusive books from the library. Books shared with other collections keep their files there. Files on disk are NOT deleted. This cannot be undone.`,
+          );
+          if (!ok) return;
+          void (async () => {
+            clear(status);
+            del.disabled = true;
+            del.textContent = "Deleting…";
+            try {
+              await ctx.api.deleteCollection(collection.name);
+              await onScanDone();
+              status.append(
+                infoBanner(`Collection "${collection.name}" deleted. Files on disk were not touched.`),
+              );
+            } catch (error) {
+              status.append(errorBanner(describeError(error)));
+              del.disabled = false;
+              del.textContent = "Delete";
+            }
+          })();
+        });
+        actions.push(del);
+      }
+      cells.push(h("td", {}, ...actions));
       tbody.append(h("tr", {}, ...cells));
     }
     return tbody;

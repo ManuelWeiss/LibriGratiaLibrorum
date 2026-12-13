@@ -113,6 +113,7 @@ export interface Api {
   me(): Promise<CurrentUser>;
   listCollections(): Promise<CollectionDto[]>;
   createCollection(name: string, path: string, mode: string): Promise<CollectionDto>;
+  deleteCollection(name: string): Promise<void>;
   scanCollection(name: string): Promise<ScanResponse>;
   scanCollectionEnqueue(name: string): Promise<ScanEnqueueResponse>;
   listBooks(limit: number, offset: number): Promise<BookListResponse>;
@@ -166,6 +167,9 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json("/api/v1/collections", { method: "GET" }, (value): value is CollectionDto[] => Array.isArray(value) && value.every(guards.isCollectionDto), "$"),
     createCollection: (name, path, mode) =>
       json("/api/v1/collections", { method: "POST", body: JSON.stringify({ name, path, mode }) }, guards.isCollectionDto, "$"),
+    deleteCollection: async (name) => {
+      await requestJson(hooks, `/api/v1/collections/${encodeURIComponent(name)}`, { method: "DELETE" }, () => true, "$");
+    },
     scanCollection: (name) =>
       json(`/api/v1/collections/${encodeURIComponent(name)}/scan`, { method: "POST" }, guards.isScanResponse, "$"),
     scanCollectionEnqueue: (name) =>

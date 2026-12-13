@@ -21,6 +21,7 @@ export interface CollectionDto {
   mode: string;
   level: string;
   book_count: number;
+  owner: boolean;
 }
 
 export interface BookDto {
