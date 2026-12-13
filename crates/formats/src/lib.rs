@@ -146,10 +146,13 @@ pub fn truncate_field(s: &str, max: usize) -> String {
 
 /// Drop control chars, then trim. Blank, whitespace-only and
 /// control-only input becomes `None`, so a truthy control string can
-/// never reach `RawMetadata` and defeat scanner/UI fallbacks.
+/// never reach `RawMetadata`, the database, or scanner filename
+/// fallbacks.
 /// This is the single normalization helper for extracted plain-text
-/// fields (MOBI fields, EPUB OPF fields, TOC labels/hrefs).
-pub(crate) fn clean_text_field(raw: &str, max: usize) -> Option<String> {
+/// fields (MOBI fields, EPUB OPF fields, TOC labels/hrefs) and,
+/// since fuzz-scanner-3, for scanner filename-stem title fallbacks
+/// (`books.rs` / `parse.rs`). Never add a second copy of this rule.
+pub fn clean_text_field(raw: &str, max: usize) -> Option<String> {
     let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {

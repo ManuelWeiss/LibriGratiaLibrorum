@@ -200,3 +200,121 @@ fn write_rejects_symlinked_ancestor() {
     let fs = open_collection(dir.path(), false).unwrap();
     assert!(fs.create_dir_all(&rel("link/sub")).is_err());
 }
+
+#[test]
+fn check_components_hostiles_are_deterministic() {
+    // `check_components` is path validation, not text cleaning: it
+    // rejects traversal/absolute/empty segments but must never
+    // panic. Control/whitespace/backslash/overlong are valid POSIX
+    // components here; the scanner rejects controls at discover and
+    // normalizes title fallbacks via `clean_text_field` (see report).
+    for bad in [
+        "", "/", "/abs", "..", "../x", "a/../b", "a//b", ".", "a/./b", "a\0b",
+    ] {
+        assert!(check_components(bad).is_err(), "accepted {bad:?}");
+    }
+    for ok in [
+        "book.epub",
+        "a/b/c.epub",
+        "a b.epub",
+        "a\x01b.epub",
+        "a\nb.epub",
+        "a\\b.epub",
+        "   .epub",
+    ] {
+        assert!(check_components(ok).is_ok(), "rejected {ok:?}");
+    }
+    // Overlong single component: components parse, open fails closed.
+    let long = format!("{}.epub", "a".repeat(300));
+    assert!(check_components(&long).is_ok());
+    let dir = testdir();
+    let fs = open_collection(dir.path(), false).unwrap();
+    assert!(fs.open_read(&rel(&long)).is_err());
+    assert!(fs.stat(&rel(&long)).is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn control_and_case_paths_open_distinctly() {
+    let dir = testdir();
+    // Control chars are valid POSIX names: collfs opens them (the
+    // scanner is the layer that rejects them, never stored truthy).
+    std::fs::write(dir.path().join("bad\x01.epub"), b"ctrl").unwrap();
+    std::fs::write(dir.path().join("UPPER.epub"), b"upper").unwrap();
+    std::fs::write(dir.path().join("upper.epub"), b"lower").unwrap();
+    std::fs::write(dir.path().join("a\\b.epub"), b"bs").unwrap();
+    let fs = open_collection(dir.path(), false).unwrap();
+    let mut o = fs.open_read(&rel("bad\x01.epub")).unwrap();
+    assert_eq!(o.read_all_limited(16).unwrap(), b"ctrl");
+    let mut o = fs.open_read(&rel("UPPER.epub")).unwrap();
+    assert_eq!(o.read_all_limited(16).unwrap(), b"upper");
+    let mut o = fs.open_read(&rel("upper.epub")).unwrap();
+    assert_eq!(o.read_all_limited(16).unwrap(), b"lower");
+    let mut o = fs.open_read(&rel("a\\b.epub")).unwrap();
+    assert_eq!(o.read_all_limited(16).unwrap(), b"bs");
+}
+
+#[test]
+#[cfg(unix)]
+fn zero_byte_socket_and_perms_are_bounded() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = testdir();
+    std::fs::write(dir.path().join("empty.epub"), b"").unwrap();
+    let _sock = std::os::unix::net::UnixListener::bind(dir.path().join("sock.epub")).unwrap();
+    std::fs::write(dir.path().join("secret.epub"), b"secret").unwrap();
+    std::fs::set_permissions(
+        dir.path().join("secret.epub"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let fs = open_collection(dir.path(), false).unwrap();
+    let st = fs.stat(&rel("empty.epub")).unwrap();
+    assert_eq!(st.len, 0);
+    let mut o = fs.open_read(&rel("empty.epub")).unwrap();
+    assert_eq!(o.len(), 0);
+    assert!(o.read_all_limited(16).unwrap().is_empty());
+    // Socket `open` fails at the syscall (`ENXIO` -> `Io`) while
+    // `stat` (O_PATH) reaches the `is_file` check -> `NotRegularFile`.
+    // Either is a fast, non-hanging rejection; both are pinned here
+    // as "not Ok, not a hang".
+    assert!(matches!(
+        fs.open_read(&rel("sock.epub")),
+        Err(FsError::NotRegularFile) | Err(FsError::Io(_))
+    ));
+    assert!(matches!(
+        fs.stat(&rel("sock.epub")),
+        Err(FsError::NotRegularFile)
+    ));
+    // `stat` (O_PATH) needs no read perm; `open` fails closed as `Io`.
+    assert!(fs.stat(&rel("secret.epub")).is_ok());
+    assert!(matches!(
+        fs.open_read(&rel("secret.epub")),
+        Err(FsError::Io(_))
+    ));
+    std::fs::set_permissions(
+        dir.path().join("secret.epub"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+}
+
+#[test]
+fn deeply_nested_open_is_bounded() {
+    let dir = testdir();
+    let mut rel_path = String::new();
+    for i in 0..40 {
+        if i > 0 {
+            rel_path.push('/');
+        }
+        rel_path.push_str(&format!("d{i}"));
+    }
+    rel_path.push_str("/book.epub");
+    let full = dir.path().join(&rel_path);
+    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+    std::fs::write(&full, b"deep").unwrap();
+    let fs = open_collection(dir.path(), false).unwrap();
+    let st = fs.stat(&rel(&rel_path)).unwrap();
+    assert_eq!(st.len, 4);
+    let mut o = fs.open_read(&rel(&rel_path)).unwrap();
+    assert_eq!(o.read_all_limited(16).unwrap(), b"deep");
+}

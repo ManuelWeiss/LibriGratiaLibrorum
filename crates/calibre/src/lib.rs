@@ -37,6 +37,8 @@ pub use import::import_collection;
 pub use locks::{is_locked_field, locked_field_names};
 
 #[cfg(test)]
+mod calibre_hostile_tests;
+#[cfg(test)]
 mod calibre_import_tests;
 #[cfg(test)]
 mod calibre_tests;
