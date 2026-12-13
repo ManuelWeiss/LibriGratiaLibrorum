@@ -1,5 +1,6 @@
 use super::load::map_datatype;
 use super::norms::{CalibreData, CustomColumn, is_valid_ident, table_columns, table_exists};
+use lgl_formats::{ParseLimits, clean_text_field};
 use sqlx::{Row, SqlitePool};
 use std::collections::HashMap;
 
@@ -38,20 +39,15 @@ pub(crate) async fn load_custom_columns(
                     ));
                     continue;
                 };
+                let limits = ParseLimits::default();
                 let label: Option<String> = r.try_get::<Option<String>, _>("label").ok().flatten();
                 let name: Option<String> = r.try_get::<Option<String>, _>("name").ok().flatten();
-                let slug = label
-                    .as_ref()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| name.as_ref().map(|s| s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
+                let clean_label =
+                    |v: Option<&String>| v.and_then(|s| clean_text_field(s, limits.max_field_len));
+                let slug = clean_label(label.as_ref())
+                    .or_else(|| clean_label(name.as_ref()))
                     .unwrap_or_else(|| format!("custom_{num}"));
-                let label_display = name
-                    .as_ref()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| slug.clone());
+                let label_display = clean_label(name.as_ref()).unwrap_or_else(|| slug.clone());
                 let multi: bool = r
                     .try_get::<Option<i64>, _>("is_multiple")
                     .ok()
@@ -86,10 +82,12 @@ pub(crate) async fn load_custom_columns(
                 for vr in &vrows {
                     let book: Option<i64> = vr.try_get("book").ok();
                     let val: Option<String> = vr.try_get("val").ok();
+                    // Single EPUB boundary (S1): custom values go
+                    // through `clean_text_field` (strip + truncate).
                     if let (Some(book), Some(val)) = (book, val)
-                        && !val.trim().is_empty()
+                        && let Some(cleaned) = clean_text_field(&val, limits.max_field_len)
                     {
-                        values.entry(book).or_default().push(val);
+                        values.entry(book).or_default().push(cleaned);
                     }
                 }
                 data.customs.push(CustomColumn {

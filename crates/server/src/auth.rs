@@ -73,7 +73,13 @@ pub(crate) async fn login(
     // a hostile multi-MB username must not become a limiter key nor
     // burn a password verification, and a 400/401 distinction here
     // would leak nothing (no real account has such a name).
-    if req.username.is_empty() || req.username.chars().count() > 64 {
+    // Passwords longer than 64 chars likewise answer the identical
+    // 401 before the limiter key and dummy verify (fuzz-leftovers F1):
+    // a hostile multi-MB password must not burn an argon2 verification.
+    if req.username.is_empty()
+        || req.username.chars().count() > 64
+        || req.password.chars().count() > 64
+    {
         return problem(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",

@@ -134,7 +134,8 @@ async fn patch_rejects_hostile_numbers_and_wrong_types() {
     assert_eq!(title(&b), "invalid_input");
     // Oversized scalars / relation lists (bounds live in
     // `edit_validate::validate_patch`, not the client guard).
-    let big = serde_json::json!({"series": "x".repeat(65_537)}).to_string();
+    // 8192+1 pins the owner-ordered tightening (was 65537).
+    let big = serde_json::json!({"series": "x".repeat(8_193)}).to_string();
     let (s, _) = patch_raw(&fx, &fx.alice_zebra_uuid, &fx.alice_cookie, &big).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let many = serde_json::json!({"authors": vec!["a"; 101]}).to_string();

@@ -3,7 +3,7 @@ use crate::discover::discover;
 use crate::fingerprint::fingerprint;
 use crate::parse::{parse_new, refresh_changed};
 use crate::scan_commit::commit_scan;
-use crate::types::{ScanError, ScanOptions, ScanOutcome, ScanReport};
+use crate::types::{ScanError, ScanOptions, ScanOutcome, ScanReport, cap_scan_warnings};
 use lgl_collfs::{FsError, RelativePath, SecureCollectionFs, open_collection};
 use lgl_storage::{BookFileRow, Db, StorageError};
 use std::collections::{HashMap, HashSet};
@@ -40,6 +40,7 @@ pub async fn scan_collection(
             if !(rep.outcome.may_mark_missing() || rep.warnings.is_empty()) {
                 rep.outcome = ScanOutcome::CompletedWithWarnings;
             }
+            cap_scan_warnings(&mut rep);
             db.release_scan(coll.id, rep.outcome.as_str()).await?;
             Ok(rep)
         }

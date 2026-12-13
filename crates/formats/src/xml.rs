@@ -42,7 +42,9 @@ pub(crate) fn sanitize_description(raw: &str) -> String {
 /// Sanitize a description, then apply the plain-field blank rule:
 /// control chars are dropped and markup whose text content is blank
 /// (whitespace/control-only, or tags with no text) becomes `None`.
-pub(crate) fn clean_description(raw: &str, max: usize) -> Option<String> {
+/// Public since fuzz-leftovers so the Calibre importer reuses the
+/// single EPUB boundary (never a second copy of this rule).
+pub fn clean_description(raw: &str, max: usize) -> Option<String> {
     let sanitized = sanitize_description(raw);
     let no_controls: String = sanitized.chars().filter(|c| !c.is_control()).collect();
     let mut text_only = String::new();
