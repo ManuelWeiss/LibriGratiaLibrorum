@@ -360,6 +360,23 @@ async fn admin_users_validation_contract() {
         )
         .await;
     }
+    // Display-name bound: 129 chars is 400 invalid_input.
+    let body = serde_json::json!({
+        "username": "overlong-name-user",
+        "password": "valid-password-1",
+        "display_name": "d".repeat(129),
+    })
+    .to_string();
+    expect_400(
+        fx.app.clone(),
+        &spec,
+        "POST",
+        post,
+        Some(&admin_cookie),
+        Some(&body),
+        "129-char display_name",
+    )
+    .await;
     // Boundary successes (chars, not bytes): 64-char username + 64-char
     // password, and a 64-char unicode username + 12-char unicode password.
     let body =
@@ -391,6 +408,28 @@ async fn admin_users_validation_contract() {
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "unicode 64/12 char boundary");
+    assert_valid_response_body(&spec, "post", post, s, &resp);
+    // 128-char display_name boundary (chars, not bytes) passes.
+    let body = serde_json::json!({
+        "username": "boundary-name-user",
+        "password": "valid-password-1",
+        "display_name": "é".repeat(128),
+    })
+    .to_string();
+    let (s, _, resp) = send(
+        fx.app.clone(),
+        "POST",
+        post,
+        Some(&admin_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::CREATED,
+        "128-char unicode display_name boundary"
+    );
     assert_valid_response_body(&spec, "post", post, s, &resp);
 
     // Shape errors are also plain 400 invalid_input.

@@ -7,7 +7,9 @@
 //! the CLI `user_add` exactly (username 1-64 chars, password 12-64
 //! chars, counted in chars like the CLI and login) and are enforced
 //! *before* any argon2 hashing, so oversized passwords never burn a
-//! verification. Bootstrap stays CLI-only: there is no first-user
+//! verification. `display_name` is capped at 128 chars (chars, like the
+//! identifier-scheme precedent) so a multi-MB value cannot bloat the
+//! row or distort UI surfaces. Bootstrap stays CLI-only: there is no first-user
 //! logic over HTTP, and the role is chosen by the explicit `admin`
 //! flag (plus the self-disable guard below).
 
@@ -53,6 +55,12 @@ fn password_len_ok(password: &str) -> bool {
     matches!(password.chars().count(), 12..=64)
 }
 
+/// Display-name bound: at most 128 chars (chars, not bytes), matching
+/// the identifier-scheme cap precedent. Omitted (`None`) is always ok.
+fn display_name_len_ok(display_name: Option<&str>) -> bool {
+    display_name.is_none_or(|name| name.chars().count() <= 128)
+}
+
 fn invalid_input(message: &'static str) -> Response {
     problem(StatusCode::BAD_REQUEST, "invalid_input", message)
 }
@@ -94,11 +102,11 @@ pub(crate) async fn list_admin_users(
     post,
     path = "/api/v1/admin/users",
     tag = "admin",
-    description = "Create a user (admin only). `username` must be 1-64 characters and `password` 12-64 characters (same bounds as the CLI; counted in chars). `admin` selects the role (default false); there is no first-user auto-admin over HTTP (bootstrap stays CLI-only). A duplicate username is 409.",
+    description = "Create a user (admin only). `username` must be 1-64 characters, `password` 12-64 characters (same bounds as the CLI; counted in chars), and `display_name` at most 128 characters (counted in chars). `admin` selects the role (default false); there is no first-user auto-admin over HTTP (bootstrap stays CLI-only). A duplicate username is 409.",
     request_body = CreateUserRequest,
     responses(
         (status = 201, description = "User created", body = AdminUserDto),
-        (status = 400, description = "Invalid username/password or request body", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 400, description = "Invalid username/password/display_name or request body", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Authenticated non-admin", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Username already exists", body = ProblemDetails, content_type = "application/problem+json")
@@ -125,6 +133,9 @@ pub(crate) async fn create_admin_user(
     }
     if !password_len_ok(&req.password) {
         return invalid_input("password must be 12-64 characters");
+    }
+    if !display_name_len_ok(req.display_name.as_deref()) {
+        return invalid_input("display_name must be at most 128 characters");
     }
     let db = match db_ref(&state) {
         Ok(db) => db,

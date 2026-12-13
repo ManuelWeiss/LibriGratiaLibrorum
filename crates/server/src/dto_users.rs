@@ -16,7 +16,8 @@ pub struct AdminUserDto {
 }
 
 /// Create-user request. Bounds mirror the CLI `user_add` exactly:
-/// username 1-64 chars, password 12-64 chars (see `crates/cli`).
+/// username 1-64 chars, password 12-64 chars (chars, not bytes; see
+/// `crates/cli`), display_name at most 128 chars (chars, not bytes).
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateUserRequest {
