@@ -7,6 +7,7 @@ import { ApiProblemError, describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
+import { mountMovePanel } from "./move.js";
 
 // Frontend mirrors of the server validation caps (`edit_validate`
 // over the `ParseLimits` defaults): plain fields 8192, description
@@ -389,11 +390,40 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     editSection = h("section", { class: "edit-metadata card" }, h("h2", {}, "Edit metadata"), form);
   }
 
+  // Move / Copy section (mirrors the Edit section placement): a
+  // button opens the shared panel (see `views/move.ts`) and submits
+  // one `moveBooks` POST for this book. Admin success re-renders with
+  // the banner surviving through `flash`; non-admin queued / cancel
+  // just close the panel (selection is a single book, nothing to keep).
+  const moveStatus = h("div", {});
+  const movePanel = h("div", {});
+  const moveBtn = h("button", { type: "button", class: "btn" }, "Move / Copy");
+  moveBtn.addEventListener("click", () => {
+    clear(moveStatus);
+    moveBtn.disabled = true;
+    mountMovePanel(ctx, movePanel, moveStatus, [detail.uuid], {
+      onDone: (message) => renderBook(host, ctx, message),
+      onClose: () => {
+        clear(movePanel);
+        moveBtn.disabled = false;
+      },
+    });
+  });
+  const moveSection = h(
+    "section",
+    { class: "move card" },
+    h("h2", {}, "Move / Copy"),
+    moveBtn,
+    movePanel,
+    moveStatus,
+  );
+
   host.append(
     h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`), h("div", {}, h("h1", {}, title), dl)),
     ...(flash === undefined ? [] : [infoBanner(flash)]),
     filesSection,
     shelfSection,
+    moveSection,
     ...(editSection === null ? [] : [editSection]),
   );
 }

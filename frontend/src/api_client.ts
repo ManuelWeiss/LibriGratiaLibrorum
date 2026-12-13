@@ -11,6 +11,7 @@ import type {
   JobDto,
   MergeResponse,
   MissingResponse,
+  MoveResponse,
   ScanEnqueueResponse,
   ScanResponse,
   SearchResponse,
@@ -178,6 +179,7 @@ export interface Api {
   listMissing(limit: number, offset: number): Promise<MissingResponse>;
   listDuplicates(limit: number, offset: number): Promise<DuplicatesResponse>;
   mergeBooks(bookUuids: string[], into?: string): Promise<MergeResponse>;
+  moveBooks(bookUuids: string[], destCollection: string, mode: string): Promise<MoveResponse>;
   splitBook(uuid: string, fileIds: number[]): Promise<SplitResponse>;
   listUsers(): Promise<AdminUserDto[]>;
   createUser(username: string, password: string, displayName: string | null, admin: boolean): Promise<AdminUserDto>;
@@ -275,6 +277,13 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
           ),
         },
         guards.isMergeResponse,
+        "$",
+      ),
+    moveBooks: (bookUuids, destCollection, mode) =>
+      json(
+        "/api/v1/books/move",
+        { method: "POST", body: JSON.stringify({ book_uuids: bookUuids, dest_collection: destCollection, mode }) },
+        guards.isMoveResponse,
         "$",
       ),
     splitBook: (uuid, fileIds) =>
