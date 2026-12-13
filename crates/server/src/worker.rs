@@ -1,10 +1,14 @@
-//! Server background worker: `scan_collection` + `reindex` only.
+//! Server background worker: `scan_collection` + `reindex` +
+//! `move_files`.
 //!
-//! The handler mirrors `crates/cli/src/backend.rs` `CliHandler::handle`
-//! (same payload parsing, same `ScanOptions` with
-//! `cache_dir = data_dir/cache`, same retry-on-incomplete-scan rule).
-//! It is a separate server-side struct because the server must not
-//! depend on the CLI crate (wrong dependency direction).
+//! The scan + reindex handler mirrors
+//! `crates/cli/src/backend.rs` `CliHandler::handle` (same payload
+//! parsing, same `ScanOptions` with `cache_dir = data_dir/cache`,
+//! same retry-on-incomplete-scan rule). It is a separate
+//! server-side struct because the server must not depend on the CLI
+//! crate (wrong dependency direction). Reference transfer
+//! (`move_files`) is server-only: the CLI worker takes kinds from
+//! args and is untouched by this change.
 //!
 //! Wake mechanism: `crates/jobs` exposes no external wake/`Notify` for
 //! the worker loop (its `Notify` is heartbeat-internal to
@@ -88,6 +92,7 @@ impl JobHandler for ServerHandler {
                     .map_err(|e| HandlerError::retry(e.to_string()))?;
                 Ok(JobOutcome::Done)
             }
+            "move_files" => crate::transfer::run_transfer_job(&self.db, &job.payload_json).await,
             other => Err(HandlerError::permanent(format!(
                 "unsupported kind: {other}"
             ))),
@@ -119,7 +124,11 @@ pub(crate) fn spawn_worker(
         let prune_db = db.clone();
         let worker = Worker::new(
             db,
-            vec!["scan_collection".to_string(), "reindex".to_string()],
+            vec![
+                "scan_collection".to_string(),
+                "reindex".to_string(),
+                "move_files".to_string(),
+            ],
             LEASE_SECS,
             handler,
         );

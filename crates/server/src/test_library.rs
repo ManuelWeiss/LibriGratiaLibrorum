@@ -138,6 +138,159 @@ pub(crate) async fn library_fixture() -> (tempfile::TempDir, lgl_storage::Db, Ro
     (dir, db, app)
 }
 
+/// The reference-transfer fixture: two collections with overlapping
+/// (nested) roots. Destination `dst` lives under source `src`, so a
+/// file at `<src>/dst/<name>` is verifiably present under both roots.
+/// Alice writes both collections (transfer happy path); bob reads
+/// `dst` only (destination-visible-without-write probe + source-
+/// unreadable probe via a book visible through its destination file).
+pub(crate) struct MoveFixture {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) db: lgl_storage::Db,
+    pub(crate) app: Router,
+    pub(crate) alice_cookie: String,
+    pub(crate) bob_cookie: String,
+    pub(crate) dst_root: std::path::PathBuf,
+    pub(crate) src_coll_id: i64,
+    pub(crate) dst_coll_id: i64,
+    pub(crate) mover_uuid: String,
+    pub(crate) mover_book_id: i64,
+    pub(crate) mover_file_id: i64,
+    pub(crate) joiner_uuid: String,
+    pub(crate) dst_twin_uuid: String,
+    /// The Mover book's (unique) content hash.
+    pub(crate) mover_hash: String,
+    /// The Joiner + Dst Twin shared content hash.
+    pub(crate) twin_hash: String,
+}
+
+pub(crate) async fn move_fixture() -> MoveFixture {
+    use crate::test_build::epub_bytes;
+    let (dir, db, app) = db_app(true).await;
+    let (alice, bob, _admin) = seed_library_users(&db).await;
+    let src_root = dir.path().join("src-lib");
+    let dst_root = src_root.join("dst-lib");
+    std::fs::create_dir_all(&dst_root).unwrap();
+    let src_coll = db
+        .create_collection(
+            "src",
+            src_root.to_str().unwrap(),
+            CollectionMode::Readonly,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    let dst_coll = db
+        .create_collection(
+            "dst",
+            dst_root.to_str().unwrap(),
+            CollectionMode::Readonly,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    db.grant_access(src_coll.id, alice.id, "write", Some("test"))
+        .await
+        .unwrap();
+    db.grant_access(dst_coll.id, alice.id, "write", Some("test"))
+        .await
+        .unwrap();
+    db.grant_access(dst_coll.id, bob.id, "read", Some("test"))
+        .await
+        .unwrap();
+    // Mover bytes are hash-unique (plain reassign); Joiner + Dst Twin
+    // share theirs (join case).
+    let bytes = epub_bytes();
+    let hash = blake3::hash(&bytes).to_hex().to_string();
+    let mut joiner_bytes = bytes.clone();
+    joiner_bytes.extend_from_slice(b"joiner");
+    let shared_hash = blake3::hash(&joiner_bytes).to_hex().to_string();
+
+    async fn add(
+        db: &lgl_storage::Db,
+        title: &str,
+        coll_id: i64,
+        rel: &str,
+        bytes: &[u8],
+        hash: &str,
+    ) -> (lgl_storage::BookRow, lgl_storage::BookFileRow) {
+        let book = db
+            .insert_book(title, &title.to_lowercase(), None, None, None, None, None)
+            .await
+            .unwrap();
+        let file = db
+            .insert_file(
+                book.id,
+                coll_id,
+                rel,
+                rel,
+                "epub",
+                bytes.len() as i64,
+                1,
+                &format!("fp-{title}"),
+                Some(hash),
+            )
+            .await
+            .unwrap();
+        (book, file)
+    }
+
+    // Mover: one present file in src whose bytes also sit under dst.
+    let (mover, mover_file) = add(
+        &db,
+        "Mover",
+        src_coll.id,
+        "dst-lib/mover.epub",
+        &bytes,
+        &hash,
+    )
+    .await;
+    // Joiner: same shared bytes (own book in src).
+    let (joiner, _joiner_file) = add(
+        &db,
+        "Joiner",
+        src_coll.id,
+        "dst-lib/joiner.epub",
+        &joiner_bytes,
+        &shared_hash,
+    )
+    .await;
+    // Dst twin: destination book already tracking identical bytes.
+    let (dst_twin, _) = add(
+        &db,
+        "Dst Twin",
+        dst_coll.id,
+        "twin.epub",
+        &joiner_bytes,
+        &shared_hash,
+    )
+    .await;
+    std::fs::write(dst_root.join("mover.epub"), &bytes).unwrap();
+    std::fs::write(dst_root.join("joiner.epub"), &joiner_bytes).unwrap();
+    std::fs::write(dst_root.join("twin.epub"), &joiner_bytes).unwrap();
+
+    let (alice_cookie, bob_cookie) = alice_bob_cookies(app.clone()).await;
+    MoveFixture {
+        _dir: dir,
+        db,
+        app,
+        alice_cookie,
+        bob_cookie,
+        dst_root,
+        src_coll_id: src_coll.id,
+        dst_coll_id: dst_coll.id,
+        mover_uuid: mover.uuid,
+        mover_book_id: mover.id,
+        mover_file_id: mover_file.id,
+        joiner_uuid: joiner.uuid,
+        dst_twin_uuid: dst_twin.uuid,
+        mover_hash: hash,
+        twin_hash: shared_hash,
+    }
+}
+
 pub(crate) async fn file_name_fixture()
 -> (tempfile::TempDir, Router, String, String, String, String) {
     let (dir, db, app) = db_app(true).await;

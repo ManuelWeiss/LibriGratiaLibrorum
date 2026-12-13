@@ -198,6 +198,114 @@ async fn rename_preserves_book_identity() {
 }
 
 #[tokio::test]
+async fn transferred_bytes_do_not_resurrect_in_source() {
+    // Overlapping roots: `dst` is nested inside `src`. Reference
+    // transfer (plan §2.2) re-homes the row under `dst` and stamps
+    // `transferred_from_json`; the bytes still sit under both roots.
+    // A rescan of `src` must not re-add them as a new book.
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let dst = src.join("dst");
+    std::fs::create_dir_all(&dst).unwrap();
+    let cache = dir.path().join("cache");
+    let db = Db::open(&dir.path().join("lib.sqlite")).await.unwrap();
+    db.create_collection(
+        "src",
+        src.to_str().unwrap(),
+        CollectionMode::Readonly,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    db.create_collection(
+        "dst",
+        dst.to_str().unwrap(),
+        CollectionMode::Readonly,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    write(
+        &src,
+        "dst/book.epub",
+        &sample_epub("Kept Out", "Auth", "move"),
+    );
+    let opts = test_opts(&cache);
+    let r1 = scan_collection(&db, "src", &opts).await.unwrap();
+    assert_eq!(r1.added, 1);
+    let src_coll_id = db.get_collection_by_name("src").await.unwrap().id;
+    let dst_coll_id = db.get_collection_by_name("dst").await.unwrap().id;
+    let row = db.list_files_by_collection(src_coll_id).await.unwrap();
+    assert_eq!(row.len(), 1);
+    let (file_id, book_id, hash) = (
+        row[0].id,
+        row[0].book_id,
+        row[0].content_hash.clone().unwrap(),
+    );
+    // Simulate the landed transfer through the storage transaction:
+    // re-home the row under `dst`, stamping the marker for `src`.
+    let mut tx = db.transaction().await.unwrap();
+    tx.transfer_books(
+        &[lgl_storage::FileMove {
+            file_id,
+            from_book_id: book_id,
+            from_collection_id: src_coll_id,
+            from_raw: "dst/book.epub".to_string(),
+            from_norm: "dst/book.epub".to_string(),
+            dest_book_id: book_id,
+            dest_collection_id: dst_coll_id,
+            dest_raw: "book.epub".to_string(),
+            dest_norm: "book.epub".to_string(),
+            verified_hash: hash.clone(),
+            entry_collection_id: src_coll_id,
+            entry_raw: "dst/book.epub".to_string(),
+            entry_norm: "dst/book.epub".to_string(),
+            entry_hash: hash,
+        }],
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // Rescan the source: suppressed (no new row), no missing.
+    let r2 = scan_collection(&db, "src", &opts).await.unwrap();
+    assert_eq!(r2.added, 0, "resurrection candidate: {r2:?}");
+    assert_eq!(r2.missing, 0, "nothing to mark: {r2:?}");
+    assert!(r2.generation > r1.generation, "generations advance: {r2:?}");
+    assert!(
+        db.list_files_by_collection(src_coll_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "no resurrected row in the source"
+    );
+    // The destination scan still sees its own row (touch, no add).
+    let r3 = scan_collection(&db, "dst", &opts).await.unwrap();
+    assert_eq!(r3.added, 0, "dest sees the row: {r3:?}");
+    let rows = db.list_files_by_collection(dst_coll_id).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].book_id, book_id);
+    assert_eq!(rows[0].id, file_id);
+    assert_eq!(rows[0].status, "present");
+    // Changed bytes at the suppressed path fall through and scan new.
+    write(&src, "dst/book.epub", &sample_epub("Changed", "Auth", "v2"));
+    let r4 = scan_collection(&db, "src", &opts).await.unwrap();
+    assert_eq!(r4.added, 1, "path reuse with new bytes scans: {r4:?}");
+    assert_eq!(
+        db.list_files_by_collection(src_coll_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let marks = db.list_transferred_marks(src_coll_id).await.unwrap();
+    assert_eq!(marks.len(), 1, "the landed marker is visible to scans");
+    assert_eq!(marks[0].rel_path_raw, "dst/book.epub");
+}
+
+#[tokio::test]
 async fn exact_duplicate_links_same_book() {
     let (_d, db, root, cache) = test_setup().await;
     let bytes = sample_epub("A", "Auth", "one");

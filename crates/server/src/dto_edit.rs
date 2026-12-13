@@ -117,3 +117,32 @@ pub struct SplitResponse {
     pub new_book_uuid: String,
     pub file_ids: Vec<i64>,
 }
+
+/// Reference-transfer request (`POST /api/v1/books/move`): transfer
+/// whole books (book uuids = all their present files; file-level moves
+/// follow split semantics and are out of scope) to a destination
+/// collection named like a scan (`dest_collection`), without copying
+/// any bytes — each present file must verifiably still exist under the
+/// destination root (overlapping/nested roots). `mode` must be
+/// exactly `"transfer"`: physical move and copy are later slices and
+/// any other value is 422 `not_yet_supported` (never silently
+/// accepted). Larger batches are 400 `invalid_input` (cap checked
+/// before de-duplication); uuids are de-duplicated. The work is
+/// queued as one `move_files` job, all-or-nothing validation up front.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(example = json!({"book_uuids": ["00000000-0000-7000-8000-000000000001"], "dest_collection": "dst", "mode": "transfer"}))]
+pub struct MoveRequest {
+    pub book_uuids: Vec<String>,
+    pub dest_collection: String,
+    pub mode: String,
+}
+
+/// One queued `move_files` job (202 Accepted): `job_id` and its
+/// `state` (`queued` at creation, the local terminal states after the
+/// server background worker runs it).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MoveResponse {
+    pub job_id: i64,
+    pub state: String,
+}
