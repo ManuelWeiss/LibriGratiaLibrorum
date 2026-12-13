@@ -14,6 +14,8 @@ mod scan_commit;
 #[cfg(test)]
 mod scan_state_tests;
 #[cfg(test)]
+mod scanner_hostile_tests;
+#[cfg(test)]
 mod scanner_tests;
 mod types;
 pub mod watch;

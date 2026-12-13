@@ -32,16 +32,22 @@ pub(crate) async fn commit_scan(
     let mut still_fresh = Vec::new();
     let mut moved_ids: HashSet<i64> = HashSet::new();
     for p in fresh {
-        // A vanished row with the same fingerprint is a move candidate.
-        // parse_new already hashed the new bytes, so confirmation against
-        // a stored hash is a pure comparison: no extra I/O. (Rows without
-        // a stored hash match on the fingerprint alone; the fresh full
-        // hash is stored below so the *next* move confirms against it.)
+        // A vanished row is a move candidate only on a full-hash
+        // match (plan section 9.2: "Move detection requires
+        // full-hash confirmation"). The fingerprint alone
+        // (size + head/tail) is craftable adversarially (same size
+        // and head/tail, different middle) and must never steal a
+        // book's identity. `parse_new` already hashed the new
+        // bytes, so confirmation is a pure comparison with no
+        // extra I/O. Rows without a stored hash (legacy) therefore
+        // never move: they are honestly `missing` + `added`.
         let mut moved = false;
         if let Some(cands) = vanished_by_fp.get_mut(&p.fingerprint)
-            && let Some(pos) = cands
-                .iter()
-                .position(|v| v.content_hash.as_ref().is_none_or(|h| h == &p.content_hash))
+            && let Some(pos) = cands.iter().position(|v| {
+                v.content_hash
+                    .as_ref()
+                    .is_some_and(|h| h == &p.content_hash)
+            })
         {
             let v = cands.remove(pos);
             tx.update_file_paths(v.id, &p.raw, &p.norm).await?;

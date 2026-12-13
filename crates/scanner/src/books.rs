@@ -1,6 +1,6 @@
 use crate::classify::{ParsedFile, file_basename, stem_of};
 use crate::types::{ScanError, ScanOptions, ScanReport};
-use lgl_formats::{RawMetadata, sort_key};
+use lgl_formats::{RawMetadata, clean_text_field, sort_key};
 use lgl_storage::Tx;
 use std::path::Path;
 
@@ -70,11 +70,17 @@ pub(crate) async fn create_book_with_files(
     rep: &mut ScanReport,
 ) -> Result<i64, ScanError> {
     let best = &files[0];
-    let title = best
-        .metadata
-        .title
-        .clone()
-        .unwrap_or_else(|| stem_of(file_basename(&best.raw)).to_string());
+    // Filename fallback reuses the single `clean_text_field` helper:
+    // blank/whitespace-only/control-only stems become missing (""),
+    // embedded controls are stripped, overlong stems truncated.
+    // Never store a hostile stem as truthy title text.
+    let title = best.metadata.title.clone().unwrap_or_else(|| {
+        clean_text_field(
+            stem_of(file_basename(&best.raw)),
+            opts.parse_limits.max_field_len,
+        )
+        .unwrap_or_default()
+    });
     let book = tx
         .insert_book(
             &title,
