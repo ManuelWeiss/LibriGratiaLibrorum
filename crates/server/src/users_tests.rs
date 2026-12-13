@@ -303,3 +303,117 @@ async fn validation_bounds_and_self_disable() {
     let (s, _, _) = get_with_cookie(app.clone(), "/api/v1/admin/users", Some(&admin)).await;
     assert_eq!(s, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn sessions_list_and_revoke_by_prefix() {
+    let (_dir, db, app, admin, alice) = fixture().await;
+
+    // List mirrors storage field-for-field, minus the credential hash.
+    let (s, _, b) = get_with_cookie(
+        app.clone(),
+        "/api/v1/admin/users/alice/sessions",
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let alice_row = db.get_user_by_name("alice").await.unwrap();
+    let rows = db.list_user_sessions(alice_row.id).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let text = String::from_utf8_lossy(&b);
+    assert!(!text.contains(&rows[0].id), "id hash on the wire: {text}");
+    assert!(!text.contains("password_hash"), "leak: {text}");
+    let v = json(&b);
+    let item = &v.as_array().unwrap()[0];
+    assert_eq!(item["prefix"], rows[0].prefix.clone().unwrap());
+    assert_eq!(item["expires_at"], rows[0].expires_at);
+    assert_eq!(item["user_agent"], serde_json::Value::Null);
+    assert!(
+        item.get("id").is_none(),
+        "wire item must have no id key: {item}"
+    );
+    let prefix = item["prefix"].as_str().unwrap().to_string();
+
+    // Logged-out / non-admin spot checks on the two session routes.
+    let (s, _, b) = send(
+        app.clone(),
+        "GET",
+        "/api/v1/admin/users/alice/sessions",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(title(&b), "unauthenticated");
+    let (s, _, b) = send(
+        app.clone(),
+        "GET",
+        "/api/v1/admin/users/alice/sessions",
+        Some(&alice),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(title(&b), "forbidden");
+
+    // Unknown prefix: 204 and alice is still logged in.
+    let (s, _, b) = send(
+        app.clone(),
+        "DELETE",
+        "/api/v1/admin/users/alice/sessions/000000000000",
+        Some(&admin),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(b.is_empty());
+    let (s, _, _) = get_with_cookie(app.clone(), "/api/v1/auth/me", Some(&alice)).await;
+    assert_eq!(s, StatusCode::OK, "no-match revoke is a no-op");
+
+    // Real revoke kills the cookie; list empties; revoke repeats at 204.
+    let uri = format!("/api/v1/admin/users/alice/sessions/{prefix}");
+    let (s, _, b) = send(app.clone(), "DELETE", &uri, Some(&admin), None, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(b.is_empty());
+    let (s, _, _) = get_with_cookie(app.clone(), "/api/v1/auth/me", Some(&alice)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "revoked cookie dies");
+    let (s, _, b) = send(app.clone(), "DELETE", &uri, Some(&admin), None, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "idempotent revoke");
+    assert!(b.is_empty());
+    let (s, _, b) = get_with_cookie(
+        app.clone(),
+        "/api/v1/admin/users/alice/sessions",
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b, b"[]");
+
+    // Ghost user is the identical 404; overlong prefix is 400.
+    let (s, _, b) = send(
+        app.clone(),
+        "DELETE",
+        "/api/v1/admin/users/ghost/sessions/0123456789ab",
+        Some(&admin),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(title(&b), "not_found");
+    let (s, _, b) = get_with_cookie(
+        app.clone(),
+        "/api/v1/admin/users/ghost/sessions",
+        Some(&admin),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(title(&b), "not_found");
+    let long = "a".repeat(129);
+    let uri = format!("/api/v1/admin/users/bob/sessions/{long}");
+    let (s, _, b) = send(app.clone(), "DELETE", &uri, Some(&admin), None, None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(title(&b), "invalid_input");
+}
