@@ -171,4 +171,17 @@ impl Db {
             }
         }
     }
+    /// Newest-first listing for admin visibility: `id` is monotonic with
+    /// creation, so `ORDER BY id DESC` puts the most recently enqueued
+    /// jobs first regardless of priority (unlike `list_jobs`, which is
+    /// priority-first for claiming). The limit is applied in SQL, so
+    /// callers get the newest window instead of paging a
+    /// priority-ordered window and re-sorting it in the handler.
+    pub async fn list_jobs_newest(&self, limit: i64) -> Result<Vec<JobRow>, StorageError> {
+        sqlx::query_as::<_, JobRow>("SELECT * FROM jobs ORDER BY id DESC LIMIT ?")
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+    }
 }
