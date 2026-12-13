@@ -11,6 +11,7 @@ import type {
   JobDto,
   MergeResponse,
   MissingResponse,
+  ScanEnqueueResponse,
   ScanResponse,
   SearchResponse,
   ShelfDetailDto,
@@ -112,6 +113,7 @@ export interface Api {
   me(): Promise<CurrentUser>;
   listCollections(): Promise<CollectionDto[]>;
   scanCollection(name: string): Promise<ScanResponse>;
+  scanCollectionEnqueue(name: string): Promise<ScanEnqueueResponse>;
   listBooks(limit: number, offset: number): Promise<BookListResponse>;
   getBook(uuid: string): Promise<BookDetailDto>;
   search(q: string, limit: number, offset: number): Promise<SearchResponse>;
@@ -133,6 +135,7 @@ export interface Api {
   listUserSessions(username: string): Promise<AdminSessionDto[]>;
   revokeUserSession(username: string, prefix: string): Promise<void>;
   listJobs(): Promise<JobDto[]>;
+  getJob(id: number): Promise<JobDto>;
   cancelJob(id: number): Promise<JobDto>;
 }
 
@@ -162,6 +165,8 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json("/api/v1/collections", { method: "GET" }, (value): value is CollectionDto[] => Array.isArray(value) && value.every(guards.isCollectionDto), "$"),
     scanCollection: (name) =>
       json(`/api/v1/collections/${encodeURIComponent(name)}/scan`, { method: "POST" }, guards.isScanResponse, "$"),
+    scanCollectionEnqueue: (name) =>
+      json(`/api/v1/collections/${encodeURIComponent(name)}/scan?mode=enqueue`, { method: "POST" }, guards.isScanEnqueueResponse, "$"),
     listBooks: (limit, offset) =>
       json(`/api/v1/books?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isBookListResponse, "$"),
     getBook: (uuid) =>
@@ -259,6 +264,8 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
     },
     listJobs: () =>
       json("/api/v1/admin/jobs", { method: "GET" }, (value): value is JobDto[] => Array.isArray(value) && value.every(guards.isJobDto), "$"),
+    getJob: (id) =>
+      json(`/api/v1/admin/jobs/${encodeURIComponent(String(id))}`, { method: "GET" }, guards.isJobDto, "$"),
     cancelJob: (id) =>
       json(`/api/v1/admin/jobs/${encodeURIComponent(String(id))}/cancel`, { method: "POST" }, guards.isJobDto, "$"),
   };

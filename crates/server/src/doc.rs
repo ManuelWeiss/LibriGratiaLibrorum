@@ -10,7 +10,7 @@ use crate::dto_edit::{
     SplitResponse,
 };
 use crate::dto_jobs::JobDto;
-use crate::dto_scan::ScanResponse;
+use crate::dto_scan::{ScanEnqueueResponse, ScanResponse};
 use crate::dto_search::{
     DuplicateFileDto, DuplicateGroupDto, DuplicatesResponse, FacetCountDto, MissingItemDto,
     MissingResponse, SearchFacetsDto, SearchHitDto, SearchResponse,
@@ -72,6 +72,7 @@ use crate::dto_users::{
         CurrentUser,
         CollectionDto,
         ScanResponse,
+        ScanEnqueueResponse,
         BookDto,
         BookListResponse,
         BookFileDto,

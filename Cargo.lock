@@ -1521,6 +1521,7 @@ dependencies = [
  "lgl-collfs",
  "lgl-core",
  "lgl-formats",
+ "lgl-jobs",
  "lgl-scanner",
  "lgl-storage",
  "rust-embed",
