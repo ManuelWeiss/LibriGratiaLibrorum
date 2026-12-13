@@ -12,6 +12,7 @@ mod download;
 mod dto_auth;
 mod dto_books;
 mod dto_edit;
+mod dto_scan;
 mod dto_search;
 mod dto_shelves;
 mod edit;
@@ -30,6 +31,7 @@ mod merge_resolve;
 mod opds;
 mod opds_acquisition;
 mod opds_feeds;
+mod scan;
 mod search;
 mod session;
 mod shelf_books;
@@ -100,6 +102,8 @@ mod contract_negative_tests;
 mod contract_notfound_tests;
 #[cfg(test)]
 mod contract_opds_tests;
+#[cfg(test)]
+mod contract_scan_tests;
 #[cfg(test)]
 mod contract_search_tests;
 #[cfg(test)]

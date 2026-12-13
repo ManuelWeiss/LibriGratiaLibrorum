@@ -29,6 +29,7 @@ use crate::listings::{list_duplicates, list_missing};
 use crate::merge::merge_books;
 use crate::opds_acquisition::opds_collection_acquisition;
 use crate::opds_feeds::{opds_navigation, opds_opensearch_description};
+use crate::scan::trigger_scan;
 use crate::search::search_books;
 use crate::shelf_books::{add_shelf_book, add_shelf_books_batch, remove_shelf_book};
 use crate::shelves::{create_shelf, delete_shelf, get_shelf, list_shelves};
@@ -80,6 +81,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/collections",
             get(list_collections).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/collections/{name}/scan",
+            post(trigger_scan).fallback(method_not_allowed),
         )
         .route(
             "/api/v1/books",

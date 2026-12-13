@@ -81,6 +81,19 @@ pub(crate) fn not_editable_response() -> Response {
     )
 }
 
+/// Collection scan rejected because the collection is visible but not
+/// writable by the caller. Generic detail following the bulk-edit
+/// [`not_editable_response`] precedent: it names no collection, so a
+/// scan attempt cannot be used as an oracle for collections the caller
+/// cannot write to (invisible collections are the identical 404).
+pub(crate) fn not_scannable_response() -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
+        "collection is not scannable by this caller",
+    )
+}
+
 /// Batch shelf-add rejected because at least one listed book is not
 /// visible to the caller (invisible, nonexistent, or hidden). Generic
 /// detail: it never identifies which uuid failed, so a batch cannot be

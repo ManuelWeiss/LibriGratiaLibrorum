@@ -9,6 +9,7 @@ use crate::dto_edit::{
     BookPatch, BulkEditRequest, BulkEditResponse, MergeRequest, MergeResponse, SplitRequest,
     SplitResponse,
 };
+use crate::dto_scan::ScanResponse;
 use crate::dto_search::{
     DuplicateFileDto, DuplicateGroupDto, DuplicatesResponse, FacetCountDto, MissingItemDto,
     MissingResponse, SearchFacetsDto, SearchHitDto, SearchResponse,
@@ -27,6 +28,7 @@ use crate::dto_shelves::{
         crate::auth::logout,
         crate::auth::me,
         crate::collections::list_collections,
+        crate::scan::trigger_scan,
         crate::books::list_books,
         crate::book_detail::book_detail,
         crate::download::download_book_file,
@@ -56,6 +58,7 @@ use crate::dto_shelves::{
         LoginRequest,
         CurrentUser,
         CollectionDto,
+        ScanResponse,
         BookDto,
         BookListResponse,
         BookFileDto,
