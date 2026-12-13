@@ -77,6 +77,7 @@ async fn collections_create_contract() {
     assert_eq!(created["mode"], "readonly");
     assert_eq!(created["level"], "write");
     assert_eq!(created["book_count"], 0);
+    assert_eq!(created["owner"], true, "{created}");
     assert!(
         created.get("root_path").is_none(),
         "root_path never exposed: {created}"
@@ -106,6 +107,7 @@ async fn collections_create_contract() {
     assert_eq!(created["name"], "alice-inside");
     assert_eq!(created["mode"], "managed");
     assert_eq!(created["level"], "write");
+    assert_eq!(created["owner"], true, "{created}");
 
     // Non-admin outside the allowlist is 403 forbidden (generic detail).
     let body = serde_json::json!({

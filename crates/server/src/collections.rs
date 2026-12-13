@@ -1,10 +1,18 @@
-//! Visible-collections list + private-collection creation.
+//! Visible-collections list + private-collection creation +
+//! unregister (delete).
 //!
 //! Create (`POST /api/v1/collections`, plan §2.1/§14.5): any
 //! authenticated user may create a private collection under
 //! admin-configured `allowed_roots`; admins may use a free-form
-//! absolute path. Owner = creator (write). Delete/unregister is
-//! explicitly the next slice, not this one.
+//! absolute path. Owner = creator (write).
+//!
+//! Unregister (`DELETE /api/v1/collections/{name}`): owner or admin
+//! only. Unregisters the collection row + `collection_access` rows
+//! and cascade-deletes ONLY orphan rows (books whose files live
+//! only in this collection). Files on disk are never touched — not
+//! even for managed collections — and shelf rows stay (an emptied
+//! shelf is a valid empty shelf). See `Db::delete_collection` for
+//! the cascade and the `outbox`/`jobs` history decision.
 //!
 //! Validation order (before any FS access where possible):
 //! auth (401) -> JSON shape (400 unknown fields) -> name/path/mode
@@ -26,15 +34,15 @@
 use std::path::{Component, Path, PathBuf};
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_auth::CollectionDto;
 use crate::dto_collections::CreateCollectionRequest;
-use crate::errors::{forbidden_response, internal_error, json_body, problem};
-use crate::session::{authenticated_db, authenticated_writer, db_ref};
+use crate::errors::{forbidden_response, internal_error, json_body, not_found_response, problem};
+use crate::session::{authenticated_db, authenticated_writer, authenticated_writer_db, db_ref};
 use crate::state::AppState;
 
 /// Lexically normalize an absolute path without touching the FS:
@@ -119,9 +127,25 @@ pub(crate) async fn list_collections(
             return internal_error();
         }
     };
+    // `owner` (plan §2.1) gates the UI Delete button; the server
+    // re-checks owner/admin on every DELETE regardless. Admins see
+    // every collection as owner (they may unregister any of them).
+    let caller_uuid = if is_admin {
+        None
+    } else {
+        match db.get_user(ctx.user_id).await {
+            Ok(row) => Some(row.uuid),
+            Err(e) => {
+                tracing::warn!(error = %e, "collections owner lookup failed");
+                return internal_error();
+            }
+        }
+    };
     let items: Vec<CollectionDto> = rows
         .into_iter()
         .map(|r| CollectionDto {
+            owner: is_admin
+                || (caller_uuid.is_some() && r.owner_user_id.as_deref() == caller_uuid.as_deref()),
             uuid: r.uuid,
             name: r.name,
             mode: r.mode,
@@ -292,6 +316,7 @@ pub(crate) async fn create_collection(
         return internal_error();
     }
     let dto = CollectionDto {
+        owner: true,
         uuid: row.uuid,
         name: row.name,
         mode: mode_s.to_string(),
@@ -299,4 +324,78 @@ pub(crate) async fn create_collection(
         book_count: 0,
     };
     (StatusCode::CREATED, Json(dto)).into_response()
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/collections/{name}",
+    tag = "collections",
+    description = "Unregister a collection by name (owner or admin only). Unregisters ONLY the database rows: the collection row + `collection_access` rows, orphan books (books whose files live only in this collection together with their file/shelf-membership rows), and for books with files in other collections only this collection's file rows. Files on disk are never touched — the collection directory and every file stay byte-identical, for managed collections exactly as for readonly ones. Shelf rows stay (an emptied shelf is a valid empty shelf). A scan currently in progress on the collection is 409 `conflict` rather than a half-delete. Invisible and nonexistent collections are the identical 404 `not_found`; a visible collection where the caller is neither owner nor admin is 403 `forbidden`.",
+    params(("name" = String, Path, description = "Collection name")),
+    responses(
+        (status = 204, description = "Collection unregistered"),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Caller is neither the collection owner nor an admin", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Collection is invisible or nonexistent (identical either way)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "A scan is in progress on the collection", body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn delete_collection(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    let (ctx, db) = match authenticated_writer_db(&state, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let coll = match db.get_collection_by_name(&name).await {
+        Ok(c) => c,
+        Err(lgl_storage::StorageError::NotFound(_)) => return not_found_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "delete collection lookup failed");
+            return internal_error();
+        }
+    };
+    // Invisible is the identical 404 as nonexistent (read is
+    // checked before ownership, so a 403 can never probe an
+    // invisible collection's existence).
+    let authz = lgl_auth::DbAuthz::new(db.clone());
+    let can_read = match authz.can_read_collection(&ctx, coll.id).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "delete collection read check failed");
+            return internal_error();
+        }
+    };
+    if !can_read {
+        return not_found_response();
+    }
+    let is_owner = if ctx.is_admin() {
+        true
+    } else {
+        match db.get_user(ctx.user_id).await {
+            Ok(me) => coll.owner_user_id.as_deref() == Some(me.uuid.as_str()),
+            Err(e) => {
+                tracing::warn!(error = %e, "delete collection owner lookup failed");
+                return internal_error();
+            }
+        }
+    };
+    if !is_owner {
+        return forbidden_response();
+    }
+    match db.delete_collection(coll.id).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => not_found_response(),
+        Err(lgl_storage::StorageError::Conflict(_)) => problem(
+            StatusCode::CONFLICT,
+            "conflict",
+            "collection scan in progress — delete is not allowed while a scan is running",
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, "delete collection failed");
+            internal_error()
+        }
+    }
 }

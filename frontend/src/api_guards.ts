@@ -55,7 +55,8 @@ function isCollectionDto(value: unknown): value is CollectionDto {
     isString(value["name"]) &&
     isString(value["mode"]) &&
     isString(value["level"]) &&
-    isNumber(value["book_count"])
+    isNumber(value["book_count"]) &&
+    isBoolean(value["owner"])
   );
 }
 

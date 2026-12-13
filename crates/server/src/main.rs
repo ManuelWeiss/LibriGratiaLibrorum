@@ -85,6 +85,8 @@ mod contract_cases;
 #[cfg(test)]
 mod contract_client;
 #[cfg(test)]
+mod contract_collections_delete_tests;
+#[cfg(test)]
 mod contract_collections_tests;
 #[cfg(test)]
 mod contract_counts_tests;
