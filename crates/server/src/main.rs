@@ -15,6 +15,7 @@ mod dto_edit;
 mod dto_scan;
 mod dto_search;
 mod dto_shelves;
+mod dto_users;
 mod edit;
 mod edit_model;
 mod edit_validate;
@@ -38,6 +39,7 @@ mod shelf_books;
 mod shelves;
 mod split;
 mod state;
+mod users;
 
 #[cfg(test)]
 mod test_build;
@@ -62,6 +64,8 @@ mod bulk_edit_tests;
 mod catalog_tests;
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod contract_admin_tests;
 #[cfg(test)]
 mod contract_auth_tests;
 #[cfg(test)]
@@ -152,6 +156,8 @@ mod split_authz_tests;
 mod split_tests;
 #[cfg(test)]
 mod sse_tests;
+#[cfg(test)]
+mod users_tests;
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
