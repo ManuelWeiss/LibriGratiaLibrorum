@@ -144,26 +144,44 @@ pub fn truncate_field(s: &str, max: usize) -> String {
     s[..end].to_string()
 }
 
+/// Drop control chars, then trim. Blank, whitespace-only and
+/// control-only input becomes `None`, so a truthy control string can
+/// never reach `RawMetadata` and defeat scanner/UI fallbacks.
+/// This is the single normalization helper for extracted plain-text
+/// fields (MOBI fields, EPUB OPF fields, TOC labels/hrefs).
+pub(crate) fn clean_text_field(raw: &str, max: usize) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(truncate_field(cleaned, max))
+    }
+}
+
 /// Entity unescaper for XML text/attributes. Unknown entities are kept
 /// literally (fail-open on display; output is sanitized downstream anyway).
 pub fn unescape_xml(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
+    // Copy non-entity spans as slices: `&`/`;` are ASCII, so byte
+    // offsets are char boundaries and multibyte text is preserved.
+    // (Pushing bytes as chars would mangle non-ASCII whenever the
+    // string also contains an entity.)
     let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'&' {
-            out.push(bytes[i] as char);
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < s.len() {
+        if s.as_bytes()[i] != b'&' {
             i += 1;
             continue;
         }
         let Some(semi) = s[i..].find(';') else {
-            out.push('&');
             i += 1;
             continue;
         };
+        out.push_str(&s[start..i]);
         let entity = &s[i + 1..i + semi];
         let decoded = match entity {
             "amp" => Some("&".to_string()),
@@ -183,7 +201,9 @@ pub fn unescape_xml(s: &str) -> String {
             }
         }
         i += semi + 1;
+        start = i;
     }
+    out.push_str(&s[start..]);
     out
 }
 
@@ -211,7 +231,7 @@ mod xml;
 
 pub use epub::EpubHandler;
 pub use mobi::MobiHandler;
-pub(crate) use xml::{Deadline, check_xml_bytes, sanitize_description};
+pub(crate) use xml::{Deadline, check_xml_bytes, clean_description};
 
 #[cfg(test)]
 mod epub_tests;
@@ -219,5 +239,7 @@ mod epub_tests;
 mod formats_test_support;
 #[cfg(test)]
 mod formats_tests;
+#[cfg(test)]
+mod fuzz_tests;
 #[cfg(test)]
 mod mobi_tests;
