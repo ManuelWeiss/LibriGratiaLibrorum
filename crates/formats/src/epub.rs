@@ -12,7 +12,7 @@ pub(crate) use toc::{decode_cover, parse_nav, parse_ncx};
 
 use crate::{
     Cover, Format, FormatError, FormatHandler, ParseLimits, RawMetadata, TocEntry,
-    sanitize_description, truncate_field,
+    clean_description, clean_text_field,
 };
 
 use std::io::{Read, Seek};
@@ -76,49 +76,54 @@ pub(crate) struct OpfData {
 
 impl OpfData {
     fn metadata(&self, limits: &ParseLimits) -> RawMetadata {
+        // RawMetadata boundary, mirroring the MOBI parser: every
+        // plain-text field re-cleans via `clean_text_field` so blank/
+        // whitespace-only/control-only values become missing rather
+        // than truthy strings (the Wimpy bug class). Description goes
+        // through `clean_description` (sanitize + same blank rule).
         RawMetadata {
             title: self
                 .title
                 .as_deref()
-                .map(|t| truncate_field(t, limits.max_field_len)),
+                .and_then(|t| clean_text_field(t, limits.max_field_len)),
             creators: self
                 .creators
                 .iter()
-                .map(|c| truncate_field(c, limits.max_field_len))
+                .filter_map(|c| clean_text_field(c, limits.max_field_len))
                 .collect(),
             language: self
                 .language
                 .as_deref()
-                .map(|l| truncate_field(l, limits.max_field_len)),
+                .and_then(|l| clean_text_field(l, limits.max_field_len)),
             publisher: self
                 .publisher
                 .as_deref()
-                .map(|p| truncate_field(p, limits.max_field_len)),
+                .and_then(|p| clean_text_field(p, limits.max_field_len)),
             description: self
                 .description
                 .as_deref()
-                .map(|d| truncate_field(&sanitize_description(d), limits.max_field_len)),
+                .and_then(|d| clean_description(d, limits.max_field_len)),
             identifiers: self
                 .identifiers
                 .iter()
                 .take(100)
-                .map(|(k, v)| {
-                    (
-                        truncate_field(k, 128),
-                        truncate_field(v, limits.max_field_len),
-                    )
+                .filter_map(|(k, v)| {
+                    Some((
+                        clean_text_field(k, 128)?,
+                        clean_text_field(v, limits.max_field_len)?,
+                    ))
                 })
                 .collect(),
             subjects: self
                 .subjects
                 .iter()
                 .take(100)
-                .map(|s| truncate_field(s, 128))
+                .filter_map(|s| clean_text_field(s, 128))
                 .collect(),
             series: self
                 .series
                 .as_deref()
-                .map(|s| truncate_field(s, limits.max_field_len)),
+                .and_then(|s| clean_text_field(s, limits.max_field_len)),
             series_index: self.series_index,
         }
     }
