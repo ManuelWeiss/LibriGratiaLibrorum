@@ -1,7 +1,7 @@
 //! EPUB cover decode + nav/NCX TOC parsing.
 use super::{COVER_MAX_BYTES, MAX_TOC_ENTRIES, local};
 use crate::{
-    Cover, Deadline, ParseLimits, TocEntry, check_xml_bytes, truncate_field, unescape_xml,
+    Cover, Deadline, ParseLimits, TocEntry, check_xml_bytes, clean_text_field, unescape_xml,
 };
 use quick_xml::{Reader, events::Event};
 use std::io::Cursor;
@@ -14,18 +14,25 @@ pub(crate) fn decode_cover(bytes: &[u8], limits: &ParseLimits) -> Option<Cover> 
     if !mime.starts_with("image/") || mime == "image/svg+xml" {
         return None;
     }
-    let img = image::ImageReader::new(Cursor::new(bytes))
+    // Dimensions come from the image header *before* decoding: a
+    // post-decode check would only run after the decoder has already
+    // allocated the full pixel buffer for a hostile-size image.
+    let (w, h) = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?
-        .decode()
+        .into_dimensions()
         .ok()?;
-    let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 || w > limits.max_image_edge || h > limits.max_image_edge {
         return None;
     }
     if (w as u64) * (h as u64) > limits.max_image_pixels {
         return None;
     }
+    let img = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
     let mut out = Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(Cover {
@@ -114,13 +121,13 @@ pub(crate) fn parse_nav(
 
 fn push_toc(out: &mut Vec<TocEntry>, label: String, href: &str, limits: &ParseLimits) {
     let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    if label.is_empty() {
+    let Some(label) = clean_text_field(&label, limits.max_field_len.min(500)) else {
         return;
-    }
-    out.push(TocEntry {
-        label: truncate_field(&label, limits.max_field_len.min(500)),
-        href: truncate_field(href, 1024),
-    });
+    };
+    let Some(href) = clean_text_field(href, 1024) else {
+        return;
+    };
+    out.push(TocEntry { label, href });
 }
 
 /// Best-effort NCX TOC: navPoint labels with content srcs.

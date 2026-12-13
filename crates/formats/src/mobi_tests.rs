@@ -1,63 +1,12 @@
 //! MOBI tests.
 use crate::MobiHandler;
+use crate::formats_test_support::*;
 use crate::{FormatError, FormatHandler, ParseLimits};
 use std::io::Cursor;
 
-fn put_u16(buf: &mut [u8], off: usize, v: u16) {
-    buf[off..off + 2].copy_from_slice(&v.to_be_bytes());
-}
-fn put_u32(buf: &mut [u8], off: usize, v: u32) {
-    buf[off..off + 4].copy_from_slice(&v.to_be_bytes());
-}
 fn overwrite(hay: &mut [u8], needle: &[u8], replacement: &[u8]) {
     let pos = hay.windows(needle.len()).position(|w| w == needle).unwrap();
     hay[pos..pos + replacement.len()].copy_from_slice(replacement);
-}
-
-fn mobi_bytes(encoding: u32, encrypted: bool, with_exth: bool) -> Vec<u8> {
-    let mut b = vec![0u8; 700];
-    b[0..9].copy_from_slice(b"Test Book");
-    b[60..64].copy_from_slice(b"BOOK");
-    b[64..68].copy_from_slice(b"MOBI");
-    put_u16(&mut b, 76, 1);
-    put_u32(&mut b, 78, 100); // rec0 at 100
-    let r = 100;
-    put_u16(&mut b, r, 1); // no compression
-    put_u16(&mut b, r + 12, u16::from(encrypted));
-    b[r + 16..r + 20].copy_from_slice(b"MOBI");
-    let m = r + 16;
-    put_u32(&mut b, m + 4, 0xE8);
-    put_u32(&mut b, m + 8, 2);
-    put_u32(&mut b, m + 12, encoding);
-    // Title/language/EXTH-flag are record-0-relative, title after EXTH.
-    let title = b"Mob Title";
-    let recs: &[&[u8]] = &[b"Jane Doe", b"Pub Co", b"<p>Desc</p>", b"978-0-00-000000-0"];
-    let types = [100u32, 101, 103, 104];
-    let exth_hlen = if with_exth {
-        12 + recs.iter().map(|d| 8 + d.len()).sum::<usize>()
-    } else {
-        0
-    };
-    let e = m + 0xE8;
-    let tpos = e + exth_hlen;
-    b[tpos..tpos + title.len()].copy_from_slice(title);
-    put_u32(&mut b, r + 0x54, (tpos - r) as u32);
-    put_u32(&mut b, r + 0x58, title.len() as u32);
-    put_u32(&mut b, r + 0x5C, 9);
-    put_u32(&mut b, r + 0x80, if with_exth { 0x40 } else { 0 });
-    if with_exth {
-        b[e..e + 4].copy_from_slice(b"EXTH");
-        put_u32(&mut b, e + 4, exth_hlen as u32);
-        put_u32(&mut b, e + 8, recs.len() as u32);
-        let mut cur = e + 12;
-        for (t, d) in types.iter().zip(recs.iter()) {
-            put_u32(&mut b, cur, *t);
-            put_u32(&mut b, cur + 4, (8 + d.len()) as u32);
-            b[cur + 8..cur + 8 + d.len()].copy_from_slice(d);
-            cur += 8 + d.len();
-        }
-    }
-    b
 }
 
 /// Miniaturized wimpy-title trigger: real title/author/publisher
@@ -181,6 +130,189 @@ fn mobi_drm_is_flagged() {
         h.extract_metadata(&mut cur),
         Err(FormatError::Drm)
     ));
+}
+
+#[test]
+fn mobi_hostile_exth_offsets_and_lengths_never_panic() {
+    let h = MobiHandler::new(ParseLimits::default());
+    // Wrong title offsets/lengths (Wimpy-style traps and extremes):
+    // each must be a Result, and any surviving title is normalized.
+    for (toff, tlen) in [
+        (0u32, 6u32),
+        (u32::MAX, 10),
+        (0, u32::MAX),
+        (u32::MAX, u32::MAX),
+        (300, 999_999),
+        (100, 70_000),
+    ] {
+        let mut bytes = mobi_bytes(65001, false, true);
+        put_u32(&mut bytes, 100 + 0x54, toff);
+        put_u32(&mut bytes, 100 + 0x58, tlen);
+        let mut cur = Cursor::new(&bytes);
+        if let Ok(md) = h.extract_metadata(&mut cur) {
+            assert!(
+                md.title
+                    .as_ref()
+                    .is_none_or(|t| !t.chars().any(|c| c.is_control()))
+            );
+        }
+    }
+    // EXTH header/record length and count extremes.
+    let e = 116 + 0xE8;
+    for (hlen, count) in [
+        (0u32, 4u32),
+        (11, 4),
+        (12, 0),
+        (12, 4097),
+        (12, u32::MAX),
+        (u32::MAX, 4),
+        (u32::MAX, u32::MAX),
+    ] {
+        let mut bytes = mobi_bytes(65001, false, true);
+        put_u32(&mut bytes, e + 4, hlen);
+        put_u32(&mut bytes, e + 8, count);
+        let mut cur = Cursor::new(&bytes);
+        let _ = h.extract_metadata(&mut cur); // Result, never panic
+    }
+    for (rtype, rlen) in [
+        (100u32, 0u32),
+        (100, 7),
+        (100, 8),
+        (100, u32::MAX),
+        (u32::MAX, 16),
+        (0, 16),
+    ] {
+        let mut bytes = mobi_bytes(65001, false, true);
+        put_u32(&mut bytes, e + 12, rtype);
+        put_u32(&mut bytes, e + 16, rlen);
+        let mut cur = Cursor::new(&bytes);
+        let _ = h.extract_metadata(&mut cur);
+    }
+    // record0 / MOBI header_len extremes.
+    for (hlen, rec0) in [
+        (0u32, 100u32),
+        (0x83, 100),
+        (0x84, 100),
+        (u32::MAX, 100),
+        (0xE8, 0),
+        (0xE8, u32::MAX),
+        (0xE8, 690),
+        (0xE8, 700),
+    ] {
+        let mut bytes = mobi_bytes(65001, false, true);
+        put_u32(&mut bytes, 116 + 4, hlen);
+        put_u32(&mut bytes, 78, rec0);
+        let mut cur = Cursor::new(&bytes);
+        let _ = h.extract_metadata(&mut cur);
+    }
+}
+
+#[test]
+fn mobi_binary_as_text_records_normalize() {
+    let h = MobiHandler::new(ParseLimits::default());
+    // Binary bytes in the UTF-8 record title: lossy decode keeps
+    // printable fragments, drops controls, never panics.
+    let mut bytes = mobi_bytes(65001, false, true);
+    overwrite(
+        &mut bytes,
+        b"Mob Title",
+        &[0xFF, 0xFE, 0xC3, 0x28, 0xE0, 0x80, 0x80, 0xF0, 0x28],
+    );
+    let mut cur = Cursor::new(&bytes);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    let t = md.title.expect("lossy title");
+    assert!(!t.chars().any(|c| c.is_control()), "{t:?}");
+    // Win1252: 0x81 maps to U+FFFD, not a control char.
+    let mut bytes = mobi_bytes(1252, false, true);
+    overwrite(
+        &mut bytes,
+        b"Mob Title",
+        &[0x93, 0x94, 0xE9, 0x81, 0x20, 0x41, 0x42, 0x43, 0x44],
+    );
+    let mut cur = Cursor::new(&bytes);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    assert!(md.title.unwrap().contains('\u{FFFD}'));
+    // Binary author (all byte classes): surviving creators are
+    // control-free.
+    let mut bytes = mobi_bytes(65001, false, true);
+    overwrite(
+        &mut bytes,
+        b"Jane Doe",
+        &[0, 1, 0xFF, 0x41, 0x80, 0x09, 0xFE, 0x42],
+    );
+    let mut cur = Cursor::new(&bytes);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    for c in &md.creators {
+        assert!(!c.chars().any(|ch| ch.is_control()), "{c:?}");
+    }
+}
+
+#[test]
+fn mobi_description_control_only_is_missing() {
+    let h = MobiHandler::new(ParseLimits::default());
+    // EXTH 103 description "<p>Desc</p>" with control-only text.
+    let mut bytes = mobi_bytes(65001, false, true);
+    overwrite(&mut bytes, b"Desc", &[1, 2, 3, 4]);
+    let mut cur = Cursor::new(&bytes);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    assert_eq!(md.description, None);
+    // Whitespace-only description markup is missing too.
+    let mut bytes = mobi_bytes(65001, false, true);
+    overwrite(&mut bytes, b"Desc", b"    ");
+    let mut cur = Cursor::new(&bytes);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    assert_eq!(md.description, None);
+    // A real description is still kept (and sanitized).
+    let bytes = mobi_bytes(65001, false, true);
+    let mut cur = Cursor::new(&bytes);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    assert!(md.description.unwrap().contains("Desc"));
+}
+
+#[test]
+fn mobi_buffered_size_limit() {
+    let bytes = mobi_bytes(65001, false, true);
+    let h = MobiHandler::new(ParseLimits {
+        max_buffered_bytes: 100,
+        ..ParseLimits::default()
+    });
+    let mut cur = Cursor::new(&bytes);
+    assert!(matches!(
+        h.extract_metadata(&mut cur),
+        Err(FormatError::LimitExceeded(_))
+    ));
+}
+
+#[test]
+fn mobi_field_length_truncates() {
+    let bytes = mobi_bytes(65001, false, true);
+    let h = MobiHandler::new(ParseLimits {
+        max_field_len: 5,
+        ..ParseLimits::default()
+    });
+    let mut cur = Cursor::new(&bytes);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    // The record title (9 bytes) exceeds the cap, so it is skipped
+    // wholesale and the PDB fallback ("Test Book") is used instead,
+    // truncated to the cap like every other field.
+    assert_eq!(md.title.as_deref(), Some("Test"));
+    assert_eq!(md.creators, vec!["Jane".to_string()]);
+    for field in [&md.title, &md.publisher] {
+        assert!(field.as_ref().is_none_or(|s| s.len() <= 5));
+    }
+}
+
+#[test]
+fn mobi_expired_deadline_is_timeout() {
+    use crate::Deadline;
+    use crate::mobi::parse_mobi;
+    let bytes = mobi_bytes(65001, false, true);
+    let limits = ParseLimits::default();
+    assert!(matches!(
+        parse_mobi(&bytes, &limits, &Deadline::expired()),
+        Err(FormatError::Timeout)
+    ));
+    assert!(Deadline::expired().check().is_err());
 }
 
 #[test]
