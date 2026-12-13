@@ -132,3 +132,85 @@ async fn bulk_edit_is_all_or_nothing() {
     let (s, _) = bulk_post(fx.app.clone(), None, &body).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn bulk_null_clears_scalar() {
+    let fx = matrix_fixture().await;
+    // Seed publisher + language on both books.
+    let body = serde_json::json!({
+        "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
+        "patch": {"publisher": "Bulk Press", "language": "de"}
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["updated"], 2);
+    for uuid in [&fx.alice_zebra_uuid, &fx.alice_second_uuid] {
+        let v = detail_json(fx.app.clone(), uuid, &fx.alice_cookie).await;
+        assert_eq!(v["publisher"], "Bulk Press");
+        assert_eq!(v["language"], "de");
+    }
+    // Scalar-only null is 200 (not 400) and clears every book.
+    let body = serde_json::json!({
+        "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
+        "patch": {"publisher": null}
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["updated"], 2);
+    for uuid in [&fx.alice_zebra_uuid, &fx.alice_second_uuid] {
+        let v = detail_json(fx.app.clone(), uuid, &fx.alice_cookie).await;
+        assert!(v["publisher"].is_null(), "bulk cleared publisher: {v}");
+        assert_eq!(v["language"], "de", "clear leaves other fields: {v}");
+    }
+    // Mixed clear+set clears publisher and sets language everywhere.
+    let body = serde_json::json!({
+        "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
+        "patch": {"publisher": "Bulk Press", "language": "fr"}
+    });
+    let (s, _) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
+    assert_eq!(s, StatusCode::OK);
+    let body = serde_json::json!({
+        "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
+        "patch": {"publisher": null, "language": "it"}
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for uuid in [&fx.alice_zebra_uuid, &fx.alice_second_uuid] {
+        let v = detail_json(fx.app.clone(), uuid, &fx.alice_cookie).await;
+        assert!(v["publisher"].is_null(), "mixed cleared publisher: {v}");
+        assert_eq!(v["language"], "it");
+    }
+    // Relation null and empty list still clear in bulk.
+    let body = serde_json::json!({
+        "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
+        "patch": {"tags": ["bulk-tag"], "identifiers": {"uuid": "bulk-id"}}
+    });
+    let (s, _) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
+    assert_eq!(s, StatusCode::OK);
+    let body = serde_json::json!({
+        "uuids": [fx.alice_zebra_uuid, fx.alice_second_uuid],
+        "patch": {"tags": null, "identifiers": null}
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for uuid in [&fx.alice_zebra_uuid, &fx.alice_second_uuid] {
+        let v = detail_json(fx.app.clone(), uuid, &fx.alice_cookie).await;
+        assert_eq!(v["tags"], serde_json::json!([]));
+        assert_eq!(v["identifiers"], serde_json::json!({}));
+    }
+    // Empty list clears too (still a clear path).
+    let body = serde_json::json!({
+        "uuids": [fx.alice_zebra_uuid],
+        "patch": {"tags": ["x"]}
+    });
+    let (s, _) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
+    assert_eq!(s, StatusCode::OK);
+    let body = serde_json::json!({
+        "uuids": [fx.alice_zebra_uuid],
+        "patch": {"tags": []}
+    });
+    let (s, v) = bulk_post(fx.app.clone(), Some(&fx.alice_cookie), &body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
+    assert_eq!(v["tags"], serde_json::json!([]));
+}

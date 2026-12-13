@@ -60,6 +60,9 @@ pub(crate) fn normalize_identifiers(
     out
 }
 
+/// Merge a patch into the visible row. Tri-state per field:
+/// `None` = keep, `Some(None)` = clear (scalar `null` clears just as
+/// relation `[]`/null clears below), `Some(Some(v))` = set.
 pub(crate) fn merged_patch(
     detail: &lgl_storage::VisibleBookRow,
     raw: &lgl_storage::BookRow,

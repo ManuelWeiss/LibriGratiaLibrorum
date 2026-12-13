@@ -6,6 +6,10 @@ use axum::response::Response;
 use crate::dto_edit::BookPatch;
 use crate::errors::{internal_error, locked_field_response, problem};
 
+/// Fields the patch touches. `is_some()` counts both Set
+/// (`Some(Some(v))`) and Clear (`Some(None)`, JSON `null`) as present;
+/// only `None` (key absent) counts as untouched. This is the
+/// empty-patch rule: `{}` is empty, `{"publisher": null}` is not.
 pub(crate) fn patched_field_names(patch: &BookPatch) -> Vec<&'static str> {
     let mut out = Vec::new();
     if patch.title.is_some() {
@@ -52,6 +56,12 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
             "invalid metadata patch",
         )
     };
+    // Empty-patch rule: an explicit-null patch is real intent, NOT
+    // empty. `patched_field_names` uses `is_some()`, so `Some(None)`
+    // (JSON `null` = clear, see `dto_edit::deserialize_opt_opt`)
+    // counts as present; only a patch with every field `== None`
+    // (no key present, e.g. `{}`) is empty and 400s. `{"publisher": null}`
+    // clears and returns 200.
     if patched_field_names(patch).is_empty() {
         return Err(invalid());
     }

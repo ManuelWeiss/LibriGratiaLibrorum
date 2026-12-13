@@ -135,6 +135,8 @@ mod detail_tests;
 #[cfg(test)]
 mod download_tests;
 #[cfg(test)]
+mod dto_edit_tests;
+#[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
 mod events_tests;
