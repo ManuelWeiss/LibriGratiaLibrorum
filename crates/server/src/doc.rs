@@ -7,8 +7,8 @@ use crate::dto_auth::{CollectionDto, CurrentUser, LoginRequest};
 use crate::dto_books::{BookDetailDto, BookDto, BookFileDto, BookListResponse};
 use crate::dto_collections::CreateCollectionRequest;
 use crate::dto_edit::{
-    BookPatch, BulkEditRequest, BulkEditResponse, MergeRequest, MergeResponse, SplitRequest,
-    SplitResponse,
+    BookPatch, BulkEditRequest, BulkEditResponse, MergeRequest, MergeResponse, MoveRequest,
+    MoveResponse, SplitRequest, SplitResponse,
 };
 use crate::dto_jobs::JobDto;
 use crate::dto_scan::{ScanEnqueueResponse, ScanResponse};
@@ -53,6 +53,7 @@ use crate::dto_users::{
         crate::edit::patch_book,
         crate::bulk_edit::bulk_edit_book,
         crate::merge::merge_books,
+        crate::book_move::move_books,
         crate::split::split_book,
         crate::opds_feeds::opds_navigation,
         crate::opds_acquisition::opds_collection_acquisition,
@@ -100,6 +101,8 @@ use crate::dto_users::{
         BulkEditResponse,
         MergeRequest,
         MergeResponse,
+        MoveRequest,
+        MoveResponse,
         SplitRequest,
         SplitResponse,
         AdminUserDto,
