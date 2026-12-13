@@ -5,20 +5,162 @@
 //
 // Multi-select: checkboxes on cards/rows feed a page-scoped selection
 // (cleared on every re-render — no cross-page memory). The bulk bar
-// (count + shelf picker + Add + Merge) calls the batch endpoint
+// (count + shelf picker + Add + Merge + Edit) calls the batch endpoint
 // exactly once for Add (all-or-nothing, so the UI reports a single
 // 204 success or the problem detail — partial states cannot happen);
 // Merge (≥2 selected) opens a survivor picker and calls
 // mergeBooks(uuids, survivor) once — success clears the selection
 // with an info banner, errors banner the problem detail and keep
+// the selection (no navigation). Edit (≥1 selected) opens a field
+// picker and calls bulkEditBook(uuids, patch) once for the whole
+// selection — success ("Updated N books.") clears the selection and
+// re-renders the page, errors banner the problem detail and keep
 // the selection (no navigation).
 
 import type { BookDto, SearchResponse } from "../api.js";
 import { describeError } from "../api.js";
+import type { BookPatch } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
 
 const PAGE_SIZE = 50;
+
+// Frontend mirrors of the server validation caps (same caps as the
+// single-book form in `views/book.ts`): plain fields 8192,
+// description 65536, ratings 0..=10, relations at most 100 entries.
+// The server stays authoritative; a mismatch surfaces as its 400
+// `invalid_input` via the error banner.
+const BULK_EDIT_FIELD_MAX = 8192;
+const BULK_EDIT_DESCRIPTION_MAX = 65536;
+const BULK_EDIT_RELATION_MAX_ENTRIES = 100;
+const BULK_EDIT_RATING_MIN = 0;
+const BULK_EDIT_RATING_MAX = 10;
+
+type BulkEditFieldKey =
+  | "title"
+  | "authors"
+  | "publisher"
+  | "pubdate"
+  | "language"
+  | "source_rating"
+  | "series"
+  | "series_index"
+  | "description"
+  | "tags";
+
+/** One row of the bulk-edit field picker (see `createBulkEditRow`). */
+interface BulkEditRow {
+  key: BulkEditFieldKey;
+  apply: HTMLInputElement;
+  input: HTMLInputElement | HTMLTextAreaElement;
+  clearBtn: HTMLButtonElement | null;
+  clearing: boolean;
+  el: HTMLElement;
+}
+
+/** Split a relation field (authors one per line, tags comma-separated). */
+function splitBulkList(raw: string, sep: "\n" | ","): string[] {
+  return raw.split(sep).map((part) => part.trim()).filter((part) => part !== "");
+}
+
+function bulkRelationTooLarge(list: string[]): boolean {
+  return list.length > BULK_EDIT_RELATION_MAX_ENTRIES || list.some((entry) => entry.length > BULK_EDIT_FIELD_MAX);
+}
+
+interface BulkFieldDef {
+  key: BulkEditFieldKey;
+  label: string;
+  kind: "text" | "number" | "textarea";
+  rows?: number;
+  maxLength?: number;
+  min?: string;
+  max?: string;
+  step?: string;
+  canClear: boolean;
+}
+
+// Same fields, labels, and input shapes as the single-book form in
+// `views/book.ts` (identifiers stay out, same as slice 1). `title`
+// has no Clear: it cannot be cleared (server treats null like absent).
+const BULK_EDIT_FIELDS: BulkFieldDef[] = [
+  { key: "title", label: "Title", kind: "text", maxLength: BULK_EDIT_FIELD_MAX, canClear: false },
+  { key: "authors", label: "Authors (one per line)", kind: "textarea", rows: 3, canClear: true },
+  { key: "publisher", label: "Publisher", kind: "text", maxLength: BULK_EDIT_FIELD_MAX, canClear: true },
+  { key: "pubdate", label: "Published", kind: "text", maxLength: BULK_EDIT_FIELD_MAX, canClear: true },
+  { key: "language", label: "Language", kind: "text", maxLength: BULK_EDIT_FIELD_MAX, canClear: true },
+  { key: "source_rating", label: `Rating (${BULK_EDIT_RATING_MIN}–${BULK_EDIT_RATING_MAX})`, kind: "number", min: String(BULK_EDIT_RATING_MIN), max: String(BULK_EDIT_RATING_MAX), step: "1", canClear: true },
+  { key: "series", label: "Series", kind: "text", maxLength: BULK_EDIT_FIELD_MAX, canClear: true },
+  { key: "series_index", label: "Series index", kind: "number", step: "any", canClear: true },
+  { key: "description", label: "Description", kind: "textarea", rows: 5, maxLength: BULK_EDIT_DESCRIPTION_MAX, canClear: true },
+  { key: "tags", label: "Tags (comma-separated)", kind: "text", canClear: true },
+];
+
+/**
+ * One field-picker row: an Apply checkbox (unchecked = the key is
+ * omitted from the patch, server keeps each book's own value), a
+ * value input, and — except for `title` — a Clear button. Clear is
+ * the per-field affordance for the single form's mapping: while
+ * active the input is emptied/disabled and the patch carries an
+ * explicit `null` (or `[]` for authors/tags), i.e. clear instead of
+ * keep. See the patch builder in `buildBulkBar` for the full mapping.
+ */
+function createBulkEditRow(def: BulkFieldDef): BulkEditRow {
+  const apply = document.createElement("input");
+  apply.type = "checkbox";
+  apply.setAttribute("aria-label", `Apply ${def.label}`);
+  const input: HTMLInputElement | HTMLTextAreaElement =
+    def.kind === "textarea" ? document.createElement("textarea") : document.createElement("input");
+  if (def.kind === "textarea") {
+    (input as HTMLTextAreaElement).rows = def.rows ?? 3;
+  } else {
+    (input as HTMLInputElement).type = def.kind;
+    if (def.min !== undefined) (input as HTMLInputElement).min = def.min;
+    if (def.max !== undefined) (input as HTMLInputElement).max = def.max;
+    if (def.step !== undefined) (input as HTMLInputElement).step = def.step;
+  }
+  if (def.maxLength !== undefined) input.maxLength = def.maxLength;
+  input.setAttribute("aria-label", def.label);
+  input.disabled = true;
+  const clearBtn = def.canClear ? h("button", { type: "button", class: "btn" }, "Clear") : null;
+  if (clearBtn) {
+    clearBtn.disabled = true;
+    clearBtn.setAttribute("aria-label", `Clear ${def.label}`);
+    clearBtn.setAttribute("aria-pressed", "false");
+  }
+  const row: BulkEditRow = { key: def.key, apply, input, clearBtn, clearing: false, el: h("div", {}) };
+  apply.addEventListener("change", () => {
+    if (!apply.checked) {
+      row.clearing = false;
+      if (clearBtn) {
+        clearBtn.textContent = "Clear";
+        clearBtn.setAttribute("aria-pressed", "false");
+      }
+    }
+    input.disabled = !apply.checked || row.clearing;
+    if (clearBtn) clearBtn.disabled = !apply.checked;
+  });
+  clearBtn?.addEventListener("click", () => {
+    row.clearing = !row.clearing;
+    if (row.clearing) {
+      input.value = "";
+      input.disabled = true;
+      clearBtn.textContent = "Undo clear";
+      clearBtn.setAttribute("aria-pressed", "true");
+    } else {
+      input.disabled = false;
+      clearBtn.textContent = "Clear";
+      clearBtn.setAttribute("aria-pressed", "false");
+    }
+  });
+  row.el = h(
+    "div",
+    { class: "inline-form" },
+    h("label", { class: "check" }, apply, " Apply"),
+    h("label", {}, `${def.label} `, input),
+    clearBtn,
+  );
+  return row;
+}
 
 type ViewMode = "grid" | "list";
 
@@ -143,6 +285,9 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   // Page-scoped selection: cleared at the top of every render, so it
   // never leaks across pages, queries, or layouts.
   const selected = new Set<string>();
+  // One-shot info banner shown by the next render (bulk-edit success
+  // re-renders the page, so the banner must survive that re-render).
+  let bulkFlash: string | null = null;
 
   const searchInput = document.createElement("input");
   searchInput.type = "search";
@@ -161,8 +306,9 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   /**
    * Bulk bar for one rendered page: select-all-on-page toggle, live
    * count, shelf picker (the caller's shelves), one Add button that
-   * calls the batch endpoint once for every selected book, and a
-   * Merge button (≥2 selected) opening a survivor-picker panel.
+   * calls the batch endpoint once for every selected book, a Merge
+   * button (≥2 selected) opening a survivor-picker panel, and an
+   * Edit button (≥1 selected) opening the bulk-edit field picker.
    */
   function buildBulkBar(items: BookDto[]): BulkBar {
     const boxes: HTMLInputElement[] = [];
@@ -184,6 +330,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     addBtn.disabled = true;
     const mergeBtn = h("button", { type: "button", class: "btn" }, "Merge");
     mergeBtn.disabled = true;
+    const editBtn = h("button", { type: "button", class: "btn" }, "Edit");
+    editBtn.disabled = true;
 
     function sync(): void {
       count.textContent = `${selected.size} selected`;
@@ -192,9 +340,10 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       selectAll.indeterminate = pageSelected > 0 && pageSelected < items.length;
       addBtn.disabled = selected.size === 0 || select.value === "";
       mergeBtn.disabled = selected.size < 2;
+      editBtn.disabled = selected.size < 1;
     }
 
-    // A checkbox change invalidates any open merge snapshot.
+    // A checkbox change invalidates any open merge/bulk-edit snapshot.
     function selectionChanged(): void {
       clear(panel);
       sync();
@@ -297,6 +446,169 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       );
     });
 
+    editBtn.addEventListener("click", () => {
+      // Page order (not click order) keeps the batch deterministic.
+      const chosen = items.filter((book) => selected.has(book.uuid));
+      if (chosen.length < 1) return;
+      clear(status);
+      clear(panel);
+      const text = h(
+        "p",
+        {},
+        `Edit ${chosen.length} selected book${chosen.length === 1 ? "" : "s"}: the same patch applies to every selected book. Check a field to set it on all of them, or Clear it; unchecked fields are left unchanged. The batch is all-or-nothing — one bad book rejects the whole batch and nothing is written.`,
+      );
+      const rowsEl = h("div", {});
+      const rows: BulkEditRow[] = [];
+      for (const def of BULK_EDIT_FIELDS) {
+        const row = createBulkEditRow(def);
+        rows.push(row);
+        rowsEl.append(row.el);
+      }
+      const cancelBtn = h("button", { type: "button", class: "btn" }, "Cancel");
+      const applyBtn = h("button", { type: "button", class: "btn btn-primary" }, "Apply");
+      cancelBtn.addEventListener("click", () => {
+        clear(panel);
+        sync();
+      });
+      applyBtn.addEventListener("click", () => {
+        void (async () => {
+          clear(status);
+          const fail = (message: string): void => {
+            status.append(errorBanner(message));
+          };
+          // Option<Option<T>> mapping (dto_edit.rs + BookPatch docs,
+          // mirrored exactly from the single-book form in
+          // `views/book.ts`): an unchecked field is omitted (server:
+          // absent = keep each book's own value), a checked field
+          // with an emptied input or an active Clear sends explicit
+          // null (server: null = clears), and an emptied author/tag
+          // list sends [] (server: empty list = clears). Exceptions
+          // inherited from the single form: `title` cannot be cleared
+          // (empty never sends — validation error instead) and
+          // `description` never blind-clears on an empty input (only
+          // an explicit Clear sends null). Identifiers have no inputs
+          // here and are never sent.
+          const patch: BookPatch = {};
+          let checked = 0;
+          for (const row of rows) {
+            if (!row.apply.checked) continue;
+            checked += 1;
+            const raw = row.input.value;
+            switch (row.key) {
+              case "title": {
+                const value = raw.trim();
+                if (value === "") {
+                  fail("Title is required.");
+                  return;
+                }
+                patch.title = value;
+                break;
+              }
+              case "authors": {
+                const list = row.clearing ? [] : splitBulkList(raw, "\n");
+                if (bulkRelationTooLarge(list)) {
+                  fail(`At most ${BULK_EDIT_RELATION_MAX_ENTRIES} authors, each at most ${BULK_EDIT_FIELD_MAX} characters.`);
+                  return;
+                }
+                patch.authors = list;
+                break;
+              }
+              case "tags": {
+                const list = row.clearing ? [] : splitBulkList(raw, ",");
+                if (bulkRelationTooLarge(list)) {
+                  fail(`At most ${BULK_EDIT_RELATION_MAX_ENTRIES} tags, each at most ${BULK_EDIT_FIELD_MAX} characters.`);
+                  return;
+                }
+                patch.tags = list;
+                break;
+              }
+              case "publisher":
+              case "pubdate":
+              case "language":
+              case "series": {
+                const value = raw.trim();
+                patch[row.key] = row.clearing || value === "" ? null : value;
+                break;
+              }
+              case "source_rating": {
+                const trimmed = raw.trim();
+                if (row.clearing || trimmed === "") {
+                  patch.source_rating = null;
+                  break;
+                }
+                const rating = Number(trimmed);
+                if (!Number.isInteger(rating) || rating < BULK_EDIT_RATING_MIN || rating > BULK_EDIT_RATING_MAX) {
+                  fail(`Rating must be a whole number from ${BULK_EDIT_RATING_MIN} to ${BULK_EDIT_RATING_MAX}.`);
+                  return;
+                }
+                patch.source_rating = rating;
+                break;
+              }
+              case "series_index": {
+                const trimmed = raw.trim();
+                if (row.clearing || trimmed === "") {
+                  patch.series_index = null;
+                  break;
+                }
+                const index = Number(trimmed);
+                if (!Number.isFinite(index)) {
+                  fail("Series index must be a number.");
+                  return;
+                }
+                patch.series_index = index;
+                break;
+              }
+              case "description": {
+                if (row.clearing) {
+                  patch.description = null;
+                  break;
+                }
+                if (raw.trim() === "") {
+                  fail("Description cannot be blank.");
+                  return;
+                }
+                patch.description = raw;
+                break;
+              }
+            }
+          }
+          // The server rejects a field-less patch 400, so never send one.
+          if (checked === 0 || Object.keys(patch).length === 0) {
+            fail("No fields selected to edit.");
+            return;
+          }
+          const uuids = chosen.map((book) => book.uuid);
+          applyBtn.disabled = true;
+          cancelBtn.disabled = true;
+          editBtn.disabled = true;
+          // No per-book partial reporting: bulk-edit is all-or-nothing
+          // by API design (one bad book rejects the whole batch with
+          // zero writes), so the UI can only report one success or
+          // one problem detail for the whole selection.
+          try {
+            const result = await ctx.api.bulkEditBook(uuids, patch);
+            selected.clear();
+            for (const box of boxes) box.checked = false;
+            clear(panel);
+            bulkFlash = `Updated ${result.updated} books.`;
+            // Re-render the page with fresh metadata; the banner
+            // survives through `bulkFlash` (shown by `render`).
+            await render();
+          } catch (error) {
+            // Nothing cleared, no navigation: the selection and the
+            // open panel stay for a retry; only the banner reports.
+            status.append(errorBanner(describeError(error)));
+            applyBtn.disabled = false;
+            cancelBtn.disabled = false;
+            editBtn.disabled = selected.size < 1;
+          }
+        })();
+      });
+      panel.append(
+        h("div", { class: "bulk-bar" }, text, rowsEl, h("div", { class: "inline-form" }, cancelBtn, applyBtn)),
+      );
+    });
+
     const bar = h(
       "div",
       { class: "bulk-bar inline-form" },
@@ -305,6 +617,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       picker,
       addBtn,
       mergeBtn,
+      editBtn,
       status,
     );
 
@@ -422,6 +735,10 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     } catch (error) {
       loadingEl.remove();
       body.append(errorBanner(describeError(error)));
+    }
+    if (bulkFlash !== null) {
+      body.prepend(infoBanner(bulkFlash));
+      bulkFlash = null;
     }
   };
 
