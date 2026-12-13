@@ -24,4 +24,6 @@ pub struct CollectionDto {
     pub mode: String,
     pub level: String,
     pub book_count: i64,
+    /// Caller is the collection owner or an admin (may unregister it).
+    pub owner: bool,
 }

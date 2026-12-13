@@ -34,6 +34,7 @@ use crate::dto_users::{
         crate::auth::me,
         crate::collections::list_collections,
         crate::collections::create_collection,
+        crate::collections::delete_collection,
         crate::scan::trigger_scan,
         crate::books::list_books,
         crate::book_detail::book_detail,

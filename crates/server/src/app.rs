@@ -17,7 +17,7 @@ use crate::auth::{login, logout, me};
 use crate::book_detail::book_detail;
 use crate::books::list_books;
 use crate::bulk_edit::bulk_edit_book;
-use crate::collections::{create_collection, list_collections};
+use crate::collections::{create_collection, delete_collection, list_collections};
 use crate::cover::book_cover;
 use crate::doc::ApiDoc;
 use crate::download::download_book_file;
@@ -88,6 +88,10 @@ pub fn build_router(state: AppState) -> Router {
             get(list_collections)
                 .post(create_collection)
                 .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/collections/{name}",
+            delete(delete_collection).fallback(method_not_allowed),
         )
         .route(
             "/api/v1/collections/{name}/scan",
