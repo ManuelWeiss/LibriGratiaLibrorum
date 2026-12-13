@@ -92,7 +92,7 @@ impl JobHandler for ServerHandler {
                     .map_err(|e| HandlerError::retry(e.to_string()))?;
                 Ok(JobOutcome::Done)
             }
-            "move_files" => crate::transfer::run_transfer_job(&self.db, &job.payload_json).await,
+            "move_files" => crate::physical::run_move_files_job(&self.db, &job.payload_json).await,
             other => Err(HandlerError::permanent(format!(
                 "unsupported kind: {other}"
             ))),

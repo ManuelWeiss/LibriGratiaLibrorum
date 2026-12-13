@@ -371,6 +371,33 @@ pub struct FileMove {
     pub entry_hash: String,
 }
 
+/// One copy to land under the destination collection (storage
+/// executes the plan; the server resolves it). The source row is
+/// kept untouched: the new row mirrors the verified source bytes
+/// (`content_hash`, `format`), takes the destination stat captured
+/// after the staged copy (`size`, `mtime_ns`) and the scanner's own
+/// fingerprint of those dest bytes (`fingerprint`). `file_id` +
+/// `from_*` identify the source row for in-transaction re-validation
+/// (a file that changed since planning is
+/// [`StorageError::InvalidInput`], never a silent duplicate).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileCopy {
+    pub file_id: i64,
+    pub from_book_id: i64,
+    pub from_collection_id: i64,
+    pub from_raw: String,
+    pub from_norm: String,
+    pub dest_book_id: i64,
+    pub dest_collection_id: i64,
+    pub dest_raw: String,
+    pub dest_norm: String,
+    pub format: String,
+    pub size: i64,
+    pub mtime_ns: i64,
+    pub fingerprint: String,
+    pub content_hash: String,
+}
+
 /// One source row that collapses into an already-tracked destination
 /// row (same bytes at the alias path: the dest row already represents
 /// the file). The source row is deleted and its transfer history entry

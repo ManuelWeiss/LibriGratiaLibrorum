@@ -14,7 +14,7 @@
 
 use crate::Tx;
 use crate::db_err;
-use crate::{BookFileRow, FileJoin, FileMove, StorageError, transferred_from_with};
+use crate::{BookFileRow, FileCopy, FileJoin, FileMove, StorageError, transferred_from_with};
 
 impl<'c> Tx<'c> {
     /// Execute a reference-transfer plan (plan §2.2) inside this
@@ -40,6 +40,75 @@ impl<'c> Tx<'c> {
             self.apply_move(mv).await?;
         }
         Ok(())
+    }
+
+    /// Insert every copied row inside this transaction, returning
+    /// the new file ids in plan order. The source row is kept
+    /// untouched (a copy never mutates the original); only its
+    /// identity is re-validated, so a file that changed under the
+    /// plan fails closed instead of minting a duplicate.
+    pub async fn apply_copies(&mut self, copies: &[FileCopy]) -> Result<Vec<i64>, StorageError> {
+        let mut ids = Vec::with_capacity(copies.len());
+        for copy in copies {
+            ids.push(self.apply_copy(copy).await?);
+        }
+        Ok(ids)
+    }
+
+    async fn apply_copy(&mut self, copy: &FileCopy) -> Result<i64, StorageError> {
+        let row = self.file_row(copy.file_id).await?;
+        if row.status != "present"
+            || row.book_id != copy.from_book_id
+            || row.collection_id != copy.from_collection_id
+            || row.rel_path_raw != copy.from_raw
+            || row.rel_path_norm != copy.from_norm
+        {
+            return Err(StorageError::InvalidInput(
+                "copy file no longer matches the validated source row".to_string(),
+            ));
+        }
+        // The destination alias must still be free (would collide
+        // with the UNIQUE (collection, raw/norm) constraints).
+        let occupied_raw: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM book_files
+              WHERE collection_id = ? AND rel_path_raw = ?",
+        )
+        .bind(copy.dest_collection_id)
+        .bind(&copy.dest_raw)
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        let occupied_norm: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM book_files
+              WHERE collection_id = ? AND rel_path_norm = ?",
+        )
+        .bind(copy.dest_collection_id)
+        .bind(&copy.dest_norm)
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        if occupied_raw.is_some() || occupied_norm.is_some() {
+            return Err(StorageError::InvalidInput(
+                "destination path is occupied since validation".to_string(),
+            ));
+        }
+        let conn: &mut sqlx::sqlite::SqliteConnection = &mut self.tx;
+        let inserted = crate::exec_files::insert_file_on(
+            conn,
+            crate::exec_files::FileInsert {
+                book_id: copy.dest_book_id,
+                collection_id: copy.dest_collection_id,
+                raw: &copy.dest_raw,
+                norm: &copy.dest_norm,
+                format: &copy.format,
+                size: copy.size,
+                mtime_ns: copy.mtime_ns,
+                fingerprint: &copy.fingerprint,
+                content_hash: Some(&copy.content_hash),
+            },
+        )
+        .await?;
+        Ok(inserted.id)
     }
 
     async fn apply_join(&mut self, join: &FileJoin) -> Result<(), StorageError> {

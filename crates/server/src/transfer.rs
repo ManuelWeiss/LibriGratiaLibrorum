@@ -138,6 +138,76 @@ fn verify_present_under_dest(
     Ok(computed)
 }
 
+/// Pre-existing destination rows at the alias path (shared by the
+/// transfer and physical/copy planners): one row must own the
+/// (raw, norm) pair; either side occupied without the other (or by
+/// two different rows) is a collision.
+pub(crate) async fn dest_alias(
+    db: &Db,
+    dest_collection_id: i64,
+    dest_raw: &str,
+    dest_norm: &str,
+) -> Result<Option<BookFileRow>, TransferReject> {
+    let by_raw = db.file_at_path(dest_collection_id, dest_raw).await?;
+    let by_norm = db.file_at_norm(dest_collection_id, dest_norm).await?;
+    let row = match (by_raw, by_norm) {
+        (Some(r), None) => Some(r),
+        (Some(r), Some(n)) if n.id == r.id => Some(r),
+        (Some(_), Some(_)) | (None, Some(_)) => {
+            return Err(TransferReject::NotMovable(
+                "destination path collides".to_string(),
+            ));
+        }
+        (None, None) => None,
+    };
+    Ok(row)
+}
+
+/// Do the bytes verified at the destination path agree with an
+/// alias row? A legacy row without a stored hash adopts the
+/// verified hash (mirror scan refresh).
+pub(crate) fn alias_holds_bytes(alias: &BookFileRow, verified_hash: &str) -> bool {
+    match &alias.content_hash {
+        Some(h) => h == verified_hash,
+        None => true,
+    }
+}
+
+/// The destination book a moved/copied file joins: the first
+/// non-hidden destination book already tracking identical bytes
+/// (exact-hash dedup, mirror of the scanner's duplicate-join), else
+/// the source book itself. Hidden books never win (they are not
+/// user-visible); the source book is excluded from the candidate
+/// list by identity, not by id equality across collections.
+pub(crate) async fn hash_target_book(
+    db: &Db,
+    dest_collection_id: i64,
+    verified_hash: &str,
+    book_id: i64,
+) -> Result<i64, TransferReject> {
+    match db
+        .find_present_by_hash(dest_collection_id, verified_hash)
+        .await
+    {
+        Err(e) => Err(TransferReject::Storage(e)),
+        Ok(cands) => {
+            let mut target = book_id;
+            for cand in cands {
+                if cand.book_id == book_id {
+                    continue;
+                }
+                let cand_book = db.get_book(cand.book_id).await?;
+                if cand_book.hidden {
+                    continue;
+                }
+                target = cand.book_id;
+                break;
+            }
+            Ok(target)
+        }
+    }
+}
+
 /// Resolve every listed book into a transfer plan (single pass over
 /// the present files; destination dedup mirrors the scanner's exact-
 /// hash duplicate-join: a transferred file joins an existing
@@ -200,35 +270,13 @@ pub(crate) async fn plan_transfer(
             }
             // Pre-existing destination rows at the alias path (the
             // dest collection already scanned this file).
-            let by_raw = db.file_at_path(dest.id, &dest_raw).await?;
-            let by_norm = db.file_at_norm(dest.id, &dest_norm).await?;
-            let dest_row = match (by_raw, by_norm) {
-                (Some(r), None) => Some(r),
-                (Some(r), Some(n)) if n.id == r.id => Some(r),
-                (Some(_), Some(_)) => {
-                    return Err(TransferReject::NotMovable(
-                        "destination path collides".to_string(),
-                    ));
-                }
-                (None, Some(_)) => {
-                    return Err(TransferReject::NotMovable(
-                        "destination path collides".to_string(),
-                    ));
-                }
-                (None, None) => None,
-            };
-            if let Some(alias) = dest_row {
+            if let Some(alias) = dest_alias(db, dest.id, &dest_raw, &dest_norm).await? {
                 if alias.status != "present" {
                     return Err(TransferReject::NotMovable(
                         "destination path has a stale row".to_string(),
                     ));
                 }
-                let same_bytes = match &alias.content_hash {
-                    Some(h) => h == &verified_hash,
-                    // Legacy row without a hash: adopt the verified hash.
-                    None => true,
-                };
-                if !same_bytes {
+                if !alias_holds_bytes(&alias, &verified_hash) {
                     return Err(TransferReject::NotMovable(
                         "destination path holds different bytes".to_string(),
                     ));
@@ -248,24 +296,7 @@ pub(crate) async fn plan_transfer(
             // No alias at this path: re-home the row, joining an
             // existing destination book on exact-hash match when the
             // dest collection already tracks the same bytes.
-            let target_book_id = match db.find_present_by_hash(dest.id, &verified_hash).await {
-                Err(e) => return Err(TransferReject::Storage(e)),
-                Ok(cands) => {
-                    let mut target = book_id;
-                    for cand in cands {
-                        if cand.book_id == book_id {
-                            continue;
-                        }
-                        let cand_book = db.get_book(cand.book_id).await?;
-                        if cand_book.hidden {
-                            continue;
-                        }
-                        target = cand.book_id;
-                        break;
-                    }
-                    target
-                }
-            };
+            let target_book_id = hash_target_book(db, dest.id, &verified_hash, book_id).await?;
             planned.insert(dest_raw.clone(), (file.id, verified_hash.clone()));
             plan.moves.push(FileMove {
                 file_id: file.id,
@@ -311,23 +342,30 @@ pub(crate) async fn apply_plan(db: &Db, plan: &TransferPlan) -> Result<(), Stora
     tx.commit().await
 }
 
-/// Queued `move_files` job execution (verify-then-commit): the
-/// initiator's access is re-checked (plan §5.2: permissions
-/// re-checked at execution — a grant revoked since enqueue fails the
-/// job with zero writes), the plan is re-resolved against current
-/// state, and one transaction commits. A job that already landed
-/// (crash between commit and completion) re-resolves against the new
-/// state and completes as a no-op.
-pub(crate) async fn run_transfer_job(
+/// Everything the two `move_files` job runners share: payload
+/// shape, destination resolution, and the initiator's re-checked
+/// access (plan §5.2: permissions re-evaluated at execution — a
+/// grant revoked since enqueue fails the job with zero writes) plus
+/// the loaded books. `allowed_modes` is the admission list each
+/// runner keeps (transfer: `["transfer"]`; physical/copy:
+/// `["physical", "copy"]`).
+pub(crate) struct MoveJobContext {
+    pub mode: String,
+    pub dest: CollectionRow,
+    pub loaded: Vec<LoadedBook>,
+}
+
+pub(crate) async fn load_move_job_context(
     db: &Db,
     payload_json: &str,
-) -> Result<lgl_jobs::JobOutcome, lgl_jobs::HandlerError> {
-    use lgl_jobs::{HandlerError, JobOutcome};
+    allowed_modes: &[&str],
+) -> Result<MoveJobContext, lgl_jobs::HandlerError> {
+    use lgl_jobs::HandlerError;
     let permanent = |msg: String| HandlerError::permanent(msg);
     let v: serde_json::Value =
         serde_json::from_str(payload_json).map_err(|e| permanent(format!("bad payload: {e}")))?;
     let mode = v.get("mode").and_then(|m| m.as_str()).unwrap_or("");
-    if mode != "transfer" {
+    if !allowed_modes.contains(&mode) {
         return Err(permanent(format!("unsupported mode: {mode}")));
     }
     let dest_name = v
@@ -410,7 +448,29 @@ pub(crate) async fn run_transfer_job(
         }
         loaded.push(LoadedBook { book, files });
     }
-    let plan = plan_transfer(db, &dest, &loaded)
+    Ok(MoveJobContext {
+        mode: mode.to_string(),
+        dest,
+        loaded,
+    })
+}
+
+/// Queued `move_files` job execution (verify-then-commit): the
+/// initiator's access is re-checked (plan §5.2: permissions
+/// re-checked at execution — a grant revoked since enqueue fails the
+/// job with zero writes), the plan is re-resolved against current
+/// state, and one transaction commits. A job that already landed
+/// (crash between commit and completion) re-resolves against the new
+/// state and completes as a no-op.
+pub(crate) async fn run_transfer_job(
+    db: &Db,
+    payload_json: &str,
+) -> Result<lgl_jobs::JobOutcome, lgl_jobs::HandlerError> {
+    use lgl_jobs::{HandlerError, JobOutcome};
+    let permanent = |msg: String| HandlerError::permanent(msg);
+    let ctx = load_move_job_context(db, payload_json, &["transfer"]).await?;
+    let dest = &ctx.dest;
+    let plan = plan_transfer(db, dest, &ctx.loaded)
         .await
         .map_err(|e| match e {
             TransferReject::Storage(StorageError::InvalidInput(m)) => permanent(m),
