@@ -12,6 +12,7 @@ mod download;
 mod dto_auth;
 mod dto_books;
 mod dto_edit;
+mod dto_jobs;
 mod dto_scan;
 mod dto_search;
 mod dto_shelves;
@@ -24,6 +25,7 @@ mod events;
 mod events_filter;
 mod frontend;
 mod health;
+mod jobs;
 mod listings;
 mod merge;
 mod merge_load;
@@ -94,6 +96,8 @@ mod contract_fixtures;
 mod contract_health_tests;
 #[cfg(test)]
 mod contract_http;
+#[cfg(test)]
+mod contract_jobs_tests;
 #[cfg(test)]
 mod contract_map;
 #[cfg(test)]

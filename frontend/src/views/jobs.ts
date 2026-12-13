@@ -1,0 +1,153 @@
+// Jobs (admin only): newest-first job table with per-row Cancel,
+// a manual Refresh button, and a 5s poll while the view is open.
+// The server enforces admin authorization on every route regardless
+// of this view rendering. No progress bars yet — those need the
+// background worker + job events (the next slice).
+//
+// Timer lifecycle: the poll checks `host.isConnected` on every tick
+// and clears its own interval once the host is detached (navigation
+// replaces the whole shell), so no timer leaks across views.
+
+import { describeError, type JobDto } from "../api.js";
+import type { ViewCtx } from "../view.js";
+import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
+
+const POLL_MS = 5000;
+
+/** Actual storage state strings (`crates/storage/src/job_queue.rs`):
+ * `queued`, `running`, `done`, `dead`, `cancelled`. A claimed job is
+ * `running` with a `lease_until` — there is no `leased` state. The
+ * Cancel button is offered only while the job can still be
+ * transitioned (i.e. it has not finished); the server re-checks
+ * nothing here — cancel on any state answers 200 with the current
+ * state, so this is purely cosmetic. */
+function cancellable(job: JobDto): boolean {
+  return job.state === "queued" || job.state === "running";
+}
+
+export async function renderJobs(host: HTMLElement, ctx: ViewCtx): Promise<void> {
+  const refreshButton = h(
+    "button",
+    { type: "button", class: "btn" },
+    "Refresh",
+  ) as HTMLButtonElement;
+  const head = (): HTMLElement =>
+    h("div", { class: "page-head" }, h("h1", {}, "Jobs"), refreshButton);
+  clear(host);
+  host.append(head(), loading("Loading jobs…"));
+  let first: JobDto[];
+  try {
+    first = await ctx.api.listJobs();
+  } catch (error) {
+    clear(host);
+    host.append(head(), errorBanner(describeError(error)));
+    return;
+  }
+
+  clear(host);
+  const status = h("div", {});
+  const say = (el: HTMLElement): void => {
+    clear(status);
+    status.append(el);
+  };
+
+  const table = h("table", { class: "table" });
+  const tbody = h("tbody", {});
+  table.append(
+    h(
+      "thead",
+      {},
+      h(
+        "tr",
+        {},
+        h("th", {}, "ID"),
+        h("th", {}, "Kind"),
+        h("th", {}, "State"),
+        h("th", {}, "Attempts"),
+        h("th", {}, "Summary"),
+        h("th", {}, "Created"),
+        h("th", {}, "Started"),
+        h("th", {}, "Finished"),
+        h("th", {}, "Error"),
+        h("th", {}, "Actions"),
+      ),
+    ),
+    tbody,
+  );
+
+  const paint = (rows: JobDto[]): void => {
+    clear(tbody);
+    if (rows.length === 0) {
+      tbody.append(
+        h(
+          "tr",
+          {},
+          h("td", { colspan: "10" }, emptyState("No jobs yet.")),
+        ),
+      );
+      return;
+    }
+    for (const job of rows) {
+      const cancel = h(
+        "button",
+        { type: "button", class: "btn" },
+        "Cancel",
+      ) as HTMLButtonElement;
+      cancel.disabled = !cancellable(job);
+      if (!cancel.disabled) {
+        cancel.addEventListener("click", () => {
+          void (async () => {
+            cancel.disabled = true;
+            try {
+              const updated = await ctx.api.cancelJob(job.id);
+              say(infoBanner(`Job ${updated.id} is now "${updated.state}".`));
+              await reload();
+            } catch (error) {
+              say(errorBanner(describeError(error)));
+              cancel.disabled = false;
+            }
+          })();
+        });
+      }
+      tbody.append(
+        h(
+          "tr",
+          {},
+          h("td", {}, String(job.id)),
+          h("td", {}, job.kind),
+          h("td", {}, job.state),
+          h("td", {}, `${job.attempts}/${job.max_attempts}`),
+          h("td", {}, job.summary ?? "—"),
+          h("td", {}, job.created),
+          h("td", {}, job.started_at ?? "—"),
+          h("td", {}, job.finished_at ?? "—"),
+          h("td", {}, job.error ?? "—"),
+          h("td", {}, cancel),
+        ),
+      );
+    }
+  };
+
+  const reload = async (): Promise<void> => {
+    try {
+      paint(await ctx.api.listJobs());
+    } catch (error) {
+      say(errorBanner(describeError(error)));
+    }
+  };
+
+  refreshButton.addEventListener("click", () => {
+    void reload();
+  });
+
+  paint(first);
+  host.append(head(), status, table);
+
+  const timer = window.setInterval(() => {
+    if (!host.isConnected) {
+      window.clearInterval(timer);
+      return;
+    }
+    void reload();
+  }, POLL_MS);
+}

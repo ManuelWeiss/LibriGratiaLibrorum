@@ -14,6 +14,7 @@ import type {
   DuplicateFileDto,
   DuplicateGroupDto,
   DuplicatesResponse,
+  JobDto,
   MergeResponse,
   MissingItemDto,
   MissingResponse,
@@ -244,6 +245,25 @@ function isSplitResponse(value: unknown): value is SplitResponse {
   );
 }
 
+function isJobDto(value: unknown): value is JobDto {
+  return (
+    isRecord(value) &&
+    isNumber(value["id"]) &&
+    isString(value["kind"]) &&
+    isString(value["state"]) &&
+    isNumber(value["attempts"]) &&
+    isNumber(value["max_attempts"]) &&
+    isNullableString(value["error"]) &&
+    isString(value["run_after"]) &&
+    isNullableString(value["lease_until"]) &&
+    isNullableString(value["worker_claim"]) &&
+    isString(value["created"]) &&
+    isNullableString(value["started_at"]) &&
+    isNullableString(value["finished_at"]) &&
+    isNullableString(value["summary"])
+  );
+}
+
 function isAdminUserDto(value: unknown): value is AdminUserDto {
   return (
     isRecord(value) &&
@@ -272,4 +292,5 @@ export const guards = {
   isScanResponse,
   isSplitResponse,
   isAdminUserDto,
+  isJobDto,
 };
