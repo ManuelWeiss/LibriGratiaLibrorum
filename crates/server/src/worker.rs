@@ -1,0 +1,115 @@
+//! Server background worker: `scan_collection` + `reindex` only.
+//!
+//! The handler mirrors `crates/cli/src/backend.rs` `CliHandler::handle`
+//! (same payload parsing, same `ScanOptions` with
+//! `cache_dir = data_dir/cache`, same retry-on-incomplete-scan rule).
+//! It is a separate server-side struct because the server must not
+//! depend on the CLI crate (wrong dependency direction).
+//!
+//! Wake mechanism: `crates/jobs` exposes no external wake/`Notify` for
+//! the worker loop (its `Notify` is heartbeat-internal to
+//! `Worker::run_once`), so the loop below is a 5s sleep-poll — the
+//! task-prescribed fallback. Known limitation: the spawned task has
+//! no graceful-shutdown wiring (no cancellation token / `JoinHandle`
+//! await on listener shutdown); it lives until the process exits,
+//! and a job claimed at shutdown is recovered by the next startup's
+//! `recover_crashed`.
+use std::path::PathBuf;
+
+use lgl_jobs::{HandlerError, JobHandler, JobOutcome, Worker};
+use lgl_scanner::ScanOutcome;
+use lgl_storage::{Db, JobRow};
+
+/// Lease for a claimed job, mirroring the CLI worker default
+/// (`WorkerCmd::Run --lease-secs`, 300s).
+const LEASE_SECS: i64 = 300;
+
+/// Poll interval when no job is claimable. See module docs: there
+/// is no jobs-crate wake mechanism to wait on instead.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Server-side job handler. Handles exactly the two kinds the CLI
+/// worker handles; anything else is a permanent error (never a
+/// retry loop on a kind this worker can never do).
+#[derive(Debug)]
+pub(crate) struct ServerHandler {
+    pub(crate) db: Db,
+    pub(crate) data_dir: PathBuf,
+}
+
+impl JobHandler for ServerHandler {
+    async fn handle(&self, job: &JobRow) -> Result<JobOutcome, HandlerError> {
+        match job.kind.as_str() {
+            "scan_collection" => {
+                let v: serde_json::Value = serde_json::from_str(&job.payload_json)
+                    .map_err(|e| HandlerError::permanent(format!("bad payload: {e}")))?;
+                let collection = v
+                    .get("collection")
+                    .and_then(|c| c.as_str())
+                    .ok_or_else(|| HandlerError::permanent("missing collection"))?
+                    .to_string();
+                let deep = v.get("deep").and_then(|d| d.as_bool()).unwrap_or(false);
+                let opts = lgl_scanner::ScanOptions {
+                    deep,
+                    cache_dir: self.data_dir.join("cache"),
+                    ..Default::default()
+                };
+                let rep = lgl_scanner::scan_collection(&self.db, &collection, &opts)
+                    .await
+                    .map_err(|e| HandlerError::retry(e.to_string()))?;
+                if matches!(rep.outcome, ScanOutcome::Aborted | ScanOutcome::Failed) {
+                    Err(HandlerError::retry(format!(
+                        "scan did not complete: {:?}",
+                        rep.outcome
+                    )))
+                } else {
+                    Ok(JobOutcome::Done)
+                }
+            }
+            "reindex" => {
+                self.db
+                    .reindex_fts()
+                    .await
+                    .map_err(|e| HandlerError::retry(e.to_string()))?;
+                Ok(JobOutcome::Done)
+            }
+            other => Err(HandlerError::permanent(format!(
+                "unsupported kind: {other}"
+            ))),
+        }
+    }
+}
+
+/// Spawn the background worker loop. Called only from `main`
+/// (real server startup), never from `AppState` construction:
+/// spawning it in state would make every in-process test fixture
+/// run a claim loop against its scratch DB and race assertions
+/// that enqueue jobs and expect them to stay `queued`.
+pub(crate) fn spawn_worker(db: Db, data_dir: PathBuf) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        // Startup recovery mirrors the CLI worker (`worker_run`):
+        // jobs whose previous worker died un-heartbeated go back
+        // to `queued` instead of stranding as `running`.
+        if let Err(e) = db.recover_crashed().await {
+            tracing::warn!(error = %e, "worker recover_crashed failed");
+        }
+        let handler = ServerHandler {
+            db: db.clone(),
+            data_dir,
+        };
+        let worker = Worker::new(
+            db,
+            vec!["scan_collection".to_string(), "reindex".to_string()],
+            LEASE_SECS,
+            handler,
+        );
+        loop {
+            match worker.run_until_idle().await {
+                Ok(n) if n > 0 => tracing::info!(processed = n, "worker drained jobs"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "worker run_until_idle failed"),
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    })
+}

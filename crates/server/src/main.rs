@@ -42,6 +42,7 @@ mod shelves;
 mod split;
 mod state;
 mod users;
+mod worker;
 
 #[cfg(test)]
 mod test_build;
@@ -162,6 +163,8 @@ mod split_tests;
 mod sse_tests;
 #[cfg(test)]
 mod users_tests;
+#[cfg(test)]
+mod worker_tests;
 
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
@@ -202,10 +205,16 @@ async fn main() -> anyhow::Result<()> {
     let db = lgl_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
     let state = state::AppState::with_db_and_basic(
         cfg.data_dir.clone(),
-        db,
+        db.clone(),
         cfg.https_enforced,
         cfg.allow_basic_over_http_lan,
     );
+    // Background worker (scan_collection + reindex). Spawned only
+    // here, at real server startup — not in `AppState` construction,
+    // so in-process test fixtures never run a claim loop against
+    // their scratch DB. No graceful-shutdown wiring (see
+    // `crate::worker`): the task runs until process exit.
+    let _worker = worker::spawn_worker(db, cfg.data_dir.clone());
     let router = app::build_router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");

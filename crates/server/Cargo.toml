@@ -30,6 +30,7 @@ lgl-formats.workspace = true
 lgl-collfs.workspace = true
 lgl-calibre.workspace = true
 lgl-scanner.workspace = true
+lgl-jobs.workspace = true
 futures-core.workspace = true
 base64.workspace = true
 time.workspace = true

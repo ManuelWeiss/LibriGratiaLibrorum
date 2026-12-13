@@ -175,6 +175,11 @@ export interface ScanResponse {
   outcome: string;
 }
 
+export interface ScanEnqueueResponse {
+  id: number;
+  state: string;
+}
+
 export interface SplitResponse {
   source_uuid: string;
   new_book_uuid: string;
