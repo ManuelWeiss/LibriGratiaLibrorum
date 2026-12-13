@@ -19,7 +19,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
-use crate::dto_users::{AdminUserDto, CreateUserRequest, PatchUserRequest, ResetPasswordRequest};
+use crate::dto_users::{
+    AdminSessionDto, AdminUserDto, CreateUserRequest, PatchUserRequest, ResetPasswordRequest,
+};
 use crate::errors::{forbidden_response, internal_error, json_body, not_found_response, problem};
 use crate::session::{authenticated_db, authenticated_writer, db_ref};
 use crate::state::AppState;
@@ -32,6 +34,17 @@ fn user_dto(row: &lgl_storage::UserRow) -> AdminUserDto {
         role: row.role.clone(),
         disabled: row.disabled,
         created: row.created_at.clone(),
+    }
+}
+
+fn session_dto(row: &lgl_storage::SessionRow) -> AdminSessionDto {
+    // Only the non-secret columns cross the wire (see `AdminSessionDto`):
+    // `row.id` (the credential hash) is intentionally not mapped.
+    AdminSessionDto {
+        prefix: row.prefix.clone(),
+        user_agent: row.user_agent.clone(),
+        expires_at: row.expires_at.clone(),
+        absolute_expires_at: row.absolute_expires_at.clone(),
     }
 }
 
@@ -59,6 +72,15 @@ fn password_len_ok(password: &str) -> bool {
 /// the identifier-scheme cap precedent. Omitted (`None`) is always ok.
 fn display_name_len_ok(display_name: Option<&str>) -> bool {
     display_name.is_none_or(|name| name.chars().count() <= 128)
+}
+
+/// Session-prefix bound: the stored prefix is 12 hex chars
+/// (`SESSION_PREFIX_CHARS`), so anything non-empty up to 128 chars
+/// (chars, not bytes) is a well-formed lookup key; longer values are
+/// rejected before any DB work. It can only ever *narrow* which of the
+/// target user's own sessions are deleted, never widen it.
+fn prefix_len_ok(prefix: &str) -> bool {
+    matches!(prefix.chars().count(), 1..=128)
 }
 
 fn invalid_input(message: &'static str) -> Response {
@@ -305,4 +327,125 @@ pub(crate) async fn reset_admin_user_password(
             internal_error()
         }
     }
+}
+
+/// Target-user lookup shared by the session routes: unknown username
+/// is the identical 404, storage failure is the generic 500 (same
+/// shapes as the patch/reset routes).
+async fn target_user(
+    db: &lgl_storage::Db,
+    username: &str,
+    log: &'static str,
+) -> Result<lgl_storage::UserRow, Response> {
+    match db.get_user_by_name(username).await {
+        Ok(row) => Ok(row),
+        Err(lgl_storage::StorageError::NotFound(_)) => Err(not_found_response()),
+        Err(e) => {
+            tracing::warn!(error = %e, "{}", log);
+            Err(internal_error())
+        }
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/users/{username}/sessions",
+    tag = "admin",
+    description = "List a user's sessions (admin only). Each entry carries only the non-secret `prefix` (12 hex chars, identification only), `user_agent`, `expires_at` and `absolute_expires_at` — never the session id hash or secret, which are the credential itself. An unknown username is the identical 404.",
+    params(("username" = String, Path, description = "Target username")),
+    responses(
+        (status = 200, description = "The user's sessions", body = Vec<AdminSessionDto>),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Authenticated non-admin", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Unknown username", body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn list_admin_user_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+) -> Response {
+    let (ctx, db) = match authenticated_db(&state, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&ctx) {
+        return resp;
+    }
+    let target = match target_user(&db, &username, "list sessions lookup failed").await {
+        Ok(row) => row,
+        Err(resp) => return resp,
+    };
+    let rows = match db.list_user_sessions(target.id).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(error = %e, "list sessions failed");
+            return internal_error();
+        }
+    };
+    let items: Vec<AdminSessionDto> = rows.iter().map(session_dto).collect();
+    Json(items).into_response()
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/admin/users/{username}/sessions/{prefix}",
+    tag = "admin",
+    description = "Revoke a user's sessions by `prefix` (admin only): deletes every session of that user whose stored 12-char prefix equals the path value (normally one). Idempotent — 204 even when nothing matched, so a repeated revoke is indistinguishable from a first one. The prefix is an identification key only, never a credential. An unknown username is the identical 404.",
+    params(
+        ("username" = String, Path, description = "Target username"),
+        ("prefix" = String, Path, description = "Session prefix to revoke (1-128 chars)")
+    ),
+    responses(
+        (status = 204, description = "Sessions with that prefix revoked (idempotent)"),
+        (status = 400, description = "Invalid prefix", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Authenticated non-admin", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Unknown username", body = ProblemDetails, content_type = "application/problem+json")
+    )
+)]
+pub(crate) async fn revoke_admin_user_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((username, prefix)): Path<(String, String)>,
+) -> Response {
+    let ctx = match authenticated_writer(&state, &headers).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_admin(&ctx) {
+        return resp;
+    }
+    if !prefix_len_ok(&prefix) {
+        return invalid_input("prefix must be 1-128 characters");
+    }
+    let db = match db_ref(&state) {
+        Ok(db) => db,
+        Err(resp) => return resp,
+    };
+    let target = match target_user(db, &username, "revoke session lookup failed").await {
+        Ok(row) => row,
+        Err(resp) => return resp,
+    };
+    // Reuse the existing storage surface: the target user's own
+    // sessions are listed, and only those whose prefix matches are
+    // deleted by their id hash. The hash is used server-side only
+    // and never leaves the handler. No match is still 204.
+    let rows = match db.list_user_sessions(target.id).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(error = %e, "revoke session list failed");
+            return internal_error();
+        }
+    };
+    for row in rows
+        .iter()
+        .filter(|row| row.prefix.as_deref() == Some(prefix.as_str()))
+    {
+        if let Err(e) = db.delete_session(&row.id).await {
+            tracing::warn!(error = %e, "revoke session delete failed");
+            return internal_error();
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
 }

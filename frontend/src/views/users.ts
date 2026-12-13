@@ -1,10 +1,12 @@
 // Users (admin only): directory table, create form, disable/enable
-// toggles, and inline password resets. The server enforces admin
+// toggles, inline password resets, and per-row expandable session
+// lists with per-prefix revoke. The server enforces admin
 // authorization and every field bound; the checks here are cosmetic
 // only (they mirror the CLI/server bounds for fast feedback, never
 // as a substitute). Names and metadata render as text nodes.
 
 import { describeError, type AdminUserDto } from "../api.js";
+import type { AdminSessionDto } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
 import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
 
@@ -138,6 +140,8 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
     tbody,
   );
 
+  const meUsername = ctx.auth.user?.username ?? null;
+
   const paint = (rows: AdminUserDto[]): void => {
     clear(tbody);
     if (rows.length === 0) {
@@ -145,30 +149,112 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
       return;
     }
     for (const user of rows) {
-      const toggle = h(
-        "button",
-        { type: "button", class: "btn" },
-        user.disabled ? "Enable" : "Disable",
-      ) as HTMLButtonElement;
-      toggle.addEventListener("click", () => {
-        void (async () => {
-          toggle.disabled = true;
-          try {
-            const next = !user.disabled;
-            const saved = await ctx.api.setUserDisabled(user.username, next);
-            say(
-              infoBanner(
-                next
-                  ? `Disabled user "${saved.username}".`
-                  : `Enabled user "${saved.username}".`,
-              ),
-            );
-            await reload();
-          } catch (error) {
-            say(errorBanner(describeError(error)));
-            toggle.disabled = false;
+      // The admin's own row gets no Disable button (the server still
+      // enforces cannot_disable_self with 422; this is cosmetic). An
+      // Enable button on a disabled self row is still offered.
+      const isSelf = meUsername !== null && user.username === meUsername;
+      let toggle: HTMLButtonElement | null = null;
+      if (!isSelf || user.disabled) {
+        toggle = h(
+          "button",
+          { type: "button", class: "btn" },
+          user.disabled ? "Enable" : "Disable",
+        ) as HTMLButtonElement;
+        toggle.addEventListener("click", () => {
+          void (async () => {
+            if (toggle === null) return;
+            toggle.disabled = true;
+            try {
+              const next = !user.disabled;
+              const saved = await ctx.api.setUserDisabled(user.username, next);
+              say(
+                infoBanner(
+                  next
+                    ? `Disabled user "${saved.username}".`
+                    : `Enabled user "${saved.username}".`,
+                ),
+              );
+              await reload();
+            } catch (error) {
+              say(errorBanner(describeError(error)));
+              toggle.disabled = false;
+            }
+          })();
+        });
+      }
+
+      // Per-row expandable session list: count, user_agent, expiries,
+      // and a Revoke button per prefix. Revoking refreshes the list.
+      const sessionsPanel = h("div", { class: "sessions-panel" });
+      const sessionsRow = h("tr", {}, h("td", { colspan: "6" }, sessionsPanel));
+      sessionsRow.hidden = true;
+      const sessionsToggle = h("button", { type: "button", class: "btn" }, "Sessions") as HTMLButtonElement;
+      let sessionsOpen = false;
+      let sessionsLoaded = false;
+      let sessionCount: number | null = null;
+      const syncSessionsToggle = (): void => {
+        sessionsToggle.textContent = sessionsOpen
+          ? "Hide sessions"
+          : sessionCount === null
+            ? "Sessions"
+            : `Sessions (${sessionCount})`;
+      };
+      const paintSessions = (items: AdminSessionDto[]): void => {
+        clear(sessionsPanel);
+        sessionCount = items.length;
+        syncSessionsToggle();
+        if (items.length === 0) {
+          sessionsPanel.append(h("p", {}, "No active sessions."));
+          return;
+        }
+        sessionsPanel.append(h("p", {}, `Sessions (${items.length}):`));
+        const list = h("div", { class: "session-list" });
+        for (const session of items) {
+          const children: Array<string | HTMLElement> = [
+            h("span", {}, session.prefix ?? "—"),
+            h("span", {}, session.user_agent ?? "—"),
+            h("span", {}, `expires ${session.expires_at}`),
+            h(
+              "span",
+              {},
+              session.absolute_expires_at === null ? "no absolute expiry" : `absolute ${session.absolute_expires_at}`,
+            ),
+          ];
+          if (session.prefix !== null && session.prefix !== "") {
+            const prefix = session.prefix;
+            const revoke = h("button", { type: "button", class: "btn" }, "Revoke") as HTMLButtonElement;
+            revoke.addEventListener("click", () => {
+              void (async () => {
+                revoke.disabled = true;
+                try {
+                  await ctx.api.revokeUserSession(user.username, prefix);
+                  say(infoBanner(`Revoked session "${prefix}" for "${user.username}".`));
+                  paintSessions(await ctx.api.listUserSessions(user.username));
+                } catch (error) {
+                  say(errorBanner(describeError(error)));
+                  revoke.disabled = false;
+                }
+              })();
+            });
+            children.push(revoke);
           }
-        })();
+          list.append(h("div", { class: "session-item" }, ...children));
+        }
+        sessionsPanel.append(list);
+      };
+      const loadSessions = async (): Promise<void> => {
+        try {
+          paintSessions(await ctx.api.listUserSessions(user.username));
+          sessionsLoaded = true;
+        } catch (error) {
+          say(errorBanner(describeError(error)));
+        }
+      };
+      sessionsToggle.addEventListener("click", () => {
+        sessionsOpen = !sessionsOpen;
+        sessionsRow.hidden = !sessionsOpen;
+        syncSessionsToggle();
+        if (sessionsOpen && !sessionsLoaded) void loadSessions();
       });
 
       const fresh = field("reset-password", "password", `New password for ${user.username}`, "new-password");
@@ -197,7 +283,7 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
         })();
       });
 
-      const actions = h("div", { class: "user-actions" }, toggle, resetForm);
+      const actions = h("div", { class: "user-actions" }, toggle, sessionsToggle, resetForm);
       tbody.append(
         h(
           "tr",
@@ -209,6 +295,7 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
           h("td", {}, user.created),
           h("td", {}, actions),
         ),
+        sessionsRow,
       );
     }
   };

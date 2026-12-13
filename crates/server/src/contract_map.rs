@@ -66,4 +66,14 @@ pub(crate) const CONTRACT_MAP: &[(&str, &str, &str)] = &[
         "/api/v1/admin/users/{username}/password",
         "admin_users_contract",
     ),
+    (
+        "get",
+        "/api/v1/admin/users/{username}/sessions",
+        "admin_user_sessions_contract",
+    ),
+    (
+        "delete",
+        "/api/v1/admin/users/{username}/sessions/{prefix}",
+        "admin_user_sessions_contract",
+    ),
 ];
