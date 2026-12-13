@@ -68,4 +68,27 @@ impl Db {
             .await
             .map_err(db_err)
     }
+    /// Delete outbox rows older than `older_than_days` that are safe to
+    /// drop, and return the number deleted. Webhooks are off, so
+    /// retention is purely age-based. Keep-rules: a row is deleted only
+    /// when its `created_at` is older than the cutoff and its
+    /// `id < (SELECT MAX(id))` (the newest row always survives, so
+    /// max-id SSE cursors never move backwards and stale cursors keep
+    /// working) and `claim IS NULL` (a claimed in-flight row is never
+    /// touched; with webhooks on ice, claimed rows only ever come from
+    /// a future relay — leave them). On an empty table `MAX(id)` is
+    /// NULL, so nothing matches and 0 is returned.
+    pub async fn prune_outbox(&self, older_than_days: u32) -> Result<u64, StorageError> {
+        let res = sqlx::query(
+            "DELETE FROM outbox
+             WHERE datetime(created_at) < datetime('now', '-' || ? || ' days')
+               AND id < (SELECT MAX(id) FROM outbox)
+               AND claim IS NULL",
+        )
+        .bind(i64::from(older_than_days))
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(res.rows_affected())
+    }
 }

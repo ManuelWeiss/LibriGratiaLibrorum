@@ -34,6 +34,12 @@ pub struct AppConfig {
     /// Explicit, loud opt-in for Basic-over-HTTP on a trusted LAN. Default off.
     #[serde(default)]
     pub allow_basic_over_http_lan: bool,
+    /// Outbox retention in days: rows older than this are pruned by the
+    /// background worker. Webhooks are off, so retention is purely
+    /// age-based; the newest row and any claimed (in-flight) row are
+    /// always kept (see `Db::prune_outbox`).
+    #[serde(default = "default_outbox_retention_days")]
+    pub outbox_retention_days: u32,
 }
 
 fn default_bind() -> String {
@@ -44,6 +50,9 @@ fn default_data_dir() -> PathBuf {
 }
 fn default_true() -> bool {
     true
+}
+fn default_outbox_retention_days() -> u32 {
+    30
 }
 
 impl Default for AppConfig {
@@ -57,6 +66,7 @@ impl Default for AppConfig {
             base_url: None,
             https_enforced: true,
             allow_basic_over_http_lan: false,
+            outbox_retention_days: default_outbox_retention_days(),
         }
     }
 }
@@ -80,6 +90,12 @@ impl AppConfig {
         }
         if let Ok(v) = std::env::var("LGL_READER_BASE_URL") {
             cfg.reader_base_url = Some(v);
+        }
+        if let Ok(v) = std::env::var("LGL_OUTBOX_RETENTION_DAYS") {
+            cfg.outbox_retention_days = v
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("LGL_OUTBOX_RETENTION_DAYS: {e}"))?;
         }
         Ok(cfg)
     }

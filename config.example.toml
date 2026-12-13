@@ -1,5 +1,6 @@
 # Libri gratia librorum example config. Copy to config.toml and adjust.
-# Env overrides: LGL_BIND_ADDR, LGL_DATA_DIR, LGL_BASE_URL, LGL_READER_BASE_URL.
+# Env overrides: LGL_BIND_ADDR, LGL_DATA_DIR, LGL_BASE_URL, LGL_READER_BASE_URL,
+# LGL_OUTBOX_RETENTION_DAYS.
 
 # Loopback by default. Expose via reverse proxy or explicit Docker -p.
 bind_addr = "127.0.0.1:8080"
@@ -24,3 +25,11 @@ https_enforced = true
 # requires https_enforced=false"). Only enable both-off on a trusted
 # LAN; never expose such an instance to the internet.
 allow_basic_over_http_lan = false
+
+# Outbox retention: every state change writes an outbox row and nothing
+# deletes them, so unbounded growth needs bounding. Rows older than this
+# many days are pruned by the background worker at most once an hour.
+# The newest row is always kept (max-id SSE cursors stay valid) and
+# claimed (in-flight) rows are never touched; with webhooks off,
+# retention is purely age-based. Env override: LGL_OUTBOX_RETENTION_DAYS.
+outbox_retention_days = 30

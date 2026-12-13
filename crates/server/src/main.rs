@@ -222,7 +222,7 @@ async fn main() -> anyhow::Result<()> {
     // so in-process test fixtures never run a claim loop against
     // their scratch DB. No graceful-shutdown wiring (see
     // `crate::worker`): the task runs until process exit.
-    let _worker = worker::spawn_worker(db, cfg.data_dir.clone());
+    let _worker = worker::spawn_worker(db, cfg.data_dir.clone(), cfg.outbox_retention_days);
     let router = app::build_router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
