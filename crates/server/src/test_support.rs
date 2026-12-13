@@ -166,11 +166,23 @@ pub(crate) fn temp_app() -> (tempfile::TempDir, Router) {
 }
 
 pub(crate) async fn db_app(https_enforced: bool) -> (tempfile::TempDir, lgl_storage::Db, Router) {
+    db_app_with_roots(https_enforced, vec![]).await
+}
+
+pub(crate) async fn db_app_with_roots(
+    https_enforced: bool,
+    allowed_roots: Vec<std::path::PathBuf>,
+) -> (tempfile::TempDir, lgl_storage::Db, Router) {
     let dir = tempfile::tempdir().unwrap();
     let db = lgl_storage::Db::open(&dir.path().join("db.sqlite"))
         .await
         .unwrap();
-    let state = AppState::with_db(dir.path().to_path_buf(), db.clone(), https_enforced);
+    let state = AppState::with_db_roots(
+        dir.path().to_path_buf(),
+        db.clone(),
+        https_enforced,
+        allowed_roots,
+    );
     let app = build_router(state);
     let app = app.layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
     (dir, db, app)
