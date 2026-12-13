@@ -35,18 +35,30 @@ use crate::users::require_admin;
 const JOB_LIST_LIMIT: i64 = 100;
 
 /// Parse the payload summary exposed as `JobDto::summary`: the
-/// collection name for scan jobs, `None` for everything else (missing,
-/// undecodable, or non-string payload). Deliberately never falls back
+/// collection name for scan jobs, a human-readable move summary for
+/// `move_files` jobs (mode, destination, book count — the per-file
+/// outcome of a failed move lands in the job's `error`, visible in
+/// the same DTO), `None` for everything else (missing, undecodable,
+/// or non-string payload). Deliberately never falls back
 /// to the raw `payload_json` (see `dto_jobs` module docs).
 fn job_summary(kind: &str, payload_json: &str) -> Option<String> {
-    if kind != "scan_collection" {
-        return None;
-    }
     let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
-    value
-        .get("collection")
-        .and_then(|c| c.as_str())
-        .map(str::to_string)
+    match kind {
+        "scan_collection" => value
+            .get("collection")
+            .and_then(|c| c.as_str())
+            .map(str::to_string),
+        "move_files" => {
+            let mode = value.get("mode").and_then(|m| m.as_str())?;
+            let dest = value.get("dest_collection").and_then(|c| c.as_str())?;
+            let n = value
+                .get("book_uuids")
+                .and_then(|b| b.as_array())
+                .map_or(0, Vec::len);
+            Some(format!("move {mode} -> {dest} ({n} book(s))"))
+        }
+        _ => None,
+    }
 }
 
 fn job_dto(row: &lgl_storage::JobRow) -> JobDto {

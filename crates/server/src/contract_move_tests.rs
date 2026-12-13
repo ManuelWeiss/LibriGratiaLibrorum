@@ -66,7 +66,11 @@ async fn move_contract() {
         "not_editable",
     )
     .await;
-    // Unknown modes are answered with the roadmap (never queued).
+    // Physical/copy into the readonly destination of this fixture
+    // are the generic 422 (managed-placement rules — the fixture's
+    // collections are readonly, see `physical_tests` for the
+    // managed happy paths); unknown modes are answered with the
+    // roadmap (never queued).
     send_json_problem(
         &spec,
         fx.app.clone(),
@@ -75,7 +79,7 @@ async fn move_contract() {
         Some(&fx.alice_cookie),
         &serde_json::json!({"book_uuids": [fx.joiner_uuid], "dest_collection": "dst", "mode": "physical"}),
         StatusCode::UNPROCESSABLE_ENTITY,
-        "not_yet_supported",
+        "not_editable",
     )
     .await;
     send_json_problem(
@@ -85,6 +89,17 @@ async fn move_contract() {
         "/api/v1/books/move",
         Some(&fx.alice_cookie),
         &serde_json::json!({"book_uuids": [fx.joiner_uuid], "dest_collection": "dst", "mode": "copy"}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "not_editable",
+    )
+    .await;
+    send_json_problem(
+        &spec,
+        fx.app.clone(),
+        "POST",
+        "/api/v1/books/move",
+        Some(&fx.alice_cookie),
+        &serde_json::json!({"book_uuids": [fx.joiner_uuid], "dest_collection": "dst", "mode": "explode"}),
         StatusCode::UNPROCESSABLE_ENTITY,
         "not_yet_supported",
     )
