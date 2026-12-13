@@ -1,6 +1,7 @@
 mod app;
 mod auth;
 mod book_detail;
+mod book_move;
 mod books;
 mod bulk_edit;
 mod channel_stream;
@@ -42,6 +43,7 @@ mod shelf_books;
 mod shelves;
 mod split;
 mod state;
+mod transfer;
 mod users;
 mod worker;
 
@@ -111,6 +113,8 @@ mod contract_media_tests;
 #[cfg(test)]
 mod contract_merge_tests;
 #[cfg(test)]
+mod contract_move_tests;
+#[cfg(test)]
 mod contract_negative_tests;
 #[cfg(test)]
 mod contract_notfound_tests;
@@ -169,6 +173,8 @@ mod split_tests;
 #[cfg(test)]
 mod sse_tests;
 #[cfg(test)]
+mod transfer_tests;
+#[cfg(test)]
 mod users_tests;
 #[cfg(test)]
 mod worker_tests;
@@ -217,7 +223,7 @@ async fn main() -> anyhow::Result<()> {
         cfg.allow_basic_over_http_lan,
         cfg.allowed_roots.clone(),
     );
-    // Background worker (scan_collection + reindex). Spawned only
+    // Background worker (scan_collection + reindex + move_files). Spawned only
     // here, at real server startup — not in `AppState` construction,
     // so in-process test fixtures never run a claim loop against
     // their scratch DB. No graceful-shutdown wiring (see

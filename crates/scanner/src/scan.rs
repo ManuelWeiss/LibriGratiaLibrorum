@@ -97,6 +97,18 @@ async fn run_scan(
         existing.by_norm.insert(row.rel_path_norm.clone(), row.id);
         existing.by_raw.insert(row.rel_path_raw.clone(), row);
     }
+    // Reference-transfer markers (plan §2.2): bytes transferred OUT of
+    // this collection still sit under its root and must never
+    // resurrect as a fresh book here. Suppression is by exact path +
+    // full hash, checked after the candidate is parsed (the hash is
+    // needed to tell "still the transferred bytes" from a different
+    // file written to the same path since).
+    let marks: std::collections::HashSet<(String, String)> = db
+        .list_transferred_marks(coll.id)
+        .await?
+        .into_iter()
+        .map(|m| (m.rel_path_raw, m.content_hash))
+        .collect();
 
     // Every persist below lands in one transaction together with its
     // outbox events; a crash before commit leaves no partial state.
@@ -153,7 +165,17 @@ async fn run_scan(
                     }
                 };
                 match parse_new(fs, cand, &fp, opts, &mut rep).await? {
-                    Some(p) => fresh.push(p),
+                    Some(p) => {
+                        // Transferred away from this collection, still
+                        // on disk: never re-add it here (the row now
+                        // fronts these bytes under the destination).
+                        // Different bytes at the same path fall through
+                        // and scan as a new file, as usual.
+                        if marks.contains(&(p.raw.clone(), p.content_hash.clone())) {
+                            continue;
+                        }
+                        fresh.push(p);
+                    }
                     None => {
                         // Parse failed or deferred: leave untracked so the
                         // next scan retries. Not counted as seen.

@@ -258,6 +258,42 @@ pub(crate) async fn find_present_by_hash_on(
     .map_err(db_err)
 }
 
+/// Shared `Db`/`Tx` implementation of the path lookups the transfer
+/// resolver uses (dest-side row at the alias path). Raw lookup first
+/// (every row in the collection is keyed by raw); the norm lookup
+/// catches an NFC-colliding alias the raw lookup misses.
+pub(crate) async fn file_at_path_on(
+    ex: &mut sqlx::sqlite::SqliteConnection,
+    collection_id: i64,
+    raw: &str,
+) -> Result<Option<BookFileRow>, StorageError> {
+    sqlx::query_as::<_, BookFileRow>(
+        "SELECT * FROM book_files WHERE collection_id = ? AND rel_path_raw = ?",
+    )
+    .bind(collection_id)
+    .bind(raw)
+    .fetch_optional(&mut *ex)
+    .await
+    .map_err(db_err)
+}
+
+/// Shared `Db`/`Tx` implementation of the norm path lookup (see
+/// [`file_at_path_on`]).
+pub(crate) async fn file_at_norm_on(
+    ex: &mut sqlx::sqlite::SqliteConnection,
+    collection_id: i64,
+    norm: &str,
+) -> Result<Option<BookFileRow>, StorageError> {
+    sqlx::query_as::<_, BookFileRow>(
+        "SELECT * FROM book_files WHERE collection_id = ? AND rel_path_norm = ?",
+    )
+    .bind(collection_id)
+    .bind(norm)
+    .fetch_optional(&mut *ex)
+    .await
+    .map_err(db_err)
+}
+
 /// Shared `Db`/`Tx` implementation of `touch_file`.
 pub(crate) async fn touch_file_on(
     ex: &mut sqlx::sqlite::SqliteConnection,

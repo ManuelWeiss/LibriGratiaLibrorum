@@ -33,6 +33,7 @@ mod tx;
 mod tx_books;
 mod tx_files;
 mod tx_lifecycle;
+mod tx_move;
 mod users;
 mod visible;
 
@@ -41,13 +42,15 @@ pub use error::{StorageError, new_uuid};
 pub use fts::fts_escape;
 pub use helpers::{
     check_json_blob, progress_file_refs, provenance_with_merged_from, provenance_with_merged_into,
+    transferred_from_with,
 };
 pub use rows::{
     BookAssetRow, BookFileRow, BookRow, CollectionRow, DuplicateFileRow, DuplicateGroup,
-    FacetCount, FieldDefinitionRow, FieldValueRow, JobRow, MemberRow, MergeResolved, MissingRow,
-    OutboxRow, SearchFacets, SearchHit, SearchRow, SessionRow, ShelfBookAdd, ShelfBookRow,
-    ShelfRow, ShelfWithCount, TokenRow, UserBookStateRow, UserRow, VisibleBookFileRow,
-    VisibleBookRow, VisibleCollection, VisibleCoverRow, VisibleDownloadRow,
+    FacetCount, FieldDefinitionRow, FieldValueRow, FileJoin, FileMove, JobRow, MemberRow,
+    MergeResolved, MissingRow, OutboxRow, SearchFacets, SearchHit, SearchRow, SessionRow,
+    ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, TokenRow, TransferredMark,
+    UserBookStateRow, UserRow, VisibleBookFileRow, VisibleBookRow, VisibleCollection,
+    VisibleCoverRow, VisibleDownloadRow,
 };
 pub use tx::Tx;
 

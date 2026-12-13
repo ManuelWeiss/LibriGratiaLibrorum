@@ -15,6 +15,7 @@ use utoipa::OpenApi;
 
 use crate::auth::{login, logout, me};
 use crate::book_detail::book_detail;
+use crate::book_move::move_books;
 use crate::books::list_books;
 use crate::bulk_edit::bulk_edit_book;
 use crate::collections::{create_collection, delete_collection, list_collections};
@@ -114,6 +115,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/books/merge",
             post(merge_books).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/move",
+            post(move_books).fallback(method_not_allowed),
         )
         .route(
             "/api/v1/books/{uuid}/split",
