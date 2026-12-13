@@ -36,7 +36,8 @@ use crate::shelves::{create_shelf, delete_shelf, get_shelf, list_shelves};
 use crate::split::split_book;
 use crate::state::AppState;
 use crate::users::{
-    create_admin_user, list_admin_users, patch_admin_user, reset_admin_user_password,
+    create_admin_user, list_admin_user_sessions, list_admin_users, patch_admin_user,
+    reset_admin_user_password, revoke_admin_user_session,
 };
 
 async fn openapi_json() -> Response {
@@ -181,6 +182,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/users/{username}/password",
             post(reset_admin_user_password).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/admin/users/{username}/sessions",
+            get(list_admin_user_sessions).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/admin/users/{username}/sessions/{prefix}",
+            delete(revoke_admin_user_session).fallback(method_not_allowed),
         )
         .fallback(crate::frontend::fallback)
         .with_state(state)

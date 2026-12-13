@@ -23,6 +23,31 @@ import {
   UnauthorizedError,
 } from "./api_errors.js";
 import { guards } from "./api_guards.js";
+import { isNullableString, isRecord, isString } from "./api_primitives.js";
+
+/**
+ * One row of a user's session list. Mirrors the server DTO: only the
+ * non-secret identification fields cross the wire (the 12-char
+ * `prefix`, `user_agent`, and the expiries) — never the session id
+ * hash or secret, which are the credential itself. Revocation is
+ * keyed by `prefix`, so no secret is ever needed client-side.
+ */
+export interface AdminSessionDto {
+  prefix: string | null;
+  user_agent: string | null;
+  expires_at: string;
+  absolute_expires_at: string | null;
+}
+
+function isAdminSessionDto(value: unknown): value is AdminSessionDto {
+  return (
+    isRecord(value) &&
+    isNullableString(value["prefix"]) &&
+    isNullableString(value["user_agent"]) &&
+    isString(value["expires_at"]) &&
+    isNullableString(value["absolute_expires_at"])
+  );
+}
 
 /** Called on any 401 so the app can send the user to /login. */
 export interface ApiClientHooks {
@@ -104,6 +129,8 @@ export interface Api {
   createUser(username: string, password: string, displayName: string | null, admin: boolean): Promise<AdminUserDto>;
   setUserDisabled(username: string, disabled: boolean): Promise<AdminUserDto>;
   resetUserPassword(username: string, password: string): Promise<void>;
+  listUserSessions(username: string): Promise<AdminSessionDto[]>;
+  revokeUserSession(username: string, prefix: string): Promise<void>;
 }
 
 export function createApi(hooks: ApiClientHooks = {}): Api {
@@ -207,6 +234,22 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         hooks,
         `/api/v1/admin/users/${encodeURIComponent(username)}/password`,
         { method: "POST", body: JSON.stringify({ password }) },
+        () => true,
+        "$",
+      );
+    },
+    listUserSessions: (username) =>
+      json(
+        `/api/v1/admin/users/${encodeURIComponent(username)}/sessions`,
+        { method: "GET" },
+        (value): value is AdminSessionDto[] => Array.isArray(value) && value.every(isAdminSessionDto),
+        "$",
+      ),
+    revokeUserSession: async (username, prefix) => {
+      await requestJson(
+        hooks,
+        `/api/v1/admin/users/${encodeURIComponent(username)}/sessions/${encodeURIComponent(prefix)}`,
+        { method: "DELETE" },
         () => true,
         "$",
       );

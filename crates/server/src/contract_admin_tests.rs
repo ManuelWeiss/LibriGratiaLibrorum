@@ -288,6 +288,27 @@ async fn admin_users_contract() {
     assert_eq!(s, StatusCode::OK, "new password login");
 }
 
+/// Slice-1 hash-leak scan, sharpened for sessions: a session secret
+/// and its stored id hash are both 64 lowercase hex chars, while the
+/// only hex that may cross the wire is the 12-char `prefix`. Any run
+/// of more than 16 lowercase hex chars in a response body is therefore
+/// a leaked secret, regardless of field name.
+fn assert_no_hex_secret(text: &[u8], where_: &str) {
+    let body = String::from_utf8_lossy(text);
+    let mut run = 0usize;
+    for ch in body.chars() {
+        if ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase() {
+            run += 1;
+            assert!(
+                run <= 16,
+                "{where_} contains a >16-char hex run (leaked secret?): {body}"
+            );
+        } else {
+            run = 0;
+        }
+    }
+}
+
 fn uri_declared(_method: &str, uri: &str) -> &'static str {
     match uri {
         "/api/v1/admin/users" => "/api/v1/admin/users",
@@ -520,4 +541,210 @@ async fn admin_users_validation_contract() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let v = assert_problem(&spec, &h, &b, s);
     assert_eq!(v["title"], "unauthenticated");
+}
+
+#[tokio::test]
+async fn admin_user_sessions_contract() {
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let (admin_headers, _) = login_ok(fx.app.clone(), "admin", "admin-password-123").await;
+    let admin_cookie = cookie_from(&admin_headers);
+    const LIST: &str = "/api/v1/admin/users/{username}/sessions";
+    const REVOKE: &str = "/api/v1/admin/users/{username}/sessions/{prefix}";
+
+    // Logged-out is the identical 401, non-admin is 403, on both routes.
+    for (method, uri, declared) in [
+        ("GET", "/api/v1/admin/users/alice/sessions", LIST),
+        (
+            "DELETE",
+            "/api/v1/admin/users/alice/sessions/0123456789ab",
+            REVOKE,
+        ),
+    ] {
+        let (s, h, b) = send(fx.app.clone(), method, uri, None, None, None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        let v = assert_problem(&spec, &h, &b, s);
+        assert_eq!(v["title"], "unauthenticated");
+        assert_declared_status(&spec, &method.to_lowercase(), declared, s);
+        let (s, h, b) = send(
+            fx.app.clone(),
+            method,
+            uri,
+            Some(&fx.alice_cookie),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}");
+        let v = assert_problem(&spec, &h, &b, s);
+        assert_eq!(v["title"], "forbidden");
+        assert_declared_status(&spec, &method.to_lowercase(), declared, s);
+    }
+
+    // Ground truth from storage: alice has exactly the session her
+    // fixture login created. The wire shape must mirror it field for
+    // field — and must not contain its id hash or her cookie secret.
+    let alice = fx.db.get_user_by_name("alice").await.unwrap();
+    let db_rows = fx.db.list_user_sessions(alice.id).await.unwrap();
+    assert_eq!(db_rows.len(), 1, "fixture login mints one session");
+    let alice_secret = fx
+        .alice_cookie
+        .split_once('=')
+        .map(|(_, v)| v)
+        .unwrap_or("");
+    assert_eq!(alice_secret.len(), 64, "session secret is 64 hex chars");
+
+    let (status, headers, body) = get_with_cookie(
+        fx.app.clone(),
+        "/api/v1/admin/users/alice/sessions",
+        Some(&admin_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", LIST, status, &body);
+    assert_no_hash(&body, "GET sessions");
+    assert_no_hex_secret(&body, "GET sessions");
+    assert_security_headers(&headers);
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        !text.contains(&db_rows[0].id),
+        "id hash must not cross the wire: {text}"
+    );
+    assert!(
+        !text.contains(alice_secret),
+        "cookie secret must not cross the wire: {text}"
+    );
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let items = v.as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    let mut keys: Vec<&str> = item
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["absolute_expires_at", "expires_at", "prefix", "user_agent"],
+        "exactly the four non-secret fields, no id/secret key"
+    );
+    assert_eq!(item["prefix"], db_rows[0].prefix.clone().unwrap());
+    assert_eq!(item["prefix"].as_str().unwrap().len(), 12);
+    assert_eq!(item["expires_at"], db_rows[0].expires_at);
+    assert_eq!(
+        item["absolute_expires_at"],
+        db_rows[0]
+            .absolute_expires_at
+            .clone()
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null)
+    );
+    assert_eq!(
+        item["user_agent"],
+        db_rows[0]
+            .user_agent
+            .clone()
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null)
+    );
+    let prefix = item["prefix"].as_str().unwrap().to_string();
+
+    // Unknown username: identical 404 on both routes.
+    for (method, uri, declared) in [
+        ("GET", "/api/v1/admin/users/ghost/sessions", LIST),
+        (
+            "DELETE",
+            "/api/v1/admin/users/ghost/sessions/0123456789ab",
+            REVOKE,
+        ),
+    ] {
+        let (s, h, b) = send(fx.app.clone(), method, uri, Some(&admin_cookie), None, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{method} {uri}");
+        let v = assert_problem(&spec, &h, &b, s);
+        assert_eq!(v["title"], "not_found");
+        assert_declared_status(&spec, &method.to_lowercase(), declared, s);
+    }
+
+    // Revoking an unknown prefix: 204, empty body, alice's session
+    // untouched (idempotence — share-remove precedent).
+    let (s, _, b) = send(
+        fx.app.clone(),
+        "DELETE",
+        "/api/v1/admin/users/alice/sessions/000000000000",
+        Some(&admin_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_declared_status(&spec, "delete", REVOKE, s);
+    assert!(b.is_empty());
+    let (s, _, _) =
+        get_with_cookie(fx.app.clone(), "/api/v1/auth/me", Some(&fx.alice_cookie)).await;
+    assert_eq!(s, StatusCode::OK, "unknown-prefix revoke must be a no-op");
+
+    // Overlong prefix (129 chars) is 400 invalid_input, not a revoke.
+    let long = "a".repeat(129);
+    let uri = format!("/api/v1/admin/users/alice/sessions/{long}");
+    let (s, h, b) = send(
+        fx.app.clone(),
+        "DELETE",
+        &uri,
+        Some(&admin_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "invalid_input");
+    assert_declared_status(&spec, "delete", REVOKE, s);
+
+    // Real revoke by prefix: 204, alice's cookie dies (401), the list
+    // is empty, and repeating the revoke is still 204.
+    let uri = format!("/api/v1/admin/users/alice/sessions/{prefix}");
+    let (s, _, b) = send(
+        fx.app.clone(),
+        "DELETE",
+        &uri,
+        Some(&admin_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_declared_status(&spec, "delete", REVOKE, s);
+    assert!(b.is_empty());
+    let (s, h, b) =
+        get_with_cookie(fx.app.clone(), "/api/v1/auth/me", Some(&fx.alice_cookie)).await;
+    assert_eq!(
+        s,
+        StatusCode::UNAUTHORIZED,
+        "revoked session cookie must die"
+    );
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "unauthenticated");
+    let (s, _, b) = send(
+        fx.app.clone(),
+        "DELETE",
+        &uri,
+        Some(&admin_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "revoke is idempotent");
+    assert!(b.is_empty());
+    let (status, _, body) = get_with_cookie(
+        fx.app.clone(),
+        "/api/v1/admin/users/alice/sessions",
+        Some(&admin_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", LIST, status, &body);
+    assert_no_hex_secret(&body, "GET sessions after revoke");
+    assert_eq!(body, b"[]");
 }
