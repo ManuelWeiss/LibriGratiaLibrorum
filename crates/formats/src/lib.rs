@@ -56,6 +56,11 @@ pub struct ParseLimits {
     pub max_image_pixels: u64,
     pub max_image_edge: u32,
     pub max_field_len: usize,
+    /// Sanitized HTML descriptions are exempt from the tightened
+    /// plain-text cap: blurbs are a different shape (allowlisted
+    /// markup) and legitimately run longer than titles/authors.
+    /// All other fields use `max_field_len` (8192).
+    pub max_description_len: usize,
     pub max_buffered_bytes: u64,
     pub per_file_timeout_secs: u64,
     pub max_entries: u32,
@@ -73,7 +78,8 @@ impl Default for ParseLimits {
             max_xml_depth: 100,
             max_image_pixels: 50_000_000,
             max_image_edge: 20_000,
-            max_field_len: 65_536,
+            max_field_len: 8_192,
+            max_description_len: 65_536,
             max_buffered_bytes: 256_000_000,
             per_file_timeout_secs: 30,
             max_entries: 10_000,
@@ -234,7 +240,8 @@ mod xml;
 
 pub use epub::EpubHandler;
 pub use mobi::MobiHandler;
-pub(crate) use xml::{Deadline, check_xml_bytes, clean_description};
+pub use xml::clean_description;
+pub(crate) use xml::{Deadline, check_xml_bytes};
 
 #[cfg(test)]
 mod epub_tests;

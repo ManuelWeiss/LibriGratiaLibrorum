@@ -100,7 +100,14 @@ pub(crate) fn parse_opf(
                 if !stack.iter().any(|s| s == "metadata") {
                     in_metadata = false;
                 }
-                let t = truncate_field(text.trim(), limits.max_field_len);
+                // Descriptions are exempt from the tightened plain-text
+                // cap (see `ParseLimits::max_description_len`).
+                let cap = if name.as_str() == "description" {
+                    limits.max_description_len
+                } else {
+                    limits.max_field_len
+                };
+                let t = truncate_field(text.trim(), cap);
                 match name.as_str() {
                     "title" if data.title.is_none() && !t.is_empty() => {
                         data.title = Some(t);

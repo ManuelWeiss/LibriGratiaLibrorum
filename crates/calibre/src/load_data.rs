@@ -1,6 +1,7 @@
 use super::load::load_linked_names;
 use super::load_custom::load_custom_columns;
 use super::norms::{CalibreBook, CalibreData, nfc, table_columns, table_exists};
+use lgl_formats::{ParseLimits, clean_description, clean_text_field};
 use sqlx::{Row, SqlitePool};
 
 pub(crate) async fn load_calibre_data(
@@ -71,12 +72,21 @@ pub(crate) async fn load_calibre_data(
                 None
             }
         };
-        let languages = get_str("languages").or_else(|| get_str("language"));
+        let limits = ParseLimits::default();
+        // Single EPUB boundary (fuzz-leftovers S1): title/sort/pubdate/
+        // language go through `clean_text_field` (strip controls +
+        // truncate), never stored raw. `path`/`locked_json` stay raw:
+        // they are matching/lock keys, not stored metadata.
+        let clean_field = |v: Option<String>| {
+            v.as_deref()
+                .and_then(|s| clean_text_field(s, limits.max_field_len))
+        };
+        let languages = clean_field(get_str("languages").or_else(|| get_str("language")));
         data.books.push(CalibreBook {
             id,
-            title: get_str("title"),
-            sort: get_str("sort"),
-            pubdate: get_str("pubdate"),
+            title: clean_field(get_str("title")),
+            sort: clean_field(get_str("sort")),
+            pubdate: clean_field(get_str("pubdate")),
             series_index: get_num("series_index"),
             languages,
             rating_raw: get_num("rating"),
@@ -114,18 +124,19 @@ pub(crate) async fn load_calibre_data(
                 .fetch_all(pool)
                 .await
                 .map_err(|e| anyhow::anyhow!("reading calibre identifiers: {e}"))?;
+            let limits = ParseLimits::default();
             for r in &rows {
                 let book: Option<i64> = r.try_get("book").ok();
                 let scheme: Option<String> = r.try_get("type").ok();
                 let value: Option<String> = r.try_get("val").ok();
                 if let (Some(book), Some(scheme), Some(value)) = (book, scheme, value)
-                    && !scheme.trim().is_empty()
-                    && !value.trim().is_empty()
+                    && let Some(scheme) = clean_text_field(&scheme, 128)
+                    && let Some(value) = clean_text_field(&value, limits.max_field_len)
                 {
                     data.identifiers
                         .entry(book)
                         .or_default()
-                        .push((scheme.trim().to_string(), value.trim().to_string()));
+                        .push((scheme, value));
                 }
             }
         }
@@ -145,14 +156,15 @@ pub(crate) async fn load_calibre_data(
                 .fetch_all(pool)
                 .await
                 .map_err(|e| anyhow::anyhow!("reading calibre comments: {e}"))?;
+            let limits = ParseLimits::default();
             for r in &rows {
                 let book: Option<i64> = r.try_get("book").ok();
                 let text: Option<String> = r.try_get("text").ok();
                 if let (Some(book), Some(text)) = (book, text)
-                    && !text.trim().is_empty()
                     && !data.comments.contains_key(&book)
+                    && let Some(cleaned) = clean_description(&text, limits.max_description_len)
                 {
-                    data.comments.insert(book, text);
+                    data.comments.insert(book, cleaned);
                 }
             }
         }

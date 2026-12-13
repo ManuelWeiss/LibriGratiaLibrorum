@@ -130,9 +130,9 @@ async fn negative_shapes_return_problem_json() {
             "{label}: never HTML"
         );
     }
-    // Oversized field (> formats ParseLimits max_field_len 65536) is
-    // 400, not truncation nor 500.
-    let huge = "x".repeat(65_537);
+    // Oversized field (> formats ParseLimits max_field_len 8192,
+    // owner-ordered tightening) is 400, not truncation nor 500.
+    let huge = "x".repeat(8_193);
     let body = serde_json::json!({"title": huge}).to_string();
     let (s, h, b) = send(
         fx.app.clone(),

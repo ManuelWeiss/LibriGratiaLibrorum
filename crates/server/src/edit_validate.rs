@@ -56,6 +56,10 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
         return Err(invalid());
     }
     let max = lgl_formats::ParseLimits::default().max_field_len;
+    // Descriptions are exempt from the tightened plain-text cap (see
+    // `ParseLimits::max_description_len`): sanitized HTML blurbs are a
+    // different shape than titles/authors.
+    let max_desc = lgl_formats::ParseLimits::default().max_description_len;
     // Wimpy bug class (fuzz-api-2): blank, whitespace-only and
     // control-only values must never become truthy stored text.
     // This closure is the single server-side text check for the
@@ -81,11 +85,15 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
         &patch.publisher,
         &patch.pubdate,
         &patch.language,
-        &patch.description,
     ] {
         if let Some(Some(s)) = value {
             check_str(s)?;
         }
+    }
+    if let Some(Some(s)) = &patch.description
+        && (s.len() > max_desc || s.trim().is_empty() || s.chars().any(char::is_control))
+    {
+        return Err(invalid());
     }
     if let Some(Some(idx)) = patch.series_index
         && !idx.is_finite()
