@@ -190,6 +190,11 @@ export interface SplitResponse {
   file_ids: number[];
 }
 
+export interface MoveResponse {
+  job_id: number;
+  state: string;
+}
+
 export interface JobDto {
   id: number;
   kind: string;
