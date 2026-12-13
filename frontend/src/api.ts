@@ -11,6 +11,7 @@
 // working unchanged through these re-exports.
 
 export type {
+  AdminUserDto,
   BookDetailDto,
   BookDto,
   BookFileDto,

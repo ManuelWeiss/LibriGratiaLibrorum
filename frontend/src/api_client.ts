@@ -2,6 +2,7 @@
 // Response shapes live in `api_dto.ts`, validators in `api_guards.ts`.
 
 import type {
+  AdminUserDto,
   BookDetailDto,
   BookListResponse,
   CollectionDto,
@@ -99,6 +100,10 @@ export interface Api {
   listDuplicates(limit: number, offset: number): Promise<DuplicatesResponse>;
   mergeBooks(bookUuids: string[], into?: string): Promise<MergeResponse>;
   splitBook(uuid: string, fileIds: number[]): Promise<SplitResponse>;
+  listUsers(): Promise<AdminUserDto[]>;
+  createUser(username: string, password: string, displayName: string | null, admin: boolean): Promise<AdminUserDto>;
+  setUserDisabled(username: string, disabled: boolean): Promise<AdminUserDto>;
+  resetUserPassword(username: string, password: string): Promise<void>;
 }
 
 export function createApi(hooks: ApiClientHooks = {}): Api {
@@ -174,6 +179,38 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         guards.isSplitResponse,
         "$",
       ),
+    listUsers: () =>
+      json("/api/v1/admin/users", { method: "GET" }, (value): value is AdminUserDto[] => Array.isArray(value) && value.every(guards.isAdminUserDto), "$"),
+    createUser: (username, password, displayName, admin) =>
+      json(
+        "/api/v1/admin/users",
+        {
+          method: "POST",
+          body: JSON.stringify(
+            displayName === null
+              ? { username, password, admin }
+              : { username, password, display_name: displayName, admin },
+          ),
+        },
+        guards.isAdminUserDto,
+        "$",
+      ),
+    setUserDisabled: (username, disabled) =>
+      json(
+        `/api/v1/admin/users/${encodeURIComponent(username)}`,
+        { method: "PATCH", body: JSON.stringify({ disabled }) },
+        guards.isAdminUserDto,
+        "$",
+      ),
+    resetUserPassword: async (username, password) => {
+      await requestJson(
+        hooks,
+        `/api/v1/admin/users/${encodeURIComponent(username)}/password`,
+        { method: "POST", body: JSON.stringify({ password }) },
+        () => true,
+        "$",
+      );
+    },
   };
 }
 

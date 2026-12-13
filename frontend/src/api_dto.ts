@@ -6,6 +6,15 @@ export interface CurrentUser {
   display_name: string | null;
 }
 
+export interface AdminUserDto {
+  uuid: string;
+  username: string;
+  display_name: string | null;
+  role: string;
+  disabled: boolean;
+  created: string;
+}
+
 export interface CollectionDto {
   uuid: string;
   name: string;

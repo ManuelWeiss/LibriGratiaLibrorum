@@ -9,7 +9,7 @@
 use axum::Router;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa::OpenApi;
 
@@ -35,6 +35,9 @@ use crate::shelf_books::{add_shelf_book, add_shelf_books_batch, remove_shelf_boo
 use crate::shelves::{create_shelf, delete_shelf, get_shelf, list_shelves};
 use crate::split::split_book;
 use crate::state::AppState;
+use crate::users::{
+    create_admin_user, list_admin_users, patch_admin_user, reset_admin_user_password,
+};
 
 async fn openapi_json() -> Response {
     let json = ApiDoc::openapi()
@@ -164,6 +167,20 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/events",
             get(events_stream).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/admin/users",
+            get(list_admin_users)
+                .post(create_admin_user)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/admin/users/{username}",
+            patch(patch_admin_user).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/admin/users/{username}/password",
+            post(reset_admin_user_password).fallback(method_not_allowed),
         )
         .fallback(crate::frontend::fallback)
         .with_state(state)
