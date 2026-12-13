@@ -52,6 +52,27 @@ function isAdminSessionDto(value: unknown): value is AdminSessionDto {
 }
 
 /**
+ * Bulk-edit response. Mirrors the server `BulkEditResponse`
+ * (`dto_edit.rs`): `updated` is the number of books the one
+ * all-or-nothing patch was applied to (`uuids`, de-duplicated). The
+ * library bulk-edit UI is the only caller; no other client method
+ * exists for `POST /api/v1/books/bulk-edit` (do not add a second).
+ */
+export interface BulkEditResponse {
+  updated: number;
+  uuids: string[];
+}
+
+function isBulkEditResponse(value: unknown): value is BulkEditResponse {
+  return (
+    isRecord(value) &&
+    typeof value["updated"] === "number" &&
+    Array.isArray(value["uuids"]) &&
+    value["uuids"].every(isString)
+  );
+}
+
+/**
  * Metadata patch (request body for `PATCH /api/v1/books/{uuid}`).
  * Mirrors the server `BookPatch` (`dto_edit.rs`): a key left
  * `undefined` is omitted from the JSON (server leaves the field
@@ -145,6 +166,7 @@ export interface Api {
   listBooks(limit: number, offset: number): Promise<BookListResponse>;
   getBook(uuid: string): Promise<BookDetailDto>;
   patchBook(uuid: string, patch: BookPatch): Promise<BookDetailDto>;
+  bulkEditBook(uuids: string[], patch: BookPatch): Promise<BulkEditResponse>;
   search(q: string, limit: number, offset: number): Promise<SearchResponse>;
   listShelves(): Promise<ShelfDto[]>;
   createShelf(name: string, shared: boolean): Promise<ShelfDto>;
@@ -210,6 +232,13 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         `/api/v1/books/${encodeURIComponent(uuid)}`,
         { method: "PATCH", body: JSON.stringify(patch) },
         guards.isBookDetailDto,
+        "$",
+      ),
+    bulkEditBook: (uuids, patch) =>
+      json(
+        "/api/v1/books/bulk-edit",
+        { method: "POST", body: JSON.stringify({ uuids, patch }) },
+        isBulkEditResponse,
         "$",
       ),
     search: (q, limit, offset) =>
