@@ -229,6 +229,101 @@ async fn outbox_claim_ack() {
     assert!(again.is_empty());
 }
 
+async fn outbox_ids(db: &Db) -> Vec<i64> {
+    sqlx::query_scalar::<_, i64>("SELECT id FROM outbox ORDER BY id")
+        .fetch_all(db.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn prune_empty_table_removes_nothing() {
+    let (_d, db) = test_db().await;
+    assert_eq!(db.prune_outbox(30).await.unwrap(), 0);
+    assert_eq!(db.outbox_max_id().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn prune_respects_age_boundary_and_reports_count() {
+    let (_d, db) = test_db().await;
+    sqlx::query(
+        "INSERT INTO outbox (topic, payload_json, created_at) VALUES
+           ('old', '{}', datetime('now', '-31 days')),
+           ('young', '{}', datetime('now', '-29 days')),
+           ('fresh', '{}', datetime('now'))",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(db.prune_outbox(30).await.unwrap(), 1);
+    let ids = outbox_ids(&db).await;
+    assert_eq!(ids.len(), 2, "old row deleted, young + fresh kept");
+    assert_eq!(db.outbox_max_id().await.unwrap(), *ids.last().unwrap());
+    // Second prune is a no-op for the now-young boundary row.
+    assert_eq!(db.prune_outbox(30).await.unwrap(), 0);
+    assert_eq!(outbox_ids(&db).await, ids);
+}
+
+#[tokio::test]
+async fn prune_keeps_newest_row_even_when_old() {
+    let (_d, db) = test_db().await;
+    // Single old row: it IS the newest, so it must survive.
+    sqlx::query(
+        "INSERT INTO outbox (topic, payload_json, created_at)
+         VALUES ('solo', '{}', datetime('now', '-60 days'))",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let max_before = db.outbox_max_id().await.unwrap();
+    assert_eq!(db.prune_outbox(30).await.unwrap(), 0);
+    assert_eq!(db.outbox_max_id().await.unwrap(), max_before);
+    // Two old rows: the older is pruned, the newest stays.
+    sqlx::query(
+        "INSERT INTO outbox (topic, payload_json, created_at)
+         VALUES ('older', '{}', datetime('now', '-60 days'))",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    // `older` has a larger id than `solo`, so `solo` is now prunable
+    // and `older` becomes the newest.
+    assert_eq!(db.prune_outbox(30).await.unwrap(), 1);
+    let ids = outbox_ids(&db).await;
+    assert_eq!(ids, vec![db.outbox_max_id().await.unwrap()]);
+}
+
+#[tokio::test]
+async fn prune_never_touches_claimed_rows() {
+    let (_d, db) = test_db().await;
+    sqlx::query(
+        "INSERT INTO outbox (topic, payload_json, created_at) VALUES
+           ('old-unclaimed', '{}', datetime('now', '-45 days')),
+           ('old-claimed', '{}', datetime('now', '-45 days')),
+           ('fresh', '{}', datetime('now'))",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE outbox SET claim = 'relay', claimed_until = datetime('now', '+1 hour')
+         WHERE topic = 'old-claimed'",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let ids_before = outbox_ids(&db).await;
+    assert_eq!(db.prune_outbox(30).await.unwrap(), 1);
+    let ids_after = outbox_ids(&db).await;
+    assert_eq!(ids_after.len(), 2);
+    assert!(ids_after.contains(&ids_before[1]), "claimed row kept");
+    assert!(ids_after.contains(&ids_before[2]), "newest row kept");
+    assert!(
+        !ids_after.contains(&ids_before[0]),
+        "unclaimed old row pruned"
+    );
+}
+
 #[tokio::test]
 async fn job_lifecycle() {
     let (_d, db) = test_db().await;
