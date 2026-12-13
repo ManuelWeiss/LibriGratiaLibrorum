@@ -6,10 +6,9 @@ const HEAD_TAIL_PROBE: u64 = 65536;
 const HASH_CHUNK: usize = 1024 * 1024;
 
 /// Cheap change-detection fingerprint: size + blake3(first/last 64 KB).
-pub(crate) fn fingerprint(
-    file: &mut lgl_collfs::OpenedFile,
-    size: u64,
-) -> Result<String, ScanError> {
+/// Public for the move/copy pipeline, which reuses the scanner's own
+/// fingerprint + hash functions instead of re-implementing them.
+pub fn fingerprint(file: &mut lgl_collfs::OpenedFile, size: u64) -> Result<String, ScanError> {
     let mut h = Hasher::new();
     h.update(&size.to_le_bytes());
     let head = size.min(HEAD_TAIL_PROBE);
@@ -31,7 +30,10 @@ pub(crate) fn fingerprint(
 }
 
 /// Full cryptographic content identity, streamed in 1 MB chunks.
-pub(crate) fn full_hash(file: &mut lgl_collfs::OpenedFile) -> Result<String, ScanError> {
+/// Public for the move/copy pipeline (source hash + destination
+/// re-hash after the copy); the callers map its errors instead of
+/// writing a second hash implementation.
+pub fn full_hash(file: &mut lgl_collfs::OpenedFile) -> Result<String, ScanError> {
     file.seek(SeekFrom::Start(0))
         .map_err(|e| ScanError::Io(e.to_string()))?;
     let mut h = Hasher::new();

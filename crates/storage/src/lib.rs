@@ -46,7 +46,7 @@ pub use helpers::{
 };
 pub use rows::{
     BookAssetRow, BookFileRow, BookRow, CollectionRow, DuplicateFileRow, DuplicateGroup,
-    FacetCount, FieldDefinitionRow, FieldValueRow, FileJoin, FileMove, JobRow, MemberRow,
+    FacetCount, FieldDefinitionRow, FieldValueRow, FileCopy, FileJoin, FileMove, JobRow, MemberRow,
     MergeResolved, MissingRow, OutboxRow, SearchFacets, SearchHit, SearchRow, SessionRow,
     ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, TokenRow, TransferredMark,
     UserBookStateRow, UserRow, VisibleBookFileRow, VisibleBookRow, VisibleCollection,
