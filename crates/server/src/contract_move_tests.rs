@@ -90,13 +90,15 @@ async fn move_contract() {
     )
     .await;
     // Invisible books and nonexistent books are the identical 404.
+    // The Mover book already lives in `dst` (which bob reads), so it
+    // is *visible* to bob here; probe with Joiner (still src-only).
     send_json_problem(
         &spec,
         fx.app.clone(),
         "POST",
         "/api/v1/books/move",
         Some(&fx.bob_cookie),
-        &serde_json::json!({"book_uuids": [fx.mover_uuid], "dest_collection": "dst", "mode": "transfer"}),
+        &serde_json::json!({"book_uuids": [fx.joiner_uuid], "dest_collection": "dst", "mode": "transfer"}),
         StatusCode::NOT_FOUND,
         "not_found",
     )
