@@ -34,6 +34,17 @@ pub(crate) async fn detail_response(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    // Same write check the single-edit PATCH handler runs
+    // (`load_for_edit`): ≥1 `present` file in a collection the caller
+    // may write to. Computed for every detail response (GET and the
+    // post-PATCH re-read) so the UI can gate the edit form on it.
+    let editable = match db.book_is_writable(user_id, is_admin, &row.uuid).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "book detail writability failed");
+            return internal_error();
+        }
+    };
     let book = book_dto(row);
     Json(BookDetailDto {
         uuid: book.uuid,
@@ -58,6 +69,7 @@ pub(crate) async fn detail_response(
                 size: f.size,
             })
             .collect(),
+        editable,
     })
     .into_response()
 }
@@ -104,7 +116,7 @@ pub(crate) async fn detail_relations(
     get,
     path = "/api/v1/books/{uuid}",
     tag = "books",
-    description = "One book visible to the caller (same rule as the list: ≥1 present file in a readable collection; hidden excluded). Invisible and nonexistent uuids are an identical 404. `files` lists only files the caller may read.",
+    description = "One book visible to the caller (same rule as the list: ≥1 present file in a readable collection; hidden excluded). Invisible and nonexistent uuids are an identical 404. `files` lists only files the caller may read. `editable` reports write on ≥1 collection of the book (the PATCH gate); the server re-checks on PATCH regardless.",
     params(("uuid" = String, Path, description = "Book uuid")),
     responses(
         (status = 200, description = "Visible book with its readable files", body = BookDetailDto),

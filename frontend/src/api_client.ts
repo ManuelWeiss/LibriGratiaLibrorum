@@ -51,6 +51,32 @@ function isAdminSessionDto(value: unknown): value is AdminSessionDto {
   );
 }
 
+/**
+ * Metadata patch (request body for `PATCH /api/v1/books/{uuid}`).
+ * Mirrors the server `BookPatch` (`dto_edit.rs`): a key left
+ * `undefined` is omitted from the JSON (server leaves the field
+ * alone); explicit `null` clears the field (scalar nullable fields)
+ * or the relation (`authors`/`tags`, where `[]` also clears); a
+ * value sets it. `title` is a plain optional string: title cannot be
+ * cleared (the server treats a null title like an absent title), so
+ * the form rejects an empty title instead of sending a clear.
+ * `identifiers` stays view-only in this slice: the form never sets
+ * it (scheme+value editing is its own UI problem).
+ */
+export interface BookPatch {
+  title?: string;
+  series?: string | null;
+  series_index?: number | null;
+  publisher?: string | null;
+  pubdate?: string | null;
+  language?: string | null;
+  description?: string | null;
+  source_rating?: number | null;
+  authors?: string[] | null;
+  tags?: string[] | null;
+  identifiers?: Record<string, string> | null;
+}
+
 /** Called on any 401 so the app can send the user to /login. */
 export interface ApiClientHooks {
   onUnauthorized?: () => void;
@@ -118,6 +144,7 @@ export interface Api {
   scanCollectionEnqueue(name: string): Promise<ScanEnqueueResponse>;
   listBooks(limit: number, offset: number): Promise<BookListResponse>;
   getBook(uuid: string): Promise<BookDetailDto>;
+  patchBook(uuid: string, patch: BookPatch): Promise<BookDetailDto>;
   search(q: string, limit: number, offset: number): Promise<SearchResponse>;
   listShelves(): Promise<ShelfDto[]>;
   createShelf(name: string, shared: boolean): Promise<ShelfDto>;
@@ -178,6 +205,13 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json(`/api/v1/books?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isBookListResponse, "$"),
     getBook: (uuid) =>
       json(`/api/v1/books/${encodeURIComponent(uuid)}`, { method: "GET" }, guards.isBookDetailDto, "$"),
+    patchBook: (uuid, patch) =>
+      json(
+        `/api/v1/books/${encodeURIComponent(uuid)}`,
+        { method: "PATCH", body: JSON.stringify(patch) },
+        guards.isBookDetailDto,
+        "$",
+      ),
     search: (q, limit, offset) =>
       json(`/api/v1/search?q=${encodeURIComponent(q)}&${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isSearchResponse, "$"),
     listShelves: () =>

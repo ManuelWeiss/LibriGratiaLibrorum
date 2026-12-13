@@ -89,7 +89,8 @@ function isBookDetailDto(value: unknown): value is BookDetailDto {
     isRecord(value["identifiers"]) &&
     Object.values(value["identifiers"]).every(isString) &&
     Array.isArray(value["files"]) &&
-    value["files"].every(isBookFileDto)
+    value["files"].every(isBookFileDto) &&
+    isBoolean(value["editable"])
   );
 }
 
