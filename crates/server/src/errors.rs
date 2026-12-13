@@ -108,15 +108,18 @@ pub(crate) fn not_movable_response() -> Response {
     )
 }
 
-/// Move `mode` is not `"transfer"`. Physical move and copy are later
-/// slices (plan §2.2); they are never silently submitted as a
-/// transfer, so the roadmap is answered honestly here. The detail
-/// names the mode the caller sent (caller-supplied, not a secret).
+/// Move `mode` is not one of `"transfer"`, `"physical"`, `"copy"`
+/// (plan §2.2). A bogus mode is never silently submitted as another
+/// one, so the available modes are answered honestly here. The
+/// detail names the mode the caller sent (caller-supplied, not a
+/// secret).
 pub(crate) fn unsupported_mode_response(mode: &str) -> Response {
     problem(
         StatusCode::UNPROCESSABLE_ENTITY,
         "not_yet_supported",
-        &format!("move mode {mode:?} is not yet supported; only \"transfer\" is available"),
+        &format!(
+            "move mode {mode:?} is not yet supported; only \"transfer\", \"physical\" and \"copy\" are available"
+        ),
     )
 }
 

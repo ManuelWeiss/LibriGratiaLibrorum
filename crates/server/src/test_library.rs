@@ -291,6 +291,194 @@ pub(crate) async fn move_fixture() -> MoveFixture {
     }
 }
 
+/// The physical/copy fixture: two disjoint managed collections
+/// (`src-phys`, `dst-phys`) with real bytes on disk, plus a readonly
+/// source (`ro-src`) and a readonly destination (`ro-dst`) for the
+/// placement probes. Books:
+/// - Mover (`sub/mover.epub`): unique bytes — happy paths.
+/// - Joiner + Dst Twin: identical bytes, different paths — the
+///   exact-hash join case.
+/// - Alias (`alias.epub`) + dst Alias Twin (same path, same bytes).
+///
+/// Alice writes both managed collections; bob reads `dst-phys`.
+pub(crate) struct PhysicalFixture {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) db: lgl_storage::Db,
+    pub(crate) app: Router,
+    pub(crate) alice_cookie: String,
+    pub(crate) src_root: std::path::PathBuf,
+    pub(crate) dst_root: std::path::PathBuf,
+    pub(crate) src_coll_id: i64,
+    pub(crate) dst_coll_id: i64,
+    pub(crate) mover_uuid: String,
+    pub(crate) mover_book_id: i64,
+    pub(crate) mover_file_id: i64,
+    pub(crate) mover_hash: String,
+    pub(crate) mover_bytes: Vec<u8>,
+    pub(crate) joiner_uuid: String,
+    pub(crate) dst_twin_uuid: String,
+    pub(crate) alias_uuid: String,
+    pub(crate) alias_twin_uuid: String,
+    pub(crate) ro_uuid: String,
+}
+
+pub(crate) async fn physical_fixture() -> PhysicalFixture {
+    use crate::test_build::epub_bytes;
+    let (dir, db, app) = db_app(true).await;
+    let (alice, bob, _admin) = seed_library_users(&db).await;
+    let src_root = dir.path().join("src-lib");
+    let dst_root = dir.path().join("dst-lib");
+    let ro_src_root = dir.path().join("ro-src-lib");
+    let ro_dst_root = dir.path().join("ro-dst-lib");
+    std::fs::create_dir_all(src_root.join("sub")).unwrap();
+    std::fs::create_dir_all(ro_src_root.join("sub")).unwrap();
+    std::fs::create_dir_all(&dst_root).unwrap();
+    std::fs::create_dir_all(&ro_dst_root).unwrap();
+    async fn coll(
+        db: &lgl_storage::Db,
+        name: &str,
+        root: &std::path::Path,
+        mode: CollectionMode,
+        alice: &lgl_storage::UserRow,
+    ) -> lgl_storage::CollectionRow {
+        let c = db
+            .create_collection(name, root.to_str().unwrap(), mode, false, None)
+            .await
+            .unwrap();
+        db.grant_access(c.id, alice.id, "write", Some("test"))
+            .await
+            .unwrap();
+        c
+    }
+    let src_coll = coll(&db, "src-phys", &src_root, CollectionMode::Managed, &alice).await;
+    let dst_coll = coll(&db, "dst-phys", &dst_root, CollectionMode::Managed, &alice).await;
+    let ro_src = coll(
+        &db,
+        "ro-src",
+        &ro_src_root,
+        CollectionMode::Readonly,
+        &alice,
+    )
+    .await;
+    let _ro_dst = coll(
+        &db,
+        "ro-dst",
+        &ro_dst_root,
+        CollectionMode::Readonly,
+        &alice,
+    )
+    .await;
+    db.grant_access(dst_coll.id, bob.id, "read", Some("test"))
+        .await
+        .unwrap();
+
+    let bytes = epub_bytes();
+    let hash = blake3::hash(&bytes).to_hex().to_string();
+    let mut twin_bytes = bytes.clone();
+    twin_bytes.extend_from_slice(b"twin");
+    let twin_hash = blake3::hash(&twin_bytes).to_hex().to_string();
+    let mut alias_bytes = bytes.clone();
+    alias_bytes.extend_from_slice(b"alias");
+    let alias_hash = blake3::hash(&alias_bytes).to_hex().to_string();
+
+    async fn add(
+        db: &lgl_storage::Db,
+        title: &str,
+        coll_id: i64,
+        rel: &str,
+        bytes: &[u8],
+        hash: &str,
+    ) -> (lgl_storage::BookRow, lgl_storage::BookFileRow) {
+        let book = db
+            .insert_book(title, &title.to_lowercase(), None, None, None, None, None)
+            .await
+            .unwrap();
+        let file = db
+            .insert_file(
+                book.id,
+                coll_id,
+                rel,
+                rel,
+                "epub",
+                bytes.len() as i64,
+                1,
+                &format!("fp-{title}"),
+                Some(hash),
+            )
+            .await
+            .unwrap();
+        (book, file)
+    }
+
+    let (mover, mover_file) = add(&db, "Mover", src_coll.id, "sub/mover.epub", &bytes, &hash).await;
+    let (joiner, _) = add(
+        &db,
+        "Joiner",
+        src_coll.id,
+        "joiner.epub",
+        &twin_bytes,
+        &twin_hash,
+    )
+    .await;
+    let (dst_twin, _) = add(
+        &db,
+        "Dst Twin",
+        dst_coll.id,
+        "twin.epub",
+        &twin_bytes,
+        &twin_hash,
+    )
+    .await;
+    let (alias, _) = add(
+        &db,
+        "Alias",
+        src_coll.id,
+        "alias.epub",
+        &alias_bytes,
+        &alias_hash,
+    )
+    .await;
+    let (alias_twin, _) = add(
+        &db,
+        "Alias Twin",
+        dst_coll.id,
+        "alias.epub",
+        &alias_bytes,
+        &alias_hash,
+    )
+    .await;
+    let (ro, _) = add(&db, "Ro Mover", ro_src.id, "sub/mover.epub", &bytes, &hash).await;
+
+    std::fs::write(ro_src_root.join("sub/mover.epub"), &bytes).unwrap();
+    std::fs::write(src_root.join("sub/mover.epub"), &bytes).unwrap();
+    std::fs::write(src_root.join("joiner.epub"), &twin_bytes).unwrap();
+    std::fs::write(src_root.join("alias.epub"), &alias_bytes).unwrap();
+    std::fs::write(dst_root.join("twin.epub"), &twin_bytes).unwrap();
+    std::fs::write(dst_root.join("alias.epub"), &alias_bytes).unwrap();
+
+    let (alice_cookie, _bob_cookie) = alice_bob_cookies(app.clone()).await;
+    PhysicalFixture {
+        _dir: dir,
+        db,
+        app,
+        alice_cookie,
+        src_root,
+        dst_root,
+        src_coll_id: src_coll.id,
+        dst_coll_id: dst_coll.id,
+        mover_uuid: mover.uuid,
+        mover_book_id: mover.id,
+        mover_file_id: mover_file.id,
+        mover_hash: hash,
+        mover_bytes: bytes,
+        joiner_uuid: joiner.uuid,
+        dst_twin_uuid: dst_twin.uuid,
+        alias_uuid: alias.uuid,
+        alias_twin_uuid: alias_twin.uuid,
+        ro_uuid: ro.uuid,
+    }
+}
+
 pub(crate) async fn file_name_fixture()
 -> (tempfile::TempDir, Router, String, String, String, String) {
     let (dir, db, app) = db_app(true).await;

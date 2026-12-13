@@ -1,12 +1,15 @@
 //! Book move (`POST /api/v1/books/move`).
 //!
-//! Reference transfer only (plan §2.2): whole books to
-//! `dest_collection` (a collection name, like scan), no bytes copied.
-//! The request answers `202 {job_id, state}` and the queued
-//! `move_files` job does the verify+commit (the server background
-//! worker in `crate::worker`; the CLI worker takes kinds from args
-//! and is untouched). All validation is up front and all-or-nothing:
-//! a reject enqueues nothing and writes nothing.
+//! Three modes (plan §2.2) of whole books to `dest_collection` (a
+//! collection name, like scan): `transfer` (no bytes copied; each
+//! file must verifiably exist under the destination root),
+//! `physical` (managed → managed; copy → hash-verify → delete
+//! source), `copy` (into a managed destination; new file row, source
+//! untouched). The request answers `202 {job_id, state}` and the
+//! queued `move_files` job does the verify+commit (the server
+//! background worker in `crate::worker`; the CLI worker takes kinds
+//! from args and is untouched). All validation is up front and
+//! all-or-nothing: a reject enqueues nothing and writes nothing.
 //!
 //! Auth matrix (checks run in this order, the mode last — the same
 //! precedence as `crate::scan`, so a bogus mode cannot probe auth):
@@ -14,7 +17,7 @@
 //! (byte-identical, never 403) / missing read on a source collection
 //! or missing write on the destination 422 `not_editable` (generic,
 //! bulk-edit precedent: never names the failing book) / unknown mode
-//! 422 `not_yet_supported` ("physical"/"copy" are later slices).
+//! 422 `not_yet_supported`.
 //! The per-collection helpers are `DbAuthz::can_read_collection` /
 //! `can_write_collection` (SQL over `collection_access`), plus
 //! `Db::visible_book_detail` for the book-side 404.
@@ -43,7 +46,7 @@ const MAX_MOVE_BOOKS: usize = 100;
     post,
     path = "/api/v1/books/move",
     tag = "books",
-    description = "Queue a reference transfer of whole books to another collection (plan §2.2): no bytes are copied; each present file must verifiably still exist under the destination collection's root (overlapping/nested roots — the way books leave readonly collections). The request is 202 `{job_id, state}`; one `move_files` job verifies and re-homes every present file in a single transaction (missing files stay, split precedent), joining an existing destination book on exact content-hash match instead of duplicating bytes. The transferred rows carry a marker history so the source scan never resurrects them. `mode` must be exactly `transfer` (physical move/copy come later: any other value is 422 `not_yet_supported`, the documented roadmap). Invisible and nonexistent books or collections are the identical 404; missing read on a source or write on the destination is the generic 422 (no oracle, bulk-edit precedent); whole request rejected with zero writes on any failure. Max 100 book uuids (else 400; deduplicated).",
+    description = "Queue a whole-book move to another collection (plan §2.2) in one of three modes. `mode=transfer`: no bytes are copied; each present file must verifiably still exist under the destination collection's root (overlapping/nested roots — the way books leave readonly collections); the job re-homes every present file in a single transaction, joining an existing destination book on exact content-hash match instead of duplicating bytes, and the moved rows carry a marker history so the source scan never resurrects them. `mode=physical`: managed→managed only; files are copied to the same relative path under the destination root, hash-verified at the destination, re-homed in a single transaction, and only then deleted from the source (the source stays authoritative until verify+commit). `mode=copy`: into a managed destination; same copy pipeline minus the source delete — a new file row joins an existing destination book on exact content-hash match or stays linked to the source book (single book per side). The request is 202 `{job_id, state}`; one `move_files` job verifies and commits. `mode` must be exactly `transfer`, `physical` or `copy` (any other value is 422 `not_yet_supported`). Invisible and nonexistent books or collections are the identical 404; missing read on a source or write on the destination is the generic 422 (no oracle, bulk-edit precedent); whole request rejected with zero writes on any failure. Max 100 book uuids (else 400; deduplicated).",
     request_body = MoveRequest,
     responses(
         (status = 202, description = "Transfer queued (one `move_files` job); poll the job by id", body = MoveResponse),
@@ -173,16 +176,21 @@ pub(crate) async fn move_books(
     }
     // Mode is validated only after the 401/404/422 matrix above, so
     // the auth answers are identical for every mode (and a bogus mode
-    // cannot probe auth state). Physical/copy are later slices: any
-    // other value is answered with the roadmap, never submitted as a
-    // transfer.
-    if req.mode != "transfer" {
+    // cannot probe auth state). Anything but the three documented
+    // modes is answered with the roadmap, never submitted.
+    if !matches!(req.mode.as_str(), "transfer" | "physical" | "copy") {
         return unsupported_mode_response(&req.mode);
     }
     // Phase 2: path math + destination verification (all-or-nothing).
     // Every planning failure is the generic not-movable (never ships
     // file/collection detail); storage failures are 500.
-    match plan_transfer(db, &dest, &loaded).await {
+    let planned = match req.mode.as_str() {
+        "transfer" => plan_transfer(db, &dest, &loaded).await.map(|_| ()),
+        _ => crate::physical::plan_copy_move(db, &dest, &req.mode, &loaded)
+            .await
+            .map(|_| ()),
+    };
+    match planned {
         Ok(_) => {}
         Err(TransferReject::Storage(e)) => {
             tracing::warn!(error = %e, "move planning read failed");

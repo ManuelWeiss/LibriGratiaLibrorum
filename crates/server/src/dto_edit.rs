@@ -118,17 +118,22 @@ pub struct SplitResponse {
     pub file_ids: Vec<i64>,
 }
 
-/// Reference-transfer request (`POST /api/v1/books/move`): transfer
-/// whole books (book uuids = all their present files; file-level moves
+/// Whole-book move request (`POST /api/v1/books/move`): move whole
+/// books (book uuids = all their present files; file-level moves
 /// follow split semantics and are out of scope) to a destination
-/// collection named like a scan (`dest_collection`), without copying
-/// any bytes — each present file must verifiably still exist under the
-/// destination root (overlapping/nested roots). `mode` must be
-/// exactly `"transfer"`: physical move and copy are later slices and
-/// any other value is 422 `not_yet_supported` (never silently
-/// accepted). Larger batches are 400 `invalid_input` (cap checked
-/// before de-duplication); uuids are de-duplicated. The work is
-/// queued as one `move_files` job, all-or-nothing validation up front.
+/// collection named like a scan (`dest_collection`), in one of
+/// three modes (`transfer` | `physical` | `copy`, plan §2.2):
+/// `transfer` copies no bytes (each present file must verifiably
+/// still exist under the destination root — overlapping/nested
+/// roots); `physical` (managed → managed) copies to the same
+/// relative path under the destination root, hash-verifies, re-homes
+/// in one transaction, then deletes the source bytes; `copy` (into a
+/// managed destination) does the same minus the source delete (new
+/// file row, source untouched). Any other `mode` value is 422
+/// `not_yet_supported` (never silently accepted). Larger batches
+/// are 400 `invalid_input` (cap checked before de-duplication);
+/// uuids are de-duplicated. The work is queued as one `move_files`
+/// job, all-or-nothing validation up front.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 #[schema(example = json!({"book_uuids": ["00000000-0000-7000-8000-000000000001"], "dest_collection": "dst", "mode": "transfer"}))]

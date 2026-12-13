@@ -36,6 +36,7 @@ mod merge_resolve;
 mod opds;
 mod opds_acquisition;
 mod opds_feeds;
+mod physical;
 mod scan;
 mod search;
 mod session;
@@ -162,6 +163,8 @@ mod opds_extra_tests;
 mod opds_feed_tests;
 #[cfg(test)]
 mod opds_tests;
+#[cfg(test)]
+mod physical_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

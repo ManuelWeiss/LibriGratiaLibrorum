@@ -250,7 +250,10 @@ async fn move_rejects_with_matrix_and_zero_writes() {
     assert_eq!(s1, s2);
     assert_eq!(b1, b2, "invisible == nonexistent, byte-identical");
     // Unknown mode (after auth): 422, "not yet supported", no enqueue.
-    let bad_mode = serde_json::json!({"book_uuids": [fx.mover_uuid], "dest_collection": "dst", "mode": "physical"});
+    // (`physical`/`copy` are real modes now — this fixture's
+    // destination is readonly, so they answer `not_editable` instead;
+    // see `physical_tests` for the managed happy paths.)
+    let bad_mode = serde_json::json!({"book_uuids": [fx.mover_uuid], "dest_collection": "dst", "mode": "explode"});
     let (s, v) = post_json_value(
         app.clone(),
         "/api/v1/books/move",
