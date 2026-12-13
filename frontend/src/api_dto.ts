@@ -67,6 +67,9 @@ export interface BookDetailDto {
   tags: string[];
   identifiers: Record<string, string>;
   files: BookFileDto[];
+  // Write on ≥1 collection of the book (the PATCH gate); gates the
+  // edit form only, the server re-checks on PATCH regardless.
+  editable: boolean;
 }
 
 export interface SearchHitDto {

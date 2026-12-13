@@ -105,6 +105,11 @@ async fn spec_media_types_are_accurate() {
         detail["properties"].get("identifiers").is_some(),
         "{detail}"
     );
+    assert_eq!(
+        detail["properties"]["editable"]["type"],
+        serde_json::json!("boolean"),
+        "{detail}"
+    );
     // Filename fallback is in every book-carrying schema: nullable
     // string with a filename example. The happy-path schema
     // validations in `books_list_contract` / `search_contract` /

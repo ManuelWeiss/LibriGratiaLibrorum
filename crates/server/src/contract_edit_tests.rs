@@ -24,6 +24,9 @@ async fn book_patch_contract() {
     assert_eq!(v["title"], "Alice Zebra Revised");
     assert_eq!(v["language"], "de");
     assert_eq!(v["file_name"], "alice.epub");
+    // Alice holds write on her collection: the PATCH detail response
+    // carries `editable: true` (the GET detail reports the same).
+    assert_eq!(v["editable"], true, "{v}");
     // Relation edit (authors/tags/identifiers full replacement) is
     // schema-valid and round-trips through the detail response.
     let v = patch_ok(

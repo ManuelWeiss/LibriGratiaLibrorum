@@ -78,4 +78,9 @@ book_core_struct!(BookDetailDto, {
     pub identifiers: std::collections::BTreeMap<String, String>,
     /// Only files the caller may read (present + readable collection).
     pub files: Vec<BookFileDto>,
+    /// Whether the caller may edit this book's metadata: write on ≥1
+    /// collection holding a `present` file of the book (the single-edit
+    /// PATCH gate — `book_is_writable`, not a new rule; admins: any
+    /// present file). UI gating only: the server re-checks on PATCH.
+    pub editable: bool,
 });
