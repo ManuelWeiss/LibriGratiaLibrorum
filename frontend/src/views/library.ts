@@ -5,23 +5,26 @@
 //
 // Multi-select: checkboxes on cards/rows feed a page-scoped selection
 // (cleared on every re-render — no cross-page memory). The bulk bar
-// (count + shelf picker + Add + Merge + Edit) calls the batch endpoint
-// exactly once for Add (all-or-nothing, so the UI reports a single
-// 204 success or the problem detail — partial states cannot happen);
-// Merge (≥2 selected) opens a survivor picker and calls
+// (count + shelf picker + Add + Merge + Edit + Move) calls the batch
+// endpoint exactly once for Add (all-or-nothing, so the UI reports a
+// single 204 success or the problem detail — partial states cannot
+// happen); Merge (≥2 selected) opens a survivor picker and calls
 // mergeBooks(uuids, survivor) once — success clears the selection
 // with an info banner, errors banner the problem detail and keep
 // the selection (no navigation). Edit (≥1 selected) opens a field
 // picker and calls bulkEditBook(uuids, patch) once for the whole
 // selection — success ("Updated N books.") clears the selection and
 // re-renders the page, errors banner the problem detail and keep
-// the selection (no navigation).
+// the selection (no navigation). Move (≥1 selected) opens the shared
+// move panel (see `views/move.ts`): admin success clears + re-renders,
+// failures / non-admin queued keep the selection.
 
 import type { BookDto, SearchResponse } from "../api.js";
 import { describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
+import { mountMovePanel } from "./move.js";
 
 const PAGE_SIZE = 50;
 
@@ -332,6 +335,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     mergeBtn.disabled = true;
     const editBtn = h("button", { type: "button", class: "btn" }, "Edit");
     editBtn.disabled = true;
+    const moveBtn = h("button", { type: "button", class: "btn" }, "Move");
+    moveBtn.disabled = true;
 
     function sync(): void {
       count.textContent = `${selected.size} selected`;
@@ -341,6 +346,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       addBtn.disabled = selected.size === 0 || select.value === "";
       mergeBtn.disabled = selected.size < 2;
       editBtn.disabled = selected.size < 1;
+      moveBtn.disabled = selected.size < 1;
     }
 
     // A checkbox change invalidates any open merge/bulk-edit snapshot.
@@ -609,6 +615,33 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       );
     });
 
+    moveBtn.addEventListener("click", () => {
+      // Page order (not click order) keeps the batch deterministic.
+      const chosen = items.filter((book) => selected.has(book.uuid));
+      if (chosen.length < 1) return;
+      clear(status);
+      moveBtn.disabled = true;
+      mountMovePanel(
+        ctx,
+        panel,
+        status,
+        chosen.map((book) => book.uuid),
+        {
+          // Admin success: clear + re-render; the banner survives
+          // through `bulkFlash` (shown by `render`). Failures and
+          // non-admin queued keep the selection (no clear here).
+          onDone: async (message) => {
+            bulkFlash = message;
+            await render();
+          },
+          onClose: () => {
+            clear(panel);
+            sync();
+          },
+        },
+      );
+    });
+
     const bar = h(
       "div",
       { class: "bulk-bar inline-form" },
@@ -618,6 +651,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       addBtn,
       mergeBtn,
       editBtn,
+      moveBtn,
       status,
     );
 
