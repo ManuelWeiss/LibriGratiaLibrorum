@@ -4,6 +4,10 @@ use crate::epub::{is_text_element, local};
 use crate::{Deadline, FormatError, ParseLimits, malformed, truncate_field, unescape_xml};
 use quick_xml::{Reader, events::Event};
 
+/// Far above any legitimate creator list (anthologies included), so a
+/// 10 MB OPF cannot amplify into hundreds of thousands of strings.
+const MAX_CREATORS: usize = 1000;
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn parse_opf(
     xml: &[u8],
@@ -101,7 +105,7 @@ pub(crate) fn parse_opf(
                     "title" if data.title.is_none() && !t.is_empty() => {
                         data.title = Some(t);
                     }
-                    "creator" if !t.is_empty() => {
+                    "creator" if !t.is_empty() && data.creators.len() < MAX_CREATORS => {
                         data.creators.push(
                             pending_file_as
                                 .take()
@@ -235,6 +239,12 @@ fn handle_start(
         }
         "item" => {
             if !stack.iter().any(|s| s == "manifest") {
+                return;
+            }
+            // Manifest items beyond the archive-entry cap can never
+            // resolve to a real entry; drop them instead of growing
+            // an unbounded Vec from XML size alone.
+            if data.manifest.len() >= limits.max_entries as usize {
                 return;
             }
             if let Some(href) = attr("href").filter(|h| !h.is_empty()) {

@@ -94,7 +94,7 @@ impl<'a, R: Read + Seek> Package<'a, R> {
             .archive
             .by_name(name)
             .map_err(|_| malformed(format!("missing entry: {name}")))?;
-        if file.enclosed_name().is_none() {
+        if file.enclosed_name().is_none() || entry_name_is_unsafe(file.name_raw()) {
             return Err(malformed("unsafe entry path"));
         }
         {
@@ -140,9 +140,23 @@ pub(crate) fn read_package<'a, R: Read + Seek>(
         return Err(FormatError::LimitExceeded("compressed file size"));
     }
     src.seek(SeekFrom::Start(0)).map_err(io_err)?;
-    let archive = zip::ZipArchive::new(src).map_err(|e| malformed(format!("not a zip: {e}")))?;
+    let mut archive =
+        zip::ZipArchive::new(src).map_err(|e| malformed(format!("not a zip: {e}")))?;
     if archive.len() > limits.max_entries as usize {
         return Err(FormatError::LimitExceeded("archive entry count"));
+    }
+    // Plan §5: no absolute/`..` entries and path length cap apply to
+    // the whole archive, not only to entries we happen to read.
+    for i in 0..archive.len() {
+        let file = archive
+            .by_index(i)
+            .map_err(|_| malformed("bad archive entry"))?;
+        if file.enclosed_name().is_none() || entry_name_is_unsafe(file.name_raw()) {
+            return Err(malformed("unsafe entry path"));
+        }
+        if file.name_raw().len() > limits.max_path_len {
+            return Err(FormatError::LimitExceeded("entry path length"));
+        }
     }
     let mut pkg = Package {
         archive,
@@ -165,7 +179,8 @@ pub(crate) fn read_package<'a, R: Read + Seek>(
         opf_dir: String::new(),
     };
     let container = pkg.read_named("META-INF/container.xml", limits.max_xml_bytes)?;
-    let opf_path = parse_container(check_xml_bytes(&container)?)?;
+    let deadline = pkg.deadline;
+    let opf_path = parse_container(check_xml_bytes(&container)?, limits, &deadline)?;
     let opf_bytes = pkg.read_named(&opf_path, limits.max_xml_bytes)?;
     let opf_dir = opf_path
         .rfind('/')
@@ -176,37 +191,81 @@ pub(crate) fn read_package<'a, R: Read + Seek>(
     Ok(pkg)
 }
 
-fn parse_container(xml: &[u8]) -> Result<String, FormatError> {
+fn parse_container(
+    xml: &[u8],
+    limits: &ParseLimits,
+    deadline: &Deadline,
+) -> Result<String, FormatError> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text_start = true;
     reader.config_mut().trim_text_end = true;
     let mut buf = Vec::new();
+    let mut depth: u32 = 0;
+    let mut events: u64 = 0;
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
-                if local(e.name().into_inner()) == "rootfile" {
-                    for attr in e.attributes().flatten() {
-                        if local(attr.key.into_inner()) == "full-path" {
-                            let v = unescape_xml(&attr.value);
-                            if v.is_empty() {
-                                return Err(malformed("empty rootfile path"));
-                            }
-                            return Ok(v);
-                        }
-                    }
+            Ok(Event::Start(ref e)) => {
+                depth = depth.saturating_add(1);
+                if depth > limits.max_xml_depth {
+                    return Err(FormatError::LimitExceeded("xml depth"));
                 }
+                if let Some(r) = rootfile_path(e) {
+                    return r;
+                }
+            }
+            Ok(Event::Empty(ref e)) => {
+                if let Some(r) = rootfile_path(e) {
+                    return r;
+                }
+            }
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(malformed(format!("container.xml: {e}"))),
             _ => {}
         }
         buf.clear();
+        events += 1;
+        if events.is_multiple_of(512) {
+            deadline.check()?;
+        }
     }
     Err(malformed("container.xml has no rootfile"))
 }
 
+fn rootfile_path(e: &quick_xml::events::BytesStart<'_>) -> Option<Result<String, FormatError>> {
+    if local(e.name().into_inner()) != "rootfile" {
+        return None;
+    }
+    for attr in e.attributes().flatten() {
+        if local(attr.key.into_inner()) == "full-path" {
+            let v = unescape_xml(&attr.value);
+            if v.is_empty() {
+                return Some(Err(malformed("empty rootfile path")));
+            }
+            return Some(Ok(v));
+        }
+    }
+    None
+}
+
 pub(crate) fn local(qname: &str) -> &str {
     qname.rsplit(':').next().unwrap_or(qname)
+}
+
+/// Stricter than `enclosed_name` (which re-relativizes a leading
+/// `/`): plan §5 forbids absolute entries and any `..` component,
+/// byte-wise so encoded names are covered too.
+fn entry_name_is_unsafe(raw: &[u8]) -> bool {
+    if raw.contains(&0) || raw.first().is_some_and(|b| *b == b'/' || *b == b'\\') {
+        return true;
+    }
+    if raw.len() >= 2 && raw[1] == b':' && raw[0].is_ascii_alphabetic() {
+        return true; // Windows drive-absolute, e.g. `C:/...`
+    }
+    raw.split(|b| *b == b'/' || *b == b'\\')
+        .any(|part| part == b"..")
 }
 
 /// Elements whose character content we collect. Nested markup inside

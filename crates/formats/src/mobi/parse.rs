@@ -1,8 +1,7 @@
 //! MOBI/AZW3 record parsing.
 use super::{LANGS, be_u16, be_u32};
 use crate::{
-    Deadline, FormatError, ParseLimits, RawMetadata, malformed, sanitize_description,
-    truncate_field,
+    Deadline, FormatError, ParseLimits, RawMetadata, clean_description, clean_text_field, malformed,
 };
 
 pub(crate) fn decode_text(bytes: &[u8], encoding: u32) -> String {
@@ -31,19 +30,6 @@ pub(crate) fn decode_win1252(bytes: &[u8]) -> String {
         }
     }
     out
-}
-
-/// Drop control chars, then trim. Blank, whitespace-only and
-/// control-only input becomes `None`, so a truthy control string can
-/// never reach `RawMetadata` and defeat scanner/UI fallbacks.
-fn clean_text_field(raw: &str, max: usize) -> Option<String> {
-    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(truncate_field(cleaned, max))
-    }
 }
 
 pub(crate) fn parse_mobi(
@@ -165,10 +151,8 @@ pub(crate) fn parse_mobi(
                         clean_text_field(&decode_text(data, encoding), limits.max_field_len);
                 }
                 103 => {
-                    description = Some(truncate_field(
-                        &sanitize_description(&decode_text(data, encoding)),
-                        limits.max_field_len,
-                    ));
+                    description =
+                        clean_description(&decode_text(data, encoding), limits.max_field_len);
                 }
                 104 => {
                     isbn = clean_text_field(&decode_text(data, encoding), 128);
@@ -205,20 +189,21 @@ pub(crate) fn parse_mobi(
     }
 
     // Defense in depth at the RawMetadata boundary: re-clean
-    // title/creators so blank/control-only values can never be
-    // stored as truthy strings, whatever path produced them.
+    // title/creators/publisher/language so blank/control-only values
+    // can never be stored as truthy strings, whatever path produced
+    // them. (Description is already normalized at assignment.)
     Ok(RawMetadata {
         title: title.and_then(|t| clean_text_field(&t, limits.max_field_len)),
         creators: author
             .and_then(|a| clean_text_field(&a, limits.max_field_len))
             .into_iter()
             .collect(),
-        language,
+        language: language.and_then(|l| clean_text_field(&l, limits.max_field_len)),
         description,
         identifiers,
         subjects: Vec::new(),
         series: None,
         series_index: None,
-        publisher,
+        publisher: publisher.and_then(|p| clean_text_field(&p, limits.max_field_len)),
     })
 }
