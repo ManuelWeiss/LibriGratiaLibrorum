@@ -108,6 +108,31 @@ pub(crate) fn not_movable_response() -> Response {
     )
 }
 
+/// `?provider=` names an unsupported metadata provider. A bogus value
+/// is never silently submitted to another provider, so the supported
+/// list is answered honestly here (the extension point for future
+/// providers, never 404). The detail names the value the caller sent
+/// (caller-supplied, not a secret) plus the supported list.
+pub(crate) fn unknown_provider_response(provider: &str) -> Response {
+    problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "unknown_provider",
+        &format!("provider {provider:?} is not supported; supported values are [\"openlibrary\"]"),
+    )
+}
+
+/// The provider fetch failed (DNS/timeout/TLS/non-2xx/over-cap through
+/// the egress guard). Generic detail: the egress error (which may carry
+/// a redirect location or resolved address) is logged server-side,
+/// never echoed to the caller.
+pub(crate) fn provider_unavailable() -> Response {
+    problem(
+        StatusCode::BAD_GATEWAY,
+        "provider_unavailable",
+        "provider request failed",
+    )
+}
+
 /// Move `mode` is not one of `"transfer"`, `"physical"`, `"copy"`
 /// (plan §2.2). A bogus mode is never silently submitted as another
 /// one, so the available modes are answered honestly here. The

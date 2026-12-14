@@ -15,6 +15,7 @@ mod dto_books;
 mod dto_collections;
 mod dto_edit;
 mod dto_jobs;
+mod dto_providers;
 mod dto_scan;
 mod dto_search;
 mod dto_shelves;
@@ -38,6 +39,8 @@ mod opds;
 mod opds_acquisition;
 mod opds_feeds;
 mod physical;
+mod provider_candidates;
+mod providers;
 mod scan;
 mod search;
 mod session;
@@ -123,6 +126,8 @@ mod contract_notfound_tests;
 #[cfg(test)]
 mod contract_opds_tests;
 #[cfg(test)]
+mod contract_provider_tests;
+#[cfg(test)]
 mod contract_scan_tests;
 #[cfg(test)]
 mod contract_search_tests;
@@ -168,6 +173,8 @@ mod opds_feed_tests;
 mod opds_tests;
 #[cfg(test)]
 mod physical_tests;
+#[cfg(test)]
+mod providers_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

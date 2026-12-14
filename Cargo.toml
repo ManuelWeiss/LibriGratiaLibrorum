@@ -53,6 +53,12 @@ utoipa = "5"
 base64 = "0.22"
 http-body-util = "0.1"
 rust-embed = "8"
+rustls = "0.23"
+tokio-rustls = "0.26"
+webpki-roots = "1"
+# Dev-only TLS test rig (self-signed CA the test trusts; never linked into
+# the production server binary — only `lgl-server` dev-dependencies use it).
+rcgen = "0.14"
 # Tests-only: validates contract responses against the served OpenAPI
 # schemas. No default features: schemas reference only internal
 # `#/components/schemas/...` pointers, so no HTTP/file retrieval is

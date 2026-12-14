@@ -208,6 +208,12 @@ pub struct AppState {
     pub(crate) sse_max_connections_per_user: u32,
     sse_counters: Arc<SseCounters>,
     login_guard: Arc<LoginGuard>,
+    /// Test-only provider origin override (a local mirror URL the
+    /// contract tests serve recorded fixtures from). `#[cfg(test)]`,
+    /// so production builds have no such field and cannot redirect
+    /// provider traffic; config exposes no knob.
+    #[cfg(test)]
+    pub(crate) test_provider_base: Option<String>,
 }
 
 impl AppState {
@@ -224,6 +230,8 @@ impl AppState {
             sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
+            #[cfg(test)]
+            test_provider_base: None,
         }
     }
 
@@ -265,6 +273,8 @@ impl AppState {
             sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
+            #[cfg(test)]
+            test_provider_base: None,
         }
     }
 
@@ -301,6 +311,18 @@ impl AppState {
         self.sse_max_connections_per_user = max_per_user;
         self.sse_counters = Arc::new(SseCounters::default());
         self
+    }
+
+    /// Provider origin for this process: the test mirror when tests set
+    /// one (a local `http://127.0.0.1:…` fixture server), otherwise the
+    /// production Open Library HTTPS origin. Production builds have no
+    /// override field, so this is always the production origin there.
+    pub(crate) fn provider_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(base) = &self.test_provider_base {
+            return base.clone();
+        }
+        crate::providers::openlibrary::OPENLIBRARY_BASE.to_string()
     }
 
     /// Reserve one live SSE stream for `user_id` (`None` when either cap
