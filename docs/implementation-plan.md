@@ -586,9 +586,10 @@ synthetic collection perf baseline (first scan, rescan, search latency) tracked 
    write on the collection(s) of the files being changed; book-level edits require
    write on ≥1 collection containing the book and are audit-logged.
 3. **Job cancel rights** — Default: initiator + admin.
-4. **Frontend framework** — Default: SvelteKit SPA. Switch to React+Vite only if
-   team familiarity outweighs bundle/complexity (review §12.4: this is not an
-   architectural risk — pick for productivity).
+4. **Frontend framework** — **Decided: vanilla TypeScript + Vite, no framework**
+   (as built; React/Svelte skill collections skipped — repo gates cover
+   style). Switch to a framework only if team familiarity outweighs
+   bundle/complexity (review §12.4: this is not an architectural risk).
 5. **Creating collections** — Default: **any user can create a private collection**
    under the admin-configured `allowed_roots`; admin-only for free-form roots and
    system/shared collections (§2.1). Owner can share it with anyone (read/write);
