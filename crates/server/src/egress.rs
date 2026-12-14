@@ -11,9 +11,10 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const HEADER_LIMIT: usize = 16 * 1024;
@@ -31,7 +32,7 @@ const CLOUD_METADATA_V6: [std::net::Ipv6Addr; 1] = [std::net::Ipv6Addr::new(
     0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254,
 )];
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct FetchLimits {
     pub(crate) timeout: Duration,
     pub(crate) max_bytes: usize,
@@ -40,6 +41,12 @@ pub(crate) struct FetchLimits {
     /// builds have no such field and cannot set it; config has no knob.
     #[cfg(test)]
     pub(crate) allow_loopback: bool,
+    /// Test-only trust anchor for the local TLS rig (a self-signed CA the
+    /// test trusts; never used in production). `None` means production
+    /// roots (bundled Mozilla roots — see [`tls_root_store`]). `#[cfg(test)]`
+    /// so production builds cannot inject untrusted roots.
+    #[cfg(test)]
+    pub(crate) test_tls_roots: Option<rustls::RootCertStore>,
 }
 
 impl FetchLimits {
@@ -51,6 +58,8 @@ impl FetchLimits {
             allow_redirects: false,
             #[cfg(test)]
             allow_loopback: false,
+            #[cfg(test)]
+            test_tls_roots: None,
         }
     }
 }
@@ -76,6 +85,7 @@ pub(crate) enum EgressError {
     RefusedTarget,
     DnsFailed,
     ConnectFailed,
+    TlsFailed,
     Timeout,
     OverCap { limit: usize },
     RedirectRefused { location: String },
@@ -89,11 +99,15 @@ impl fmt::Display for EgressError {
         match self {
             Self::InvalidUrl(reason) => write!(f, "egress: invalid URL ({reason})"),
             Self::UnsupportedScheme => {
-                write!(f, "egress: unsupported scheme (only http supported)")
+                write!(
+                    f,
+                    "egress: unsupported scheme (only http and https supported)"
+                )
             }
             Self::RefusedTarget => write!(f, "egress: target address refused"),
             Self::DnsFailed => write!(f, "egress: DNS resolution failed"),
             Self::ConnectFailed => write!(f, "egress: connection failed"),
+            Self::TlsFailed => write!(f, "egress: tls handshake failed"),
             Self::Timeout => write!(f, "egress: timeout"),
             Self::OverCap { limit } => write!(f, "egress: response exceeded {limit} byte cap"),
             Self::RedirectRefused { location } => {
@@ -116,6 +130,12 @@ struct ParsedUrl {
     dns_name: String,
     literal_ip: Option<IpAddr>,
     port: u16,
+    /// `true` for `https://` (TLS to the validated pinned IP with SNI =
+    /// `dns_name`), `false` for `http://` (plain TCP to the same pinned
+    /// IP). Default ports differ (80 vs 443) and the `Host`-header suffix
+    /// rule needs the scheme default, so the scheme is carried, not
+    /// re-derived from the port.
+    use_tls: bool,
     path: String,
 }
 
@@ -131,14 +151,17 @@ struct ResponseHeaders {
 }
 
 /// Fetch with caller-passed limits; the guard enforces them. The `timeout`
-/// is a single total deadline for DNS + connect + read across all hops.
+/// is a single total deadline for DNS + connect + (TLS handshake) + read
+/// across all hops, so HTTPS handshakes are bounded identically to plain
+/// HTTP reads.
 pub(crate) async fn fetch(url: &str, limits: FetchLimits) -> Result<Vec<u8>, EgressError> {
-    tokio::time::timeout(limits.timeout, fetch_with_redirects(url, limits))
+    let timeout = limits.timeout;
+    tokio::time::timeout(timeout, fetch_with_redirects(url, &limits))
         .await
         .map_err(|_| EgressError::Timeout)?
 }
 
-async fn fetch_with_redirects(url: &str, limits: FetchLimits) -> Result<Vec<u8>, EgressError> {
+async fn fetch_with_redirects(url: &str, limits: &FetchLimits) -> Result<Vec<u8>, EgressError> {
     let mut current = url.to_string();
     let mut hops = 0;
     loop {
@@ -159,20 +182,100 @@ async fn fetch_with_redirects(url: &str, limits: FetchLimits) -> Result<Vec<u8>,
     }
 }
 
-async fn fetch_once(parsed: &ParsedUrl, limits: FetchLimits) -> Result<OnceOutcome, EgressError> {
+/// Production trust roots: bundled Mozilla roots (`webpki-roots`).
+/// `rustls-native-certs` was considered and rejected: it couples the
+/// guard to the host distro trust store (missing/stale in minimal
+/// containers, different roots per host → different verification
+/// results for the same build), while bundled roots are pinned to the
+/// binary and deterministic. The tradeoff is that root rotation needs
+/// a dependency bump rather than an OS update — accepted, since the
+/// guard already runs with no config knobs.
+/// In tests, a custom store (the rig's CA) can be injected via
+/// `FetchLimits::test_tls_roots`; `None` always means production roots.
+#[cfg(test)]
+fn tls_root_store(test_roots: Option<&rustls::RootCertStore>) -> rustls::RootCertStore {
+    match test_roots {
+        Some(custom) => custom.clone(),
+        None => {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            roots
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn tls_root_store(_test_roots: Option<&rustls::RootCertStore>) -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    roots
+}
+
+fn tls_client_config(
+    test_roots: Option<rustls::RootCertStore>,
+) -> Result<Arc<rustls::ClientConfig>, EgressError> {
+    let roots = tls_root_store(test_roots.as_ref());
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| EgressError::TlsFailed)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+async fn fetch_once(parsed: &ParsedUrl, limits: &FetchLimits) -> Result<OnceOutcome, EgressError> {
+    // Refused-target rules apply BEFORE any handshake: `resolve_and_validate`
+    // validates the DNS/literal addresses and only the first validated,
+    // pinned IP is connected to. No TCP connect and no TLS ClientHello are
+    // ever sent to a refused address (asserted in tests for `https://`).
     let connect_addr = resolve_and_validate(parsed, limits.allows_loopback()).await?;
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: lgl-egress/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n",
         parsed.path, parsed.host_header
     );
-    let mut stream = TcpStream::connect(connect_addr)
+    let tcp = TcpStream::connect(connect_addr)
         .await
         .map_err(|_| EgressError::ConnectFailed)?;
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .map_err(|_| EgressError::ConnectFailed)?;
-    let (status, headers, leftover) = read_headers(&mut stream).await?;
+    if parsed.use_tls {
+        // Secure combination: SNI = original hostname, certificate
+        // verified against that hostname, TCP connected to the
+        // DNS-validated pinned IP. The IP never re-resolves by name, so
+        // a DNS-rebinding answer cannot swap the TLS endpoint after the
+        // guard check; rustls verifies the certificate's SAN against
+        // `dns_name` (hostname, or IP-SAN when the URL host is already
+        // a literal IP).
+        let server_name = rustls::pki_types::ServerName::try_from(parsed.dns_name.clone())
+            .map_err(|_| EgressError::TlsFailed)?;
+        #[cfg(test)]
+        let test_roots = limits.test_tls_roots.clone();
+        #[cfg(not(test))]
+        let test_roots = None;
+        let connector = tokio_rustls::client::TlsConnector::from(tls_client_config(test_roots)?);
+        let mut tls = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|_| EgressError::TlsFailed)?;
+        tls.write_all(request.as_bytes())
+            .await
+            .map_err(|_| EgressError::ConnectFailed)?;
+        fetch_over(&mut tls, limits).await
+    } else {
+        let mut stream = tcp;
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|_| EgressError::ConnectFailed)?;
+        fetch_over(&mut stream, limits).await
+    }
+}
+
+async fn fetch_over<S>(stream: &mut S, limits: &FetchLimits) -> Result<OnceOutcome, EgressError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (status, headers, leftover) = read_headers(stream).await?;
     if (300..400).contains(&status) {
         if let Some(location) = headers.location {
             return Ok(OnceOutcome::Redirect { location });
@@ -185,7 +288,7 @@ async fn fetch_once(parsed: &ParsedUrl, limits: FetchLimits) -> Result<OnceOutco
     if status == 204 {
         return Ok(OnceOutcome::Body(Vec::new()));
     }
-    let body = read_body(&mut stream, headers, leftover, limits.max_bytes).await?;
+    let body = read_body(stream, headers, leftover, limits.max_bytes).await?;
     Ok(OnceOutcome::Body(body))
 }
 
@@ -318,12 +421,13 @@ fn parse_url(raw: &str) -> Result<ParsedUrl, EgressError> {
     if scheme.is_empty() {
         return Err(EgressError::InvalidUrl("missing scheme"));
     }
-    if !scheme.eq_ignore_ascii_case("http") {
-        if scheme.eq_ignore_ascii_case("https") {
-            return Err(EgressError::UnsupportedScheme);
-        }
+    let (use_tls, default_port) = if scheme.eq_ignore_ascii_case("http") {
+        (false, 80)
+    } else if scheme.eq_ignore_ascii_case("https") {
+        (true, 443)
+    } else {
         return Err(EgressError::InvalidUrl("unsupported scheme"));
-    }
+    };
     if rest.is_empty() {
         return Err(EgressError::InvalidUrl("empty host"));
     }
@@ -336,7 +440,7 @@ fn parse_url(raw: &str) -> Result<ParsedUrl, EgressError> {
     if authority.contains('@') {
         return Err(EgressError::InvalidUrl("userinfo not allowed"));
     }
-    let (host_raw, port, is_v6_literal) = parse_authority(authority)?;
+    let (host_raw, port, is_v6_literal) = parse_authority(authority, default_port)?;
     let path = if remainder.is_empty() {
         "/".to_string()
     } else if remainder.starts_with('/') {
@@ -361,7 +465,7 @@ fn parse_url(raw: &str) -> Result<ParsedUrl, EgressError> {
     } else {
         None
     };
-    let port_suffix = if port == 80 {
+    let port_suffix = if port == default_port {
         String::new()
     } else {
         format!(":{port}")
@@ -376,11 +480,12 @@ fn parse_url(raw: &str) -> Result<ParsedUrl, EgressError> {
         dns_name,
         literal_ip,
         port,
+        use_tls,
         path,
     })
 }
 
-fn parse_authority(authority: &str) -> Result<(String, u16, bool), EgressError> {
+fn parse_authority(authority: &str, default_port: u16) -> Result<(String, u16, bool), EgressError> {
     if authority.starts_with('[') {
         let close = authority
             .find(']')
@@ -388,7 +493,7 @@ fn parse_authority(authority: &str) -> Result<(String, u16, bool), EgressError> 
         let host = authority[1..close].to_string();
         let tail = &authority[close + 1..];
         let port = if tail.is_empty() {
-            80
+            default_port
         } else if let Some(num) = tail.strip_prefix(':') {
             parse_port(num)?
         } else {
@@ -406,7 +511,7 @@ fn parse_authority(authority: &str) -> Result<(String, u16, bool), EgressError> 
             }
             (h.to_string(), parse_port(p)?)
         }
-        None => (authority.to_string(), 80),
+        None => (authority.to_string(), default_port),
     };
     if host.is_empty() {
         return Err(EgressError::InvalidUrl("empty host"));
@@ -448,11 +553,13 @@ fn join_location(base: &ParsedUrl, location: &str) -> Result<String, EgressError
     if location.contains("://") {
         return Ok(location.to_string());
     }
+    let scheme = if base.use_tls { "https" } else { "http" };
     if let Some(rest) = location.strip_prefix("//") {
-        // Scheme-relative: base scheme is http in this slice.
-        return Ok(format!("http://{rest}"));
+        // Scheme-relative: inherit the base scheme (re-validated on the
+        // next hop like any other redirect target).
+        return Ok(format!("{scheme}://{rest}"));
     }
-    let origin = format!("http://{}", base.host_header);
+    let origin = format!("{scheme}://{}", base.host_header);
     if let Some(absolute) = location.strip_prefix('/') {
         return Ok(format!("{origin}/{absolute}"));
     }
@@ -465,9 +572,10 @@ fn join_location(base: &ParsedUrl, location: &str) -> Result<String, EgressError
     Ok(format!("{origin}{dir}{location}"))
 }
 
-async fn read_headers(
-    stream: &mut TcpStream,
-) -> Result<(u16, ResponseHeaders, Vec<u8>), EgressError> {
+async fn read_headers<S>(stream: &mut S) -> Result<(u16, ResponseHeaders, Vec<u8>), EgressError>
+where
+    S: AsyncRead + Unpin,
+{
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -575,12 +683,15 @@ fn parse_status_line(line: &str) -> Result<(&str, u16), EgressError> {
     Ok((version, status))
 }
 
-async fn read_body(
-    stream: &mut TcpStream,
+async fn read_body<S>(
+    stream: &mut S,
     headers: ResponseHeaders,
     leftover: Vec<u8>,
     max_bytes: usize,
-) -> Result<Vec<u8>, EgressError> {
+) -> Result<Vec<u8>, EgressError>
+where
+    S: AsyncRead + Unpin,
+{
     if headers.chunked {
         return decode_chunked(stream, leftover, max_bytes).await;
     }
@@ -628,11 +739,14 @@ async fn read_body(
     Ok(body)
 }
 
-async fn decode_chunked(
-    stream: &mut TcpStream,
+async fn decode_chunked<S>(
+    stream: &mut S,
     leftover: Vec<u8>,
     max_bytes: usize,
-) -> Result<Vec<u8>, EgressError> {
+) -> Result<Vec<u8>, EgressError>
+where
+    S: AsyncRead + Unpin,
+{
     let mut buf = leftover;
     let mut body: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];

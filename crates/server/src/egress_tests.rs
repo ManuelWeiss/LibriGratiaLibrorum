@@ -241,17 +241,234 @@ async fn non_2xx_errors_without_body() {
 }
 
 #[tokio::test]
-async fn unsupported_https_rejected() {
+async fn unsupported_ftp_scheme_rejected() {
     let err = fetch(
-        "https://example.com/",
+        "ftp://example.com/",
         FetchLimits::new(Duration::from_secs(2), 1024),
     )
     .await
-    .expect_err("https must be rejected in this slice");
+    .expect_err("ftp must be rejected (only http and https are supported)");
     assert!(
-        matches!(err, EgressError::UnsupportedScheme),
-        "expected UnsupportedScheme, got {err:?} ({err})"
+        matches!(err, EgressError::InvalidUrl(_)),
+        "expected InvalidUrl, got {err:?} ({err})"
     );
+}
+
+// ---- TLS rig -------------------------------------------------------
+// `rcgen` (dev-only) mints a self-signed CA + a CA-signed leaf for
+// `localhost` + `127.0.0.1` on every run; the test trusts only that CA
+// (via `FetchLimits::test_tls_roots`, `#[cfg(test)]` so production
+// cannot inject it). The server runs `tokio-rustls`' acceptor and
+// serves one hand-rolled HTTP/1.1 response. This proves the secure
+// combination: SNI = original hostname, certificate verified against
+// that hostname, TCP connected to the guard's DNS-validated pinned IP.
+
+fn tls_rig() -> (rustls::RootCertStore, std::sync::Arc<rustls::ServerConfig>) {
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+        KeyUsagePurpose,
+    };
+    let now = time::OffsetDateTime::now_utc();
+    let mut ca_params = CertificateParams::default();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+    ];
+    ca_params.not_before = now - time::Duration::days(1);
+    ca_params.not_after = now + time::Duration::days(365);
+    let ca_key = KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let issuer = Issuer::new(ca_params, ca_key);
+
+    let mut leaf_params =
+        CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+            .expect("san names are valid");
+    leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    leaf_params.not_before = now - time::Duration::days(1);
+    leaf_params.not_after = now + time::Duration::days(365);
+    let leaf_key = KeyPair::generate().unwrap();
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
+
+    let cert_chain = vec![rustls::pki_types::CertificateDer::from(
+        leaf_cert.der().to_vec(),
+    )];
+    let key_der = rustls::pki_types::PrivateKeyDer::from(leaf_key);
+    let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("aws-lc-rs supports default versions")
+    .with_no_client_auth()
+    .with_single_cert(cert_chain, key_der)
+    .expect("leaf cert + key must build");
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(
+            ca_cert.der().to_vec(),
+        ))
+        .expect("CA cert must add");
+    (roots, std::sync::Arc::new(server_config))
+}
+
+fn limits_tls(roots: rustls::RootCertStore, timeout: Duration, max_bytes: usize) -> FetchLimits {
+    let mut limits = limits_loopback(timeout, max_bytes);
+    limits.test_tls_roots = Some(roots);
+    limits
+}
+
+async fn spawn_tls_once(
+    response: Vec<u8>,
+) -> (
+    String,
+    String,
+    rustls::RootCertStore,
+    tokio::task::JoinHandle<()>,
+) {
+    let (roots, server_config) = tls_rig();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ip_url = format!("https://{addr}/");
+    let localhost_url = format!("https://localhost:{}/", addr.port());
+    // `localhost` may resolve to `[::1, 127.0.0.1]` (v6 first) and the
+    // guard connects to the first validated address, so listen on the
+    // same port on both loopback families (best effort: boxes without
+    // v6 loopback keep v4 only, where resolution order is irrelevant).
+    let listener_v6 = TcpListener::bind(("::1", addr.port())).await.ok();
+    let acceptor = tokio_rustls::server::TlsAcceptor::from(server_config);
+    let handle = tokio::spawn(async move {
+        let accepted = match listener_v6 {
+            Some(v6) => {
+                tokio::select! {
+                    a = listener.accept() => a,
+                    b = v6.accept() => b,
+                }
+            }
+            None => listener.accept().await,
+        };
+        if let Ok((tcp, _)) = accepted
+            && let Ok(mut tls) = acceptor.accept(tcp).await
+        {
+            let mut buf = [0u8; 4096];
+            let _ = tls.read(&mut buf).await;
+            let _ = tls.write_all(&response).await;
+            let _ = tls.flush().await;
+        }
+    });
+    (ip_url, localhost_url, roots, handle)
+}
+
+#[tokio::test]
+async fn https_happy_path_ip_san_returns_body() {
+    let (ip_url, _localhost_url, roots, handle) = spawn_tls_once(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+    )
+    .await;
+    let body = fetch(&ip_url, limits_tls(roots, Duration::from_secs(5), 1024))
+        .await
+        .expect("https IP-SAN fetch");
+    assert_eq!(body, b"hello");
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn https_happy_path_hostname_sni_and_pinned_ip() {
+    // SNI = `localhost` (the URL hostname), certificate verified
+    // against `localhost`'s SAN, TCP connected to the DNS-validated
+    // pinned loopback IP. If SNI were the IP or verification were
+    // skipped, this would not prove the hostname pinning rule.
+    let (_ip_url, localhost_url, roots, handle) = spawn_tls_once(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nworld".to_vec(),
+    )
+    .await;
+    let body = fetch(
+        &localhost_url,
+        limits_tls(roots, Duration::from_secs(5), 1024),
+    )
+    .await
+    .expect("https localhost SNI fetch");
+    assert_eq!(body, b"world");
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn https_refused_target_no_clienthello() {
+    // Without `allow_loopback`, `https://127.0.0.1:…` must fail
+    // `RefusedTarget` BEFORE any TCP connect / TLS ClientHello: the
+    // listening socket must observe zero connections. This binds a
+    // real listener on the refused address so a connect-before-check
+    // regression would be visible as an accept.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicBool::new(false));
+    let accepted_server = Arc::clone(&accepted);
+    let handle = tokio::spawn(async move {
+        if listener.accept().await.is_ok() {
+            accepted_server.store(true, Ordering::SeqCst);
+        }
+    });
+    let url = format!("https://{addr}/");
+    let err = fetch(&url, FetchLimits::new(Duration::from_secs(2), 1024))
+        .await
+        .expect_err("refused https target must error before handshake");
+    assert!(
+        matches!(err, EgressError::RefusedTarget),
+        "expected RefusedTarget (not TlsFailed/ConnectFailed) to prove refusal precedes handshake, got {err:?} ({err})"
+    );
+    // Give a buggy connect-before-check a chance to arrive, then assert
+    // the server saw nothing (no TCP, hence no ClientHello).
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !accepted.load(Ordering::SeqCst),
+        "refused target must receive no connection (no ClientHello)"
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn https_over_cap_errors_without_body() {
+    // The byte cap applies to the TLS stream identically to plain HTTP
+    // (same `fetch_over` path; only the transport differs).
+    let (ip_url, _localhost_url, roots, handle) = spawn_tls_once(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\n0123456789ABCDEF"
+            .to_vec(),
+    )
+    .await;
+    let err = fetch(&ip_url, limits_tls(roots, Duration::from_secs(5), 8))
+        .await
+        .expect_err("over-cap must error over TLS too");
+    assert!(
+        matches!(err, EgressError::OverCap { limit: 8 }),
+        "expected OverCap, got {err:?} ({err})"
+    );
+    assert!(!format!("{err}").contains("0123456789ABCDEF"));
+    let _ = handle.await;
+}
+
+#[tokio::test]
+async fn https_redirect_hop_revalidated_private_refused() {
+    // An http → https redirect to a private address is re-validated
+    // before the TLS handshake on that hop (no ClientHello to the
+    // private IP): the error is RefusedTarget, not TlsFailed.
+    let (url, handle) = spawn_once(
+        b"HTTP/1.1 302 Found\r\nLocation: https://10.0.0.1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec(),
+    )
+    .await;
+    let mut limits = limits_loopback(Duration::from_secs(5), 1024);
+    limits.allow_redirects = true;
+    let err = fetch(&url, limits)
+        .await
+        .expect_err("private https hop must be re-validated and refused");
+    assert!(
+        matches!(err, EgressError::RefusedTarget),
+        "expected RefusedTarget on https hop, got {err:?} ({err})"
+    );
+    let _ = handle.await;
 }
 
 #[tokio::test]
