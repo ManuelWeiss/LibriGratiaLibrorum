@@ -19,6 +19,8 @@ import type {
   MissingItemDto,
   MissingResponse,
   MoveResponse,
+  ProviderCandidateDto,
+  ProviderCandidatesResponse,
   ScanEnqueueResponse,
   ScanResponse,
   SearchFacetsDto,
@@ -247,6 +249,27 @@ function isMoveResponse(value: unknown): value is MoveResponse {
   return isRecord(value) && isNumber(value["job_id"]) && isString(value["state"]);
 }
 
+function isProviderCandidateDto(value: unknown): value is ProviderCandidateDto {
+  return (
+    isRecord(value) &&
+    isString(value["ol_key"]) &&
+    isString(value["title"]) &&
+    Array.isArray(value["authors"]) &&
+    value["authors"].every(isString) &&
+    isNullableNumber(value["first_publish_year"]) &&
+    isNullableString(value["isbn"]) &&
+    isNullableNumber(value["cover_id"])
+  );
+}
+
+function isProviderCandidatesResponse(value: unknown): value is ProviderCandidatesResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["candidates"]) &&
+    value["candidates"].every(isProviderCandidateDto)
+  );
+}
+
 function isSplitResponse(value: unknown): value is SplitResponse {
   return (
     isRecord(value) &&
@@ -302,6 +325,7 @@ export const guards = {
   isDuplicatesResponse,
   isMergeResponse,
   isMoveResponse,
+  isProviderCandidatesResponse,
   isScanResponse,
   isScanEnqueueResponse,
   isSplitResponse,
