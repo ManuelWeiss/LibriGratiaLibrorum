@@ -1,0 +1,74 @@
+# E2E (Playwright)
+
+Critical-path UI tests against a real scratch server (no mocks).
+One spec file per path, Chromium headless shell only, serial (`workers: 1`).
+
+## Run
+
+From the repo root, on this box (non-login shell, so export first):
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+export LD_LIBRARY_PATH="$HOME/.local/debroot/usr/lib/x86_64-linux-gnu"
+node --version  # v22.24.0 here (not v26); @playwright/test 1.66 needs >=20
+npm --prefix frontend ci
+npm --prefix frontend run test:e2e
+```
+
+`test:e2e` = `npm run build` (tsc + vite) + `cargo build -p lgl-server
+-p lgl-cli` (the server embeds `frontend/dist` at compile time) +
+`npx playwright test`. `npx playwright test` alone also works once the
+frontend + server are built (Playwright's `webServer` then boots
+`e2e/boot.mjs`).
+
+Env vars: `E2E_PORT` (default `18123`), `E2E_BASE_URL` (default
+derived from `E2E_PORT`), `E2E_KEEP_DATA=1` to keep the scratch dir
+for post-mortem (default: removed on shutdown). Browsers are reused
+from `~/.cache/ms-playwright` (chromium rev 1259 matches
+@playwright/test 1.66); no `playwright install` needed on this box.
+If launching fails with "Executable doesn't exist", run
+`npx playwright install chromium` (headless shell included).
+
+## Seeded server
+
+`e2e/boot.mjs` seeds fresh per run under `os.tmpdir()` (`mkdtemp`),
+the `lgl-e2e` way — nothing else. Data dir is random per run; the
+layout below is fixed:
+
+- Users: `alice` admin (`alicepw12345`), `bob` (`bobpw1234567`)
+  (exact passwords from `.opencode/skills/lgl-e2e/SKILL.md`).
+- Collections (CLI `collection-add`, both `managed`): `e2e-main`
+  (scanned) and `e2e-dst` (empty move destination). `bob` granted
+  `read` on `e2e-main` via `lgl share add`.
+- Books (4 EPUBs via `scripts/make-epub.py`, scanned with
+  `lgl scan --enqueue` + `lgl worker run --until-idle` so the Jobs
+  view has a finished `scan_collection` job before serve):
+  `Bulk Alpha E2E` / `Bulk Beta E2E` (author `E2E Bulk Author`),
+  `Move Target E2E`, `Shelf Target E2E` — all in `e2e-main`.
+- Server config is `bind_addr = "127.0.0.1:<E2E_PORT>"` +
+  `data_dir = <scratch>/data`; the server's background worker
+  (5s poll) completes move jobs, matching the UI's 5s job poll.
+
+Specs are independent: each uses dedicated books/users/shelves and
+unique random suffixes (`e2e/helpers.ts`), asserting via explicit
+`expect` waits (no `waitForTimeout`). Order does not matter; serial
+execution only avoids shared-server contention.
+
+## Specs
+
+| File | Proves |
+|---|---|
+| `login.spec.ts` | Happy login lands on Library; wrong password stays on `/login` with `Invalid credentials.` |
+| `library-bulk-edit.spec.ts` | Search + select both bulk books + bulk edit (unique tag) applies to both (re-search finds both) |
+| `move-copy.spec.ts` | Copy via the shared move panel queues (`Move queued (job N)`) then `Moved 1 book to "e2e-dst".` |
+| `shelves.spec.ts` | Create uniquely-named shelf + assign via library bulk bar + book on shelf detail |
+| `users-admin.spec.ts` | Admin creates unique user, revokes its session (cookie then lands on `/login`), disables it |
+| `jobs.spec.ts` | Jobs view lists the seeded `scan_collection` job as `done` with summary `e2e-main` |
+
+Selectors are `getByRole`/`getByLabel`/`getByText` against the
+existing markup (every input already carries an `aria-label` or a
+`label for=` association) — no `data-testid` was needed and none
+were added.
+
+`test-results/` and `playwright-report/` are gitignored. Do not
+commit them.
