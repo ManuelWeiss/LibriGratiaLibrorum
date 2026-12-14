@@ -5,6 +5,7 @@
 
 import { ApiProblemError, describeError } from "../api.js";
 import type { BookDto } from "../api.js";
+import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, loading, seriesLabel } from "../ui.js";
 
@@ -161,6 +162,18 @@ export async function renderShelves(host: HTMLElement, ctx: ViewCtx): Promise<vo
   clear(host);
   host.append(h("h1", {}, "Shelves"), createForm, list);
   await renderList();
+
+  // Live resync (see `sse_consume.ts`): the server emits no `shelf.*`
+  // topic today (filing/removing a book elsewhere emits nothing), so
+  // this is in place for the day it does — remote shelf changes
+  // will repaint the list with no further view work. The create form
+  // (name input + errors) lives outside `list`, so an unsent shelf
+  // name survives any repaint; there is no selection here.
+  subscribeSseRefresh({
+    prefixes: ["shelf."],
+    isAlive: () => host.isConnected,
+    refresh: () => renderList(),
+  });
 }
 
 export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promise<void> {
@@ -325,8 +338,11 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
   }
 
   const booksHost = h("div", { class: "shelf-books" });
-  const renderShelf = async (): Promise<void> => {
-    selected.clear();
+  // `preserveSelection` is for live SSE repaints only (the bulk
+  // selection is in-progress state); user-triggered renders clear
+  // it, like the library view.
+  const renderShelf = async (preserveSelection = false): Promise<void> => {
+    if (!preserveSelection) selected.clear();
     clear(booksHost);
     try {
       const shelf = await ctx.api.getShelf(shelfUuid);
@@ -393,4 +409,18 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
   clear(host);
   host.append(booksHost, message, h("h2", {}, "Add a book"), addForm, addResults);
   await renderShelf();
+
+  // Live resync (see `sse_consume.ts`): book titles on this shelf
+  // change with `book.` / `books.` edits elsewhere (`file.` covers
+  // the filename-fallback title), and a future `shelf.*` topic will
+  // cover remote filing/removal (the server emits none today — see
+  // the list view's note). Preservation: the add-book search +
+  // results, the message banner, and the add form all live outside
+  // `booksHost`, and the bulk selection survives via
+  // `renderShelf(true)` — so no deferral is needed.
+  subscribeSseRefresh({
+    prefixes: ["shelf.", "book.", "books.", "file."],
+    isAlive: () => host.isConnected,
+    refresh: () => renderShelf(true),
+  });
 }

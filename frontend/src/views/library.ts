@@ -4,7 +4,9 @@
 // parameter).
 //
 // Multi-select: checkboxes on cards/rows feed a page-scoped selection
-// (cleared on every re-render — no cross-page memory). The bulk bar
+// (cleared on every user-triggered re-render — no cross-page memory;
+// live SSE repaints preserve it instead, see the subscription at the
+// bottom of `renderLibrary`). The bulk bar
 // (count + shelf picker + Add + Merge + Edit + Move) calls the batch
 // endpoint exactly once for Add (all-or-nothing, so the UI reports a
 // single 204 success or the problem detail — partial states cannot
@@ -22,6 +24,7 @@
 import type { BookDto, SearchResponse } from "../api.js";
 import { describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
+import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
 import { mountMovePanel } from "./move.js";
@@ -291,6 +294,14 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   // One-shot info banner shown by the next render (bulk-edit success
   // re-renders the page, so the banner must survive that re-render).
   let bulkFlash: string | null = null;
+  // The bulk panel of the latest render (merge / bulk-edit / move
+  // form host). Non-empty means a form is open: live repaints defer
+  // until it closes (see the subscription at the bottom).
+  let currentPanel: HTMLElement | null = null;
+  // Live-resync handle, assigned at the bottom of this function.
+  // Bulk-bar close handlers reference it (they only run after it is
+  // assigned) to flush a repaint deferred while their form was open.
+  let sseRefresh: ReturnType<typeof subscribeSseRefresh> | null = null;
 
   const searchInput = document.createElement("input");
   searchInput.type = "search";
@@ -353,6 +364,9 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     function selectionChanged(): void {
       clear(panel);
       sync();
+      // Closing the panel this way ends the deferral too: run the
+      // repaint that waited for the form (selection preserved).
+      sseRefresh?.flushDeferred();
     }
 
     selectAll.addEventListener("change", () => {
@@ -420,6 +434,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       cancelBtn.addEventListener("click", () => {
         clear(panel);
         sync();
+        // Form closed: run any repaint deferred while it was open.
+        sseRefresh?.flushDeferred();
       });
       confirmBtn.addEventListener("click", () => {
         void (async () => {
@@ -475,6 +491,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       cancelBtn.addEventListener("click", () => {
         clear(panel);
         sync();
+        // Form closed: run any repaint deferred while it was open.
+        sseRefresh?.flushDeferred();
       });
       applyBtn.addEventListener("click", () => {
         void (async () => {
@@ -637,6 +655,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           onClose: () => {
             clear(panel);
             sync();
+            // Form closed: run any repaint deferred while it was open.
+            sseRefresh?.flushDeferred();
           },
         },
       );
@@ -706,8 +726,20 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   }
 
   const body = h("div", { class: "library-body" });
-  const render = async (): Promise<void> => {
-    selected.clear();
+  const render = async (options?: { preserveSelection?: boolean; keepInfoBanner?: boolean }): Promise<void> => {
+    // Live repaint (`keepInfoBanner`): carry a visible one-shot info
+    // banner through the repaint. The actor receives its own event
+    // too, and the server's 250ms outbox poll puts that event well
+    // after the success render that set the banner — dropping it in
+    // the trailing repaint would race the user's read of it.
+    // User-triggered renders keep the old behavior (banner consumed).
+    const carriedFlash = options?.keepInfoBanner
+      ? (body.querySelector(".banner-info")?.textContent ?? null)
+      : null;
+    // Live repaint (`preserveSelection`): the bulk selection is the
+    // user's in-progress state, so only user-triggered renders
+    // (search / page / layout / own success) clear it.
+    if (!options?.preserveSelection) selected.clear();
     clear(body);
     const loadingEl = loading(query ? "Searching…" : "Loading books…");
     body.append(loadingEl);
@@ -716,6 +748,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         const search = await ctx.api.search(query, PAGE_SIZE, offset);
         const container = h("div", { class: "library-main" });
         const bulk = buildBulkBar(search.items);
+        currentPanel = bulk.panel;
         const items = h("div", { class: mode === "grid" ? "book-grid" : "book-list" });
         if (search.items.length === 0) {
           items.append(emptyState("No books match your search."));
@@ -743,6 +776,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         const page = await ctx.api.listBooks(PAGE_SIZE, offset);
         const container = h("div", { class: "library-main" });
         const bulk = buildBulkBar(page.items);
+        currentPanel = bulk.panel;
         if (page.items.length === 0) {
           container.append(emptyState("Your library is empty. Scan a collection to add books."));
         }
@@ -773,6 +807,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     if (bulkFlash !== null) {
       body.prepend(infoBanner(bulkFlash));
       bulkFlash = null;
+    } else if (carriedFlash !== null && carriedFlash !== "") {
+      body.prepend(infoBanner(carriedFlash));
     }
   };
 
@@ -805,4 +841,23 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     body,
   );
   await render();
+
+  // Live resync (see `sse_consume.ts`): book/file events repaint
+  // the grid with the same query (`render`). Prefixes: `book.` /
+  // `books.` cover edited / merged / split / created / bulk-edited;
+  // `file.` covers moved / added / missing (the server has no
+  // book-deleted topic — a moved book's files and a scan's imports
+  // surface as file events). Preservation: the search box lives
+  // outside `body`, so unsent search text survives any repaint; the
+  // bulk selection survives via `preserveSelection`; an open bulk
+  // panel (merge / bulk-edit / move form) defers the repaint until
+  // the panel closes (its close handlers above flush the deferred
+  // refresh). The shelf picker choice is the one ephemeral bit —
+  // same as on any user-triggered re-render (pagination, search).
+  sseRefresh = subscribeSseRefresh({
+    prefixes: ["book.", "books.", "file."],
+    isAlive: () => host.isConnected,
+    isBusy: () => currentPanel !== null && currentPanel.childNodes.length > 0,
+    refresh: () => render({ preserveSelection: true, keepInfoBanner: true }),
+  });
 }

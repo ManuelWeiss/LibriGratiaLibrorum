@@ -15,6 +15,7 @@
 //   follow-up, not approximated here).
 
 import { describeError, type CollectionDto, type ScanResponse } from "../api.js";
+import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
 import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
 
@@ -85,6 +86,10 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
   );
 
   const listHost = h("div", {});
+  // A rescan poll is mid-flight: live repaints defer until it ends
+  // (a repaint would rebuild the "Scanning…" button under its own
+  // poll). The poll's own refresh on completion covers the data.
+  let scanBusy = false;
 
   function buildRows(rows: CollectionDto[], onScanDone: () => Promise<void>): HTMLTableSectionElement {
     const tbody = h("tbody", {});
@@ -103,6 +108,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
         button.addEventListener("click", () => {
           void (async () => {
             clear(status);
+            scanBusy = true;
             button.disabled = true;
             button.textContent = "Scanning…";
             if (!isAdmin) {
@@ -115,6 +121,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
                 button.disabled = false;
                 button.textContent = "Rescan";
               }
+              scanBusy = false;
               return;
             }
             let jobId: number;
@@ -124,6 +131,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
               status.append(errorBanner(describeError(error)));
               button.disabled = false;
               button.textContent = "Rescan";
+              scanBusy = false;
               return;
             }
             const timer = window.setInterval(() => {
@@ -136,6 +144,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
                   const job = await ctx.api.getJob(jobId);
                   if (job.state === "done") {
                     window.clearInterval(timer);
+                    scanBusy = false;
                     await onScanDone();
                     status.append(infoBanner(asyncScanMessage(collection.name)));
                   } else if (
@@ -144,6 +153,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
                     job.state === "failed"
                   ) {
                     window.clearInterval(timer);
+                    scanBusy = false;
                     status.append(
                       errorBanner(
                         `Scan of "${collection.name}" ${job.state}${job.error ? `: ${job.error}` : ""}.`,
@@ -154,6 +164,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
                   }
                 } catch (error) {
                   window.clearInterval(timer);
+                  scanBusy = false;
                   status.append(errorBanner(describeError(error)));
                   button.disabled = false;
                   button.textContent = "Rescan";
@@ -257,4 +268,27 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
 
   paint(collections);
   host.append(h("div", { class: "page-head" }, h("h1", {}, "Collections")), createForm, status, listHost);
+
+  // Live resync (see `sse_consume.ts`): `scan.*` (+ `calibre.`)
+  // change the book counts this table shows; collection
+  // create/delete emits no topic today (a future `collection.*`
+  // topic will cover it). Preservation: the create form lives
+  // outside `listHost` (unsent input survives), and a repaint
+  // defers while a rescan poll is mid-flight (`scanBusy` above —
+  // the poll's own refresh covers the data when it finishes).
+  // Refresh failures banner through the view's own status slot,
+  // like the manual/poll paths.
+  subscribeSseRefresh({
+    prefixes: ["scan.", "calibre.", "collection."],
+    isAlive: () => host.isConnected,
+    isBusy: () => scanBusy,
+    refresh: async () => {
+      try {
+        await refresh();
+      } catch (error) {
+        clear(status);
+        status.append(errorBanner(describeError(error)));
+      }
+    },
+  });
 }
