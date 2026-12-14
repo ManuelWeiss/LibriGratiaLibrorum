@@ -5,6 +5,7 @@
 import { createApi, describeError, UnauthorizedError } from "./api.js";
 import { AuthSession } from "./auth.js";
 import { Router, safeNext } from "./router.js";
+import { SSE_EVENT_NAME, SseClient, type SseEvent } from "./sse.js";
 import type { ViewCtx } from "./view.js";
 import { renderBook } from "./views/book.js";
 import { renderCollections } from "./views/collections.js";
@@ -33,6 +34,20 @@ const router = new Router([
 ]);
 
 const auth = new AuthSession();
+
+// Single SSE owner (see `sse.ts`): the stream lives for the whole
+// authenticated session, closes while the tab is hidden, and
+// reconnects on return. Events are surfaced as a window event for
+// future views to consume; this slice does not re-render on them.
+const sseClient = new SseClient({
+  onEvent: (event: SseEvent) => {
+    window.dispatchEvent(new CustomEvent(SSE_EVENT_NAME, { detail: event }));
+  },
+});
+auth.subscribe((state) => {
+  if (state.status === "authenticated") sseClient.start();
+  else sseClient.stop();
+});
 
 const api = createApi({
   onUnauthorized: () => {
