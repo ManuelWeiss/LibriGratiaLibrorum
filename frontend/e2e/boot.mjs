@@ -79,6 +79,7 @@ const books = [
   ["bulk-beta.epub", "Bulk Beta E2E", "E2E Bulk Author", "beta-marker"],
   ["move-target.epub", "Move Target E2E", "E2E Move Author", "move-marker"],
   ["shelf-target.epub", "Shelf Target E2E", "E2E Shelf Author", "shelf-marker"],
+  ["provider-target.epub", "Provider Target E2E", "E2E Provider Author", "provider-marker"],
 ];
 for (const [file, title, creator, marker] of books) {
   execFileSync("python3", [makeEpub, path.join(libMain, file), title, creator, marker], {

@@ -15,6 +15,7 @@ export const BULK_ALPHA_TITLE = "Bulk Alpha E2E";
 export const BULK_BETA_TITLE = "Bulk Beta E2E";
 export const MOVE_TARGET_TITLE = "Move Target E2E";
 export const SHELF_TARGET_TITLE = "Shelf Target E2E";
+export const PROVIDER_TARGET_TITLE = "Provider Target E2E";
 
 export async function fillLoginForm(page: Page, username: string, password: string): Promise<void> {
   await page.getByLabel("Username", { exact: true }).fill(username);

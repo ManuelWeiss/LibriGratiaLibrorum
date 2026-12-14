@@ -27,6 +27,8 @@ export type {
   MissingItemDto,
   MissingResponse,
   MoveResponse,
+  ProviderCandidateDto,
+  ProviderCandidatesResponse,
   ScanEnqueueResponse,
   ScanResponse,
   SearchFacetsDto,

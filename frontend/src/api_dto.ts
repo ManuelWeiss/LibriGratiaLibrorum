@@ -195,6 +195,26 @@ export interface MoveResponse {
   state: string;
 }
 
+/**
+ * One metadata-provider suggestion. Mirrors the server
+ * `ProviderCandidateDto` (`dto_providers.rs`): `cover_id` is the
+ * provider's cover identifier only (no bytes in this slice — the
+ * client never renders one). `isbn` is reference-only: the edit form
+ * has no identifier inputs, so the match panel never applies it.
+ */
+export interface ProviderCandidateDto {
+  ol_key: string;
+  title: string;
+  authors: string[];
+  first_publish_year: number | null;
+  isbn: string | null;
+  cover_id: number | null;
+}
+
+export interface ProviderCandidatesResponse {
+  candidates: ProviderCandidateDto[];
+}
+
 export interface JobDto {
   id: number;
   kind: string;

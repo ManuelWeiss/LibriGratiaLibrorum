@@ -12,6 +12,7 @@ import type {
   MergeResponse,
   MissingResponse,
   MoveResponse,
+  ProviderCandidatesResponse,
   ScanEnqueueResponse,
   ScanResponse,
   SearchResponse,
@@ -167,6 +168,7 @@ export interface Api {
   listBooks(limit: number, offset: number): Promise<BookListResponse>;
   getBook(uuid: string): Promise<BookDetailDto>;
   patchBook(uuid: string, patch: BookPatch): Promise<BookDetailDto>;
+  listProviderCandidates(uuid: string): Promise<ProviderCandidatesResponse>;
   bulkEditBook(uuids: string[], patch: BookPatch): Promise<BulkEditResponse>;
   search(q: string, limit: number, offset: number): Promise<SearchResponse>;
   listShelves(): Promise<ShelfDto[]>;
@@ -234,6 +236,16 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         `/api/v1/books/${encodeURIComponent(uuid)}`,
         { method: "PATCH", body: JSON.stringify(patch) },
         guards.isBookDetailDto,
+        "$",
+      ),
+    // The only provider this client ever sends is `openlibrary`
+    // (no provider selector exists in the UI), so the server's 422
+    // `unknown_provider` is unreachable from here by construction.
+    listProviderCandidates: (uuid) =>
+      json(
+        `/api/v1/books/${encodeURIComponent(uuid)}/provider-candidates?provider=openlibrary`,
+        { method: "GET" },
+        guards.isProviderCandidatesResponse,
         "$",
       ),
     bulkEditBook: (uuids, patch) =>
