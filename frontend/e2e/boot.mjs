@@ -100,8 +100,17 @@ runLgl(["worker", "run", "--until-idle", "--kinds", "scan_collection"]);
 console.log("[e2e-boot] seeded: alice(admin)/bob, e2e-main(managed, scanned), e2e-dst(managed, empty)");
 
 // --- Server ----------------------------------------------------------------
+// Isolated reader origin (slice 2): the app is `127.0.0.1:PORT`,
+// the reader is `localhost:PORT` — different host strings, so a
+// different browser origin with no shared cookies on the same
+// loopback listener (Host-header routing, see
+// `crates/server/src/reader_origin.rs`). `base_url` pins the
+// reader's `frame-ancestors` to the app origin.
 const configPath = path.join(tmpRoot, "config.toml");
-fs.writeFileSync(configPath, `bind_addr = "127.0.0.1:${PORT}"\ndata_dir = "${dataDir}"\n`);
+fs.writeFileSync(
+  configPath,
+  `bind_addr = "127.0.0.1:${PORT}"\ndata_dir = "${dataDir}"\nbase_url = "http://127.0.0.1:${PORT}"\nreader_base_url = "http://localhost:${PORT}"\n`,
+);
 
 let shuttingDown = false;
 const child = spawn(serverBin, ["--config", configPath], {

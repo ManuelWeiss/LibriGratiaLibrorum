@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Reader — Libri gratia librorum</title>
+    <!-- No inline script/style: the reader CSP is script-src 'self'
+         (style 'unsafe-inline' is for epub.js-injected book styles).
+         The reader logic lives in src/reader_main.ts (bundled with
+         epub.js, no CDN). -->
+  </head>
+  <body>
+    <main id="reader">
+      <header>
+        <h1 id="reader-title">Reader</h1>
+        <div class="reader-controls">
+          <button type="button" id="reader-prev">Previous page</button>
+          <button type="button" id="reader-next">Next page</button>
+          <button type="button" id="reader-close">Close reader</button>
+        </div>
+      </header>
+      <div class="reader-layout">
+        <nav id="toc" aria-label="Contents">
+          <h2>Contents</h2>
+          <p id="toc-status">Waiting for book…</p>
+          <ul id="toc-list"></ul>
+        </nav>
+        <section>
+          <div id="rendition"></div>
+          <p id="reader-status">Waiting for book…</p>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/src/reader_main.ts"></script>
+  </body>
+</html>

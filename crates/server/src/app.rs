@@ -7,7 +7,9 @@
 //! `CorsLayer` is installed.
 
 use axum::Router;
+use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -71,6 +73,17 @@ async fn method_not_allowed() -> Response {
 
 pub fn build_router(state: AppState) -> Router {
     let https_enforced = state.https_enforced;
+    let reader_base_for_guard = state.reader_base_url.clone();
+    let app_base_for_guard = state.base_url.clone();
+    // App CSP is fixed for the process: `frame-src` must name the
+    // isolated reader origin so the app page may embed it (the
+    // reader CSP's `frame-ancestors` does the inverse check).
+    // Built from the validated origin only; anything unparsable
+    // falls back to `frame-src` via `default-src 'self'`.
+    let app_csp_value = HeaderValue::from_str(&crate::reader_origin::app_csp(
+        reader_base_for_guard.as_deref(),
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"));
     let mut router = Router::new()
         .route("/healthz", get(healthz).fallback(method_not_allowed))
         .route("/readyz", get(readyz).fallback(method_not_allowed))
@@ -232,6 +245,27 @@ pub fn build_router(state: AppState) -> Router {
         )
         .fallback(crate::frontend::fallback)
         .with_state(state)
+        // Isolated reader origin (Host-header routing, plan §12):
+        // innermost layer, so its short-circuit 404s still flow
+        // through the outer security-header layers. On the reader
+        // origin only the reader document + hashed assets survive;
+        // every other path (including /api/*) is the identical 404
+        // here — the reader origin carries no privileged API and
+        // never sets a cookie. See `crate::reader_origin`.
+        .layer(axum::middleware::from_fn(
+            move |req: axum::http::Request<Body>, next: Next| {
+                let reader_base = reader_base_for_guard.clone();
+                let app_base = app_base_for_guard.clone();
+                async move {
+                    if crate::reader_origin::is_reader_host(req.headers(), reader_base.as_deref())
+                        && !crate::reader_origin::is_reader_path(req.uri().path())
+                    {
+                        return crate::reader_origin::reader_not_found(app_base.as_deref());
+                    }
+                    next.run(req).await
+                }
+            },
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("x-content-type-options"),
             HeaderValue::from_static("nosniff"),
@@ -242,13 +276,20 @@ pub fn build_router(state: AppState) -> Router {
         ))
         // `if_not_present` (not `overriding`) so the inline-content
         // endpoint can set its own stricter sandboxed CSP
-        // (`default-src 'none'; sandbox`, plan §12) per-response;
-        // every other handler sets no CSP and gets this app default.
+        // (`default-src 'none'; sandbox`, plan §12) and the reader
+        // origin its own CSP (`crate::reader_origin`) per-response;
+        // every other handler sets no CSP and gets this app default
+        // (`frame-src` names the reader origin when isolated).
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"),
+            app_csp_value,
         ))
-        .layer(SetResponseHeaderLayer::overriding(
+        // `if_not_present` (not `overriding`) so the isolated reader
+        // origin can set its own framing policy
+        // (`ALLOW-FROM <app-origin>` / `SAMEORIGIN`, see
+        // `crate::reader_origin`) per-response; every other handler
+        // sets no XFO and gets this app default `DENY`.
+        .layer(SetResponseHeaderLayer::if_not_present(
             HeaderName::from_static("x-frame-options"),
             HeaderValue::from_static("DENY"),
         ))

@@ -13,7 +13,8 @@ use crate::state::AppState;
 /// One in-process request: builds the wire request from the parts the
 /// public wrappers share (method, uri, optional Origin header, cookie,
 /// explicit authorization value, JSON body) and returns status +
-/// headers + body bytes.
+/// headers + body bytes. Extra headers live in
+/// [`on_req_with_headers`]; this wrapper passes none.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn on_req(
     app: Router,
@@ -23,6 +24,23 @@ pub(crate) async fn on_req(
     cookie: Option<&str>,
     authorization: Option<&str>,
     body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    on_req_with_headers(app, method, uri, origin, cookie, authorization, body, &[]).await
+}
+
+/// [`on_req`] plus caller-supplied extra headers (e.g. `Range`, `Host`).
+/// Extra headers are set after the shared ones, so they win on a
+/// duplicate name (mirrors a real client that sets the same header).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn on_req_with_headers(
+    app: Router,
+    method: &str,
+    uri: &str,
+    origin: bool,
+    cookie: Option<&str>,
+    authorization: Option<&str>,
+    body: Option<&str>,
+    extra_headers: &[(&str, &str)],
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut b = axum::http::Request::builder().method(method).uri(uri);
     if origin {
@@ -37,6 +55,9 @@ pub(crate) async fn on_req(
     if body.is_some() {
         b = b.header(header::CONTENT_TYPE, "application/json");
     }
+    for (name, value) in extra_headers {
+        b = b.header(*name, *value);
+    }
     let wire = body.map_or_else(axum::body::Body::empty, |s| {
         axum::body::Body::from(s.to_string())
     });
@@ -48,6 +69,26 @@ pub(crate) async fn on_req(
         .unwrap()
         .to_vec();
     (status, headers, bytes)
+}
+
+/// GET with extra headers (single `Range` or `Host` for tests).
+pub(crate) async fn get_with_headers(
+    app: Router,
+    uri: &str,
+    cookie: Option<&str>,
+    extra_headers: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    on_req_with_headers(app, "GET", uri, false, cookie, None, None, extra_headers).await
+}
+
+/// GET with a single `Range` header (reader Range tests).
+pub(crate) async fn get_with_range(
+    app: Router,
+    uri: &str,
+    cookie: Option<&str>,
+    range: &str,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    get_with_headers(app, uri, cookie, &[("range", range)]).await
 }
 
 /// [`on_req`] with a synthesized `Bearer` header from the token parts.

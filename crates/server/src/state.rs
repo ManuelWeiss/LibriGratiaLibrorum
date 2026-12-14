@@ -212,6 +212,14 @@ pub struct AppState {
     /// reports exactly what the process was started with, and tests can
     /// set it via [`AppState::with_reader_base_url`].
     pub(crate) reader_base_url: Option<String>,
+    /// App origin (`base_url` in config) for the reader origin's
+    /// `frame-ancestors` (plan §12): when set to an `http(s)` origin,
+    /// only that origin may frame the reader; unset/invalid falls back
+    /// to `'self'` (documented same-config case — the operator should
+    /// set `base_url` when serving app and reader from distinct hosts
+    /// behind a proxy, plan §14.7). Wired at startup, set directly in
+    /// tests via [`AppState::with_base_url`].
+    pub(crate) base_url: Option<String>,
     sse_counters: Arc<SseCounters>,
     login_guard: Arc<LoginGuard>,
     /// Test-only provider origin override (a local mirror URL the
@@ -235,6 +243,7 @@ impl AppState {
             sse_max_connections: crate::config::default_sse_max_connections(),
             sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
             reader_base_url: None,
+            base_url: None,
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
@@ -279,6 +288,7 @@ impl AppState {
             sse_max_connections: crate::config::default_sse_max_connections(),
             sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
             reader_base_url: None,
+            base_url: None,
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
@@ -326,6 +336,13 @@ impl AppState {
     /// to prove both `reader-config` modes without env manipulation.
     pub fn with_reader_base_url(mut self, reader_base_url: Option<String>) -> Self {
         self.reader_base_url = reader_base_url;
+        self
+    }
+
+    /// Override the app origin (reader `frame-ancestors`). The server
+    /// wires `AppConfig::base_url` at startup; tests set it directly.
+    pub fn with_base_url(mut self, base_url: Option<String>) -> Self {
+        self.base_url = base_url;
         self
     }
 

@@ -30,8 +30,8 @@ def main() -> int:
   </manifest>
   <spine><itemref idref="t"/></spine>
 </package>"""
-    nav = """<html xmlns="http://www.w3.org/1999/xhtml"><body><nav><ol><li><a href="t.xhtml">Chapter 1</a></li></ol></nav></body></html>"""
-    page = f"<html><body>{marker}</body></html>"
+    nav = """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><ol><li><a href="t.xhtml">Chapter 1</a></li></ol></nav></body></html>"""
+    page = f"""<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 1</title></head><body><p>{marker}</p></body></html>"""
     with zipfile.ZipFile(out, "w") as z:
         z.writestr("mimetype", "application/epub+zip")
         z.writestr("META-INF/container.xml", CONTAINER)
