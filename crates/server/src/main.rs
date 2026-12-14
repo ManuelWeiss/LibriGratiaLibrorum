@@ -22,6 +22,7 @@ mod dto_reader;
 mod dto_scan;
 mod dto_search;
 mod dto_shelves;
+mod dto_tokens;
 mod dto_users;
 mod edit;
 mod edit_model;
@@ -54,6 +55,7 @@ mod shelf_books;
 mod shelves;
 mod split;
 mod state;
+mod tokens;
 mod transfer;
 mod users;
 mod worker;
@@ -154,6 +156,8 @@ mod contract_spec_tests;
 #[cfg(test)]
 mod contract_split_tests;
 #[cfg(test)]
+mod contract_tokens_tests;
+#[cfg(test)]
 mod cover_tests;
 #[cfg(test)]
 mod detail_tests;
@@ -179,6 +183,8 @@ mod health_tests;
 mod merge_authz_tests;
 #[cfg(test)]
 mod merge_tests;
+#[cfg(test)]
+mod opds_audit_tests;
 #[cfg(test)]
 mod opds_extra_tests;
 #[cfg(test)]
@@ -207,6 +213,8 @@ mod split_tests;
 mod sse_caps_tests;
 #[cfg(test)]
 mod sse_tests;
+#[cfg(test)]
+mod tokens_tests;
 #[cfg(test)]
 mod transfer_tests;
 #[cfg(test)]

@@ -1761,3 +1761,102 @@ additional providers), Phase 5 plugins/OIDC/Postgres
 - Next slice (Phase 4 order per plan §12): OPDS audit follow-ups,
   then managed uploads + watched import folder (quarantine flow
   §11). Webhooks stay on ice (owner decision).
+
+## Phase 4 OPDS audit — token + Basic, same policy layer (2026-12-14, `opencode/opds-1`)
+
+Audit of the existing slice (`/opds`, `/opds/collections/{uuid}`,
+`/opds/opensearch.xml`, `opds*.rs` + the storage policy queries)
+against plan §12 item 2 (first half) + §7. Two gaps found and
+fixed; the rest already matched the REST policy and is now pinned
+by regression tests.
+
+| Gap | Fix |
+|---|---|
+| **No HTTP token issuance** (CLI `lgl token` only): OPDS readers on a remote box had no web path to a credential | Session-cookie-only self-service endpoints (below). CLI issuance untouched |
+| **OPDS links were unfollowable under Basic**: feeds accept Basic, but the download/cover link targets (`authenticated_user`) rejected every `Basic` scheme — a Basic-browsing reader got 401 on every book | `download` + `cover` now authenticate via `opds_authenticated_user` (cookie/Bearer/Basic, same transport guard + shared login rate limiter). JSON REST routes keep the cookie/Bearer-only contract (Basic on detail/`/me` still a hard 401, pinned) |
+| **Navigation ordering** (`ORDER BY name`) had no tiebreak | `visible_collections` is now `ORDER BY name, id` (both admin and non-admin arms; REST list + OPDS nav share the query, so parity is by construction) |
+| Shelves/progress sync | Deliberately NOT built: that is the second half of §12.2 (KOReader/Kobo) and stays out of this slice. OPDS has no shelf surface; regression test pins that shelf names/uuids never appear in feeds |
+
+| Surface | Behaviour |
+|---|---|
+| `GET /api/v1/auth/tokens` | Caller's own OPDS tokens (id, name, prefix, scopes, expiry, last-used — no secret material). Session only: bearer/Basic get the identical 401, so an OPDS token cannot enumerate tokens |
+| `POST /api/v1/auth/tokens` (`{name, expires_days?}`) | Issues a read-only (`["read"]`) token; 201 body carries the `lgl_...` secret once (only prefix + SHA-256 hash stored; never logged). `name` 1-64 chars trimmed, no control chars; `expires_days` absent = never, else 1-365. No `scopes` field (`deny_unknown_fields` — asking for `write` is 400, never silent narrowing) |
+| `DELETE /api/v1/auth/tokens/{id}` | Immediate revoke (next Bearer use is the identical 401). Other user's / nonexistent / non-numeric id are the identical 404 `not_found` (never 403) |
+| `POST /api/v1/auth/tokens/{id}/regenerate` | Atomic rotation (`rotate_user_token` transaction: same name, expiry carried over, scopes forced to `read` — a CLI write token rotates down, never up; no window with both/neither valid). 201 with the new secret; old token is 401 on next use; cross-user/nonexistent/non-numeric = identical 404 |
+| Download/cover as OPDS link targets | Accept cookie/Bearer/Basic via `opds_authenticated_user` (non-Basic delegates to `authenticated_user` verbatim, so precedence/fail-closed semantics are unchanged); Basic failures carry `WWW-Authenticate: Basic realm="lgl", Bearer`. Download/cover byte parity with the cookie flow is pinned for Bearer, Basic, and LAN-opt-in cases; wrong/unknown/disabled Basic is the identical 401 |
+
+Already at parity (audited, now pinned — no changes needed):
+collections visibility via the shared `visible_collections` query
+(no `root_path`, internal ids, or owner fields in feeds);
+per-collection acquisition via `list_visible_books_in_collection`
+(same ≥1-present-file, hidden-excluded rule; invisible collection
+== nonexistent == identical 404); per-file links only for files in
+that collection the caller may read (`visible_book_files_in_collection`,
+ordered by id) with basename-only titles (never a relative path);
+cover links only when `visible_book_cover` returns a row (provenance
+rule); pagination is limit/offset exactly like `GET /api/v1/books`
+(filter-before-paginate, post-filter `totalResults`, `rel=next/previous`,
+`ORDER BY title_sort, id` — walk test pins disjoint + order-stable);
+content types (`application/atom+xml; charset=utf-8`,
+`application/opensearchdescription+xml`); every error is
+`application/problem+json`; entries carry no `user_rating`,
+`source_rating`, progress percent, or CFI — even when the caller's
+own `user_book_state` row exists (seeded in the test); no presented
+token or password is ever echoed in feed/link/list bodies; a
+cross-user token sees exactly its owner's collections (its
+`user_id` flows into the same SQL policy).
+
+### Verification
+
+- 372 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 42, jobs 4, scanner 35,
+  server 227 (217 existing + 10 new: 5 `tokens_tests` (issue→list→
+  use→revoke roundtrip with bytes-identical download/cover,
+  regenerate rotation + expiry carry-over + no-secret list,
+  cross-user 404 identical to nonexistent incl. non-numeric,
+  session-only 401s on every management verb incl. Basic, issue
+  validation incl. `scopes`→400), 4 `opds_audit_tests` (Basic +
+  Bearer on download/cover with byte parity, wrong-vs-malformed
+  identical 401, plain-HTTP refusal + LAN opt-in, cross-user
+  Basic 404 identical, Basic still off JSON REST; feeds carry no
+  token/password/root paths/rel-paths/ratings/progress/shelf
+  names-uuids; cross-user token opacity on all five OPDS surfaces
+  incl. revoked; pagination walk disjoint + order-equal to the
+  full page) + 1 `tokens_contract` (declared statuses, schema-valid
+  201/list bodies, 204 empty, 401/404/400 problems));
+  storage 20 (unchanged count — `revoke/rotate_user_token`
+  exercised through the HTTP tests). Zero clippy warnings,
+  `cargo fmt --check` clean, `jscpd` green (90 clones / 2.46%,
+  exit 0; token handlers mirror the shelves/auth handler shapes).
+  `npm run typecheck` + `npm run build` green (main 76 kB;
+  reader 360 kB) — note: this box's `node` is v22.24.0, not the
+  v26 the `lgl-frontend` skill says to expect (reported, not
+  worked around per the skill; Vite 6/tsc green regardless).
+- Playwright full suite 25/25 green (`npm run test:e2e`, 1.1 min).
+- Live curl (CLI-seeded alice(admin)/bob, two scanned EPUBs each,
+  `allow_basic_over_http_lan=true`): unauthenticated `/opds` 401
+  `problem+json` + `WWW-Authenticate: Basic realm="lgl", Bearer`;
+  bob cookie `/opds` lists only `bob-priv`; `POST
+  /api/v1/auth/tokens` 201 with the secret once; list body
+  grepped secret-free; Bearer navigation shows only `bob-priv`;
+  acquisition lists the two bob titles with `.../files/{id}/download`
+  links; Bearer + Basic download 200 `application/epub+zip`
+  (valid zip, 5 entries, `attachment` basename); Basic acquisition
+  200 `application/atom+xml`; garbage token 401; bob token on
+  alice's collection and on a random uuid both 404 identical;
+  bearer-on-management 401; regenerate → old token 401, new token
+  200; cross-user revoke 404 identical to nonexistent; revoke →
+  204 then 401; OpenSearch 200 with
+  `application/opensearchdescription+xml` via Basic. (Drill EPUBs
+  carry no cover image, so no cover link appeared live; the cover
+  link auth is pinned in Rust: Basic + Bearer cover 200
+  byte-identical to the cookie.)
+- File-size notes: `tokens.rs` 277 + `opds_audit_tests.rs` 346
+  (one cohesive token-domain module / audit suite, under 400);
+  `tokens_tests.rs` is 429 lines (5 two-user fixture tests, same
+  precedent as `progress_tests.rs`); `download.rs` is exactly 250
+  after the Basic wiring; `storage/users.rs` 296 (users/sessions/
+  tokens remain one storage area).
+- Next slice (Phase 4 order per plan §12): managed uploads +
+  watched import folder (quarantine flow §11). Webhooks stay on
+  ice (owner decision).

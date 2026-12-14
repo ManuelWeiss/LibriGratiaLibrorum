@@ -22,6 +22,10 @@
 //! `GET /api/v1/books/{uuid}/files/{file_id}/download` and
 //! `GET /api/v1/books/{uuid}/cover` — so the per-file and cover-provenance
 //! checks stay the single enforcement point (no new authz logic here).
+//! Those two handlers accept the same credentials as the feeds
+//! (including Basic under the transport policy below), so an OPDS
+//! reader that browsed with Basic can follow the links it was given;
+//! the token is never embedded in a link (feeds carry no secret).
 //! Download links cover only files in the feed's collection that the
 //! caller may read; a cover link is emitted only when
 //! `visible_book_cover` returns a row for this caller (same provenance

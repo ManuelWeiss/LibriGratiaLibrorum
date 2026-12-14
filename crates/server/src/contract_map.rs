@@ -14,6 +14,14 @@ pub(crate) const CONTRACT_MAP: &[(&str, &str, &str)] = &[
     ("post", "/api/v1/auth/login", "login_contract"),
     ("post", "/api/v1/auth/logout", "logout_contract"),
     ("get", "/api/v1/auth/me", "me_contract"),
+    ("get", "/api/v1/auth/tokens", "tokens_contract"),
+    ("post", "/api/v1/auth/tokens", "tokens_contract"),
+    ("delete", "/api/v1/auth/tokens/{id}", "tokens_contract"),
+    (
+        "post",
+        "/api/v1/auth/tokens/{id}/regenerate",
+        "tokens_contract",
+    ),
     ("get", "/api/v1/collections", "collections_contract"),
     ("post", "/api/v1/collections", "collections_create_contract"),
     (
