@@ -37,8 +37,9 @@ const auth = new AuthSession();
 
 // Single SSE owner (see `sse.ts`): the stream lives for the whole
 // authenticated session, closes while the tab is hidden, and
-// reconnects on return. Events are surfaced as a window event for
-// future views to consume; this slice does not re-render on them.
+// reconnects on return. Events are surfaced as a window event; views
+// consume them through `sse_consume.ts` (debounced re-fetch of the
+// view's normal render path, per-view topic filters).
 const sseClient = new SseClient({
   onEvent: (event: SseEvent) => {
     window.dispatchEvent(new CustomEvent(SSE_EVENT_NAME, { detail: event }));
