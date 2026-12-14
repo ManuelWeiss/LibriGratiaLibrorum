@@ -27,6 +27,7 @@ export type {
   MissingItemDto,
   MissingResponse,
   MoveResponse,
+  ProgressDto,
   ProviderCandidateDto,
   ProviderCandidatesResponse,
   ReaderConfigDto,

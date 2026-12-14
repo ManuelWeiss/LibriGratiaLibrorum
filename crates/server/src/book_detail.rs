@@ -9,6 +9,7 @@ use lgl_api::ProblemDetails;
 use crate::books::{book_dto, file_basename};
 use crate::dto_books::{BookDetailDto, BookFileDto};
 use crate::errors::{internal_error, not_found_response};
+use crate::progress::progress_display_fields;
 use crate::session::authenticated_db;
 use crate::state::AppState;
 
@@ -45,6 +46,16 @@ pub(crate) async fn detail_response(
             return internal_error();
         }
     };
+    // Per-user progress/rating for this caller (best-effort display
+    // fields: a failed lookup leaves them null, never a 500).
+    let (user_rating, progress_percent, progress_updated_at) =
+        match db.get_user_book_state(user_id, row.id).await {
+            Ok(state) => progress_display_fields(state.as_ref()),
+            Err(e) => {
+                tracing::warn!(error = %e, "book detail progress failed");
+                (None, None, None)
+            }
+        };
     let book = book_dto(row);
     Json(BookDetailDto {
         uuid: book.uuid,
@@ -70,6 +81,9 @@ pub(crate) async fn detail_response(
             })
             .collect(),
         editable,
+        user_rating,
+        progress_percent,
+        progress_updated_at,
     })
     .into_response()
 }

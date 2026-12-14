@@ -85,6 +85,99 @@ pub fn progress_file_refs(progress_json: Option<&str>) -> (Option<i64>, Option<S
     (file_id, file_uuid)
 }
 
+/// Typed reading position carried by a `user_book_state.progress_json`
+/// blob (Phase 4 progress sync). The canonical envelope is
+/// `{"v":1, ...}` with only the present keys: `file_id` (integer
+/// `book_files.id`) + `file_uuid` (string `book_files.uuid`) as the
+/// portable file annotation, `cfi` (EPUB CFI — also the Kobo locator
+/// string), `percent` (0..=100 — KOReader `percent` and Kobo
+/// `percentRead`), `page` (KOReader page number), and `position_hex`
+/// (opaque KOReader/Kobo hex locator, stored verbatim). Parse is fail
+/// closed: a corrupt or wrong-typed value reads as absent, never as
+/// a guessed position.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProgressData {
+    pub file_id: Option<i64>,
+    pub file_uuid: Option<String>,
+    pub cfi: Option<String>,
+    pub percent: Option<f64>,
+    pub page: Option<i64>,
+    pub position_hex: Option<String>,
+}
+
+/// Parse a `progress_json` blob into its typed position. `None` and
+/// unparsable/non-object blobs parse to an empty position (all `None`),
+/// matching [`progress_file_refs`]' fail-closed rule.
+pub fn parse_progress(progress_json: Option<&str>) -> ProgressData {
+    let Some(raw) = progress_json else {
+        return ProgressData::default();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return ProgressData::default();
+    };
+    ProgressData {
+        file_id: value.get("file_id").and_then(|v| v.as_i64()),
+        file_uuid: value
+            .get("file_uuid")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        cfi: value
+            .get("cfi")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        percent: value.get("percent").and_then(|v| v.as_f64()),
+        page: value.get("page").and_then(|v| v.as_i64()),
+        position_hex: value
+            .get("position_hex")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    }
+}
+
+/// Serialize a typed position into its canonical `progress_json`
+/// envelope. An all-absent position serializes to `None` (stored as
+/// SQL `NULL`, never an empty `{"v":1}`); otherwise every present key
+/// is emitted exactly once. Callers validate the inputs first (caps
+/// live server-side), so the output stays well under the blob cap.
+pub fn progress_to_json(data: &ProgressData) -> Option<String> {
+    if data.file_id.is_none()
+        && data.file_uuid.is_none()
+        && data.cfi.is_none()
+        && data.percent.is_none()
+        && data.page.is_none()
+        && data.position_hex.is_none()
+    {
+        return None;
+    }
+    let mut obj = serde_json::Map::new();
+    obj.insert("v".to_string(), serde_json::json!(1));
+    if let Some(file_id) = data.file_id {
+        obj.insert("file_id".to_string(), serde_json::json!(file_id));
+    }
+    if let Some(file_uuid) = &data.file_uuid {
+        obj.insert(
+            "file_uuid".to_string(),
+            serde_json::Value::String(file_uuid.clone()),
+        );
+    }
+    if let Some(cfi) = &data.cfi {
+        obj.insert("cfi".to_string(), serde_json::Value::String(cfi.clone()));
+    }
+    if let Some(percent) = data.percent {
+        obj.insert("percent".to_string(), serde_json::json!(percent));
+    }
+    if let Some(page) = data.page {
+        obj.insert("page".to_string(), serde_json::json!(page));
+    }
+    if let Some(position_hex) = &data.position_hex {
+        obj.insert(
+            "position_hex".to_string(),
+            serde_json::Value::String(position_hex.clone()),
+        );
+    }
+    Some(serde_json::Value::Object(obj).to_string())
+}
+
 /// Reference-transfer marker accumulator (migration 0006): append one
 /// `{collection_id, rel_path_raw, rel_path_norm, content_hash}` entry to
 /// the prior `transferred_from` list (de-duplicated on the whole

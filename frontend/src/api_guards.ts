@@ -19,6 +19,7 @@ import type {
   MissingItemDto,
   MissingResponse,
   MoveResponse,
+  ProgressDto,
   ProviderCandidateDto,
   ProviderCandidatesResponse,
   ReaderConfigDto,
@@ -76,7 +77,11 @@ function baseBookFields(value: UnknownRecord): boolean {
     isNullableString(value["language"]) &&
     isNullableNumber(value["source_rating"]) &&
     isNullableString(value["authors"]) &&
-    isNullableString(value["file_name"])
+    isNullableString(value["file_name"]) &&
+    // Per-user progress fields travel with every book-carrying DTO.
+    isNullableNumber(value["user_rating"]) &&
+    isNullableNumber(value["progress_percent"]) &&
+    isNullableString(value["progress_updated_at"])
   );
 }
 
@@ -289,6 +294,21 @@ function isReaderConfigDto(value: unknown): value is ReaderConfigDto {
   );
 }
 
+function isProgressDto(value: unknown): value is ProgressDto {
+  return (
+    isRecord(value) &&
+    isString(value["book_uuid"]) &&
+    isNullableNumber(value["file_id"]) &&
+    isNullableString(value["file_uuid"]) &&
+    isNullableString(value["cfi"]) &&
+    isNullableNumber(value["page"]) &&
+    isNullableNumber(value["percent"]) &&
+    isNullableString(value["position_hex"]) &&
+    isNullableNumber(value["rating"]) &&
+    isNullableString(value["updated_at"])
+  );
+}
+
 function isJobDto(value: unknown): value is JobDto {
   return (
     isRecord(value) &&
@@ -334,6 +354,7 @@ export const guards = {
   isDuplicatesResponse,
   isMergeResponse,
   isMoveResponse,
+  isProgressDto,
   isProviderCandidatesResponse,
   isScanResponse,
   isScanEnqueueResponse,

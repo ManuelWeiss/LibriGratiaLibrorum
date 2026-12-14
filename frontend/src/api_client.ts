@@ -12,6 +12,7 @@ import type {
   MergeResponse,
   MissingResponse,
   MoveResponse,
+  ProgressDto,
   ProviderCandidatesResponse,
   ReaderConfigDto,
   ScanEnqueueResponse,
@@ -99,6 +100,27 @@ export interface BookPatch {
   authors?: string[] | null;
   tags?: string[] | null;
   identifiers?: Record<string, string> | null;
+}
+
+/**
+ * Partial progress update (request body for
+ * `PUT /api/v1/books/{uuid}/progress`). Mirrors the server
+ * `PutProgressRequest` (`dto_progress.rs`): a key left `undefined`
+ * is omitted (server keeps the stored value); explicit `null`
+ * clears; a value sets. The server merges, so a position report
+ * never erases a rating and a rating save never erases progress.
+ * `file_id`/`file_uuid` annotate the file read (both spellings are
+ * stored when either is set); `percent` is 0..=100, `page` 1-based,
+ * `rating` 0..=10 (mirroring `source_rating`).
+ */
+export interface PutProgressRequest {
+  file_id?: number | null;
+  file_uuid?: string | null;
+  cfi?: string | null;
+  page?: number | null;
+  percent?: number | null;
+  position_hex?: string | null;
+  rating?: number | null;
 }
 
 /** Called on any 401 so the app can send the user to /login. */
@@ -194,6 +216,8 @@ export interface Api {
   getJob(id: number): Promise<JobDto>;
   cancelJob(id: number): Promise<JobDto>;
   getReaderConfig(): Promise<ReaderConfigDto>;
+  getProgress(uuid: string): Promise<ProgressDto>;
+  putProgress(uuid: string, patch: PutProgressRequest): Promise<ProgressDto>;
 }
 
 export function createApi(hooks: ApiClientHooks = {}): Api {
@@ -363,6 +387,20 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json(`/api/v1/admin/jobs/${encodeURIComponent(String(id))}/cancel`, { method: "POST" }, guards.isJobDto, "$"),
     getReaderConfig: () =>
       json("/api/v1/reader-config", { method: "GET" }, guards.isReaderConfigDto, "$"),
+    getProgress: (uuid) =>
+      json(
+        `/api/v1/books/${encodeURIComponent(uuid)}/progress`,
+        { method: "GET" },
+        guards.isProgressDto,
+        "$",
+      ),
+    putProgress: (uuid, patch) =>
+      json(
+        `/api/v1/books/${encodeURIComponent(uuid)}/progress`,
+        { method: "PUT", body: JSON.stringify(patch) },
+        guards.isProgressDto,
+        "$",
+      ),
   };
 }
 

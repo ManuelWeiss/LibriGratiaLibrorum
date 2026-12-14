@@ -8,6 +8,7 @@ use lgl_api::ProblemDetails;
 
 use crate::dto_books::{BookDto, BookListQuery, BookListResponse};
 use crate::errors::internal_error;
+use crate::progress::progress_by_uuid;
 use crate::session::authenticated_page;
 use crate::state::AppState;
 
@@ -51,7 +52,22 @@ pub(crate) async fn list_books(
             return internal_error();
         }
     };
-    let items: Vec<BookDto> = rows.into_iter().map(book_dto).collect();
+    // Per-user display fields (progress/rating) attach post-filter:
+    // the rows are already visible, so the extra lookup cannot leak.
+    let uuids: Vec<String> = rows.iter().map(|r| r.uuid.clone()).collect();
+    let progress = progress_by_uuid(&db, ctx.user_id, &uuids).await;
+    let items: Vec<BookDto> = rows
+        .into_iter()
+        .map(|r| {
+            let mut dto = book_dto(r);
+            if let Some((rating, percent, updated)) = progress.get(&dto.uuid) {
+                dto.user_rating = *rating;
+                dto.progress_percent = *percent;
+                dto.progress_updated_at = updated.clone();
+            }
+            dto
+        })
+        .collect();
     Json(BookListResponse {
         items,
         total,
@@ -74,6 +90,9 @@ pub(crate) fn book_dto(r: lgl_storage::VisibleBookRow) -> BookDto {
         language: r.language,
         source_rating: r.source_rating,
         authors: r.authors,
+        user_rating: None,
+        progress_percent: None,
+        progress_updated_at: None,
     }
 }
 

@@ -34,6 +34,7 @@ use crate::listings::{list_duplicates, list_missing};
 use crate::merge::merge_books;
 use crate::opds_acquisition::opds_collection_acquisition;
 use crate::opds_feeds::{opds_navigation, opds_opensearch_description};
+use crate::progress::{get_progress, put_progress};
 use crate::provider_candidates::provider_candidates;
 use crate::reader::reader_config;
 use crate::scan::trigger_scan;
@@ -127,6 +128,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/books/{uuid}/provider-candidates",
             get(provider_candidates).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/books/{uuid}/progress",
+            get(get_progress)
+                .put(put_progress)
+                .fallback(method_not_allowed),
         )
         .route(
             "/api/v1/books/bulk-edit",

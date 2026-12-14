@@ -64,6 +64,8 @@ pub(crate) const CONTRACT_MAP: &[(&str, &str, &str)] = &[
         "/api/v1/books/{uuid}/provider-candidates",
         "provider_candidates_contract",
     ),
+    ("get", "/api/v1/books/{uuid}/progress", "progress_contract"),
+    ("put", "/api/v1/books/{uuid}/progress", "progress_contract"),
     ("get", "/opds", "opds_navigation_contract"),
     ("get", "/opds/opensearch.xml", "opds_opensearch_contract"),
     (

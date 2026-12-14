@@ -25,9 +25,30 @@
 // blob:`, `script-src 'self'`) still blocks external/scripted
 // content. The iframe view would additionally isolate styles,
 // but it cannot paginate under the required sandbox.
+//
+// Progress sync (Phase 4 §12 item 2): the reader origin carries no
+// cookies and `connect-src 'none'`, so this document cannot PUT
+// `/progress` itself. It postMessages `{type:'lgl:progress', cfi,
+// percent?}` to the parent on every `relocated` (page change) and
+// every `displayed` (chapter change, incl. TOC jumps) plus a 30 s
+// heartbeat, plus once more before close; the parent forwards +
+// throttles. `percent` is 0..=100 (the server scale: epub.js
+// `percentage` 0..=1 × 100, only once `book.locations` is
+// generated — before that the field is omitted so the parent's
+// partial merge keeps the stored value). The `displayed` leg is
+// load-bearing: epub.js 0.3.93's `InlineView` (the unit paged
+// under the `allow-scripts`-only sandbox) has no `width()`/
+// `height()` methods, so its `reportLocation`/`currentLocation`
+// path throws (`s.width is not a function`) and `relocated` never
+// fires — chapter positions must come from `displayed`'s spine
+// section (`cfiBase`, the same chapter CFI `rendition.display`
+// accepts for restore). Restore: `renderBook` scrolls to the
+// parent-sent `cfi` after the initial display (a second
+// `rendition.display` hangs on this view — see `renderBook`),
+// staying at the start on a stale CFI.
 
 import ePub from "epubjs";
-import type { NavItem, Rendition } from "epubjs";
+import type { Location, NavItem, Rendition } from "epubjs";
 // Deep import: `InlineView` is not re-exported from `epubjs`
 // (index exports only Book/Rendition/…), and it ships no types
 // for the deep path — hence `any` + the expect-error below.
@@ -69,6 +90,24 @@ function showError(message: string): void {
 
 let rendition: Rendition | null = null;
 let bookTitle = "Reader";
+// Last relocated position, re-sent by the 30 s heartbeat and once
+// before close (module scope so the close handler below flushes).
+let lastCfi: string | null = null;
+let lastPercent: number | null = null;
+
+function postProgress(): void {
+  if (lastCfi === null) return;
+  window.parent.postMessage(
+    lastPercent === null
+      ? { type: "lgl:progress", cfi: lastCfi }
+      : { type: "lgl:progress", cfi: lastCfi, percent: lastPercent },
+    "*",
+  );
+}
+
+function formatPercent(percent: number): string {
+  return `${Number.isInteger(percent) ? String(percent) : percent.toFixed(1)}%`;
+}
 
 function renderToc(items: NavItem[]): void {
   const list = document.querySelector("#toc-list");
@@ -104,7 +143,7 @@ function renderToc(items: NavItem[]): void {
   }
 }
 
-async function renderBook(mime: string, buffer: ArrayBuffer): Promise<void> {
+async function renderBook(mime: string, buffer: ArrayBuffer, savedCfi: string | null, savedPercent: number | null): Promise<void> {
   const status = statusEl();
   if (status) {
     status.replaceChildren();
@@ -175,19 +214,100 @@ async function renderBook(mime: string, buffer: ArrayBuffer): Promise<void> {
     showError("Could not open this EPUB. The file may be corrupt or not a valid EPUB.");
     return;
   }
+  // Attach the `relocated` listener BEFORE the first display: a
+  // display emits its own `relocated` (via `reportLocation`), so a
+  // late attach would miss the opening position entirely and the
+  // heartbeat (nothing to resend) would never fire. Percentages
+  // need generated locations (epub.js `percentage` 0..=1);
+  // generation is best-effort and never blocks display.
+  let locationsReady = false;
+  void book.locations
+    .generate(1024)
+    .then(() => {
+      locationsReady = true;
+    })
+    .catch(() => {
+      // Percent stays unreported; the stored value is kept.
+    });
   try {
     // Inline rendering (see module comment): no nested iframe,
     // so the opaque outer sandbox does not block layout.
     rendition = book.renderTo(host, { width: "100%", height: "100%", view: InlineView });
+    const notePosition = (cfi: string, percent: number | null): void => {
+      lastCfi = cfi;
+      lastPercent = percent;
+      postProgress();
+    };
+    const percentFromCfi = (cfi: string): number | null => {
+      if (!locationsReady) return null;
+      try {
+        const raw = book.locations.percentageFromCfi(cfi);
+        return typeof raw === "number" && Number.isFinite(raw) ? Math.min(100, Math.max(0, raw * 100)) : null;
+      } catch {
+        return null;
+      }
+    };
+    rendition.on("relocated", (location: Location) => {
+      const start = location.start;
+      const cfi = typeof start.cfi === "string" && start.cfi !== "" ? start.cfi : null;
+      if (cfi === null) return;
+      const raw = start.percentage;
+      notePosition(
+        cfi,
+        typeof raw === "number" && Number.isFinite(raw) ? Math.min(100, Math.max(0, raw * 100)) : null,
+      );
+    });
+    // Chapter positions from `displayed` (see module comment: the
+    // InlineView `relocated` path throws in epub.js 0.3.93).
+    // `section.cfiBase` is a bare spine path (`/6/2`), which
+    // `rendition.display` cannot resolve (it is neither a full CFI
+    // nor an href) — wrap it as the chapter-start CFI
+    // (`epubcfi(<base>!/4/2)`, the html/body start) so restore can
+    // `display()` it verbatim.
+    rendition.on("displayed", (section: { cfiBase?: unknown }) => {
+      const base = typeof section.cfiBase === "string" && section.cfiBase !== "" ? section.cfiBase : null;
+      if (base === null) return;
+      const cfi = base.startsWith("epubcfi(") ? base : `epubcfi(${base}!/4/2)`;
+      notePosition(cfi, percentFromCfi(cfi));
+    });
     await rendition.display();
   } catch {
     showError("Could not open this EPUB. The file may be corrupt or not a valid EPUB.");
     return;
   }
+  // Restore: scroll to the parent-sent CFI (a stale CFI from
+  // another edition stays at the start — progress is best-effort).
+  // A second `rendition.display(cfi)` is NOT usable here: the
+  // section is already visible, and the embedded manager's
+  // re-display path dereferences InlineView `offset()`/`width()`
+  // methods that do not exist in epub.js 0.3.93, throwing inside
+  // the display queue and hanging the promise forever ("Opening
+  // book…" that never settles). `getRange` + `scrollIntoView`
+  // reaches the same place without the manager.
+  let restored = false;
+  if (savedCfi !== null) {
+    try {
+      const range = rendition.getRange(savedCfi);
+      const node = range.startContainer;
+      const el = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) as Element | null;
+      el?.scrollIntoView({ block: "start" });
+      restored = true;
+    } catch {
+      // Stay at the start.
+    }
+  }
+  // 30 s heartbeat (the parent throttles again before PUT).
+  window.setInterval(postProgress, 30_000);
   const ready = statusEl();
   if (ready) {
     ready.replaceChildren();
-    ready.append(text("Reading."));
+    if (restored && savedPercent !== null) {
+      ready.append(text(`Reading — restored at ${formatPercent(savedPercent)}.`));
+    } else if (restored) {
+      ready.append(text("Reading — restored."));
+    } else {
+      ready.append(text("Reading."));
+    }
   }
 }
 
@@ -202,8 +322,10 @@ document.querySelector("#reader-next")?.addEventListener("click", () => {
   });
 });
 document.querySelector("#reader-close")?.addEventListener("click", () => {
-  // The sandboxed iframe cannot navigate the top window; ask the
-  // parent (which checks the message source) to close instead.
+  // Final position first (the parent flushes it before navigating),
+  // then the sandboxed iframe asks the parent (which checks the
+  // message source) to close instead of navigating the top window.
+  postProgress();
   window.parent.postMessage({ type: "lgl:close" }, "*");
 });
 
@@ -212,8 +334,9 @@ window.addEventListener("message", (event: MessageEvent) => {
   // Sandboxed `allow-scripts` only => opaque origin
   // (`location.origin === "null"`): origin-string checks cannot
   // work here. Accept only messages from the embedding parent
-  // window itself; the payload carries book bytes only, no
-  // credentials (see `src/views/reader.ts`).
+  // window itself; the payload carries book bytes only (plus the
+  // saved position for restore), no credentials (see
+  // `src/views/reader.ts`).
   if (event.source !== window.parent) return;
   if (received) return;
   const data = event.data as unknown;
@@ -230,5 +353,11 @@ window.addEventListener("message", (event: MessageEvent) => {
     el.replaceChildren();
     el.append(text(bookTitle));
   }
-  void renderBook(record["mime"], record["buffer"]);
+  const savedCfi = typeof record["cfi"] === "string" && record["cfi"] !== "" ? record["cfi"] : null;
+  const rawPercent = record["percent"];
+  const savedPercent =
+    typeof rawPercent === "number" && Number.isFinite(rawPercent) && rawPercent >= 0 && rawPercent <= 100
+      ? rawPercent
+      : null;
+  void renderBook(record["mime"], record["buffer"], savedCfi, savedPercent);
 });

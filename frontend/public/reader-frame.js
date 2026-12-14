@@ -29,7 +29,8 @@ window.addEventListener("message", (event) => {
   // opaque (`location.origin === "null"`) in both dev-fallback and
   // isolated modes: origin-string validation cannot work here.
   // Accept only messages from the embedding parent window itself;
-  // the parent's payload carries book bytes only, no credentials.
+  // the parent's payload carries book bytes (plus the saved
+  // position for restore, ignored here), no credentials.
   if (event.source !== window.parent) return;
   const data = event.data;
   if (!data || typeof data !== "object") return;
