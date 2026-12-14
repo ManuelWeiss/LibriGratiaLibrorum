@@ -1,18 +1,13 @@
 # Implementation status
 
-Phases 0–1 are complete; the Phase 2 backend is substantially complete and
-the first Phase 3 slices (HTTP skeleton, auth endpoints, book detail +
-downloads/covers + token auth) are merged, with the rest of the §7 matrix
-(search/shelves/missing/duplicates/edit/bulk) merged, plus OPDS 1.2 + SSE
-realtime on the same policy layer. All code
-is clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 127 tests passing (verified 2026-12-10:
-`cargo test --workspace`, `cargo clippy --workspace --all-targets --
--D warnings`, `cargo fmt --check`, plus live end-to-end runs of
-`libris watch`, the HTTP skeleton, the two-user auth flow, the
-book-detail/download/cover + bearer-token flow, the §7-matrix slice
-(search/shelves/missing/duplicates/edit/bulk), and the OPDS+SSE slice
-— details below).
+Phases 0–2 are complete; the Phase 3 backend + UI are substantially complete
+(edit UI single + bulk, move/copy transfer + physical + copy with UI, outbox
+retention, SSE caps + visibility + live views, Playwright e2e suite).
+All code is clippy-clean under `-D warnings` (zero warnings),
+fmt-clean, with 298 workspace tests passing plus 11 Playwright e2e specs
+(verified 2026-12-14: `cargo test --workspace`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo fmt --check`, `npx playwright test`,
+plus live browser verification of every UI slice — details below).
 
 ## Phase 0 — Foundations (done)
 
@@ -1330,3 +1325,119 @@ No Rust touched — cargo suite untouched (still 178/178 on `main`).
 Next: P2 (loading/error/empty consistency across views,
 collections table actions) then admin UI slices (users, jobs/scans,
 collections management) per the reordered queue above.
+
+## Polish P2 + rescan trigger (2026-12-13, `opencode/polish-p2*` + rescan)
+
+- P2a collections table actions, P2b shelves, P2c missing/duplicates
+  loading/empty consistency (2-line loading-clear fix included).
+- `POST /api/v1/collections/{name}/scan` + Rescan button on the
+  collections view; live browser proof (5 books, generation 1).
+- Gates green (179/0 at the time), `jscpd` under 5%, banner verified live.
+
+## MOBI title fix (2026-12-13, `opencode/mobi-title-fix`)
+
+- Root cause: EXTH walk read binary as text (blank titles); fixed walk +
+  blank-sanitize. `lgl inspect` + browser verified against
+  `Diary of a Wimpy Kid` sample. Merged `493b37f`.
+
+## Hostile-input / fuzz program (2026-12-13, `opencode/fuzz-*`)
+
+- `cargo-fuzz`-style hostile rounds over formats, API, scanner + leftovers.
+  Ratified limits: plain-text fields 8192 chars (descriptions 65536),
+  username/password 64 chars (identical 401 either way), scan max depth 32
+  (skip-with-warning), warnings cap 50 + summary. Machine-owned data is
+  normalized (strip controls + truncate); human-typed input is rejected
+  (400). Calibre S1 via `clean_text_field`/`clean_description`.
+- Suite grew to ~238 tests; `main` green throughout.
+
+## Admin UI (2026-12-13/14, `opencode/users-admin-*`, `jobs-admin-1`, `jobs-2-worker`, `coll-mgmt-*`)
+
+- Users: list/create/disable, password reset, session list + revoke
+  (revoke-own → login proven live). Jobs: admin list/detail/cancel +
+  server background worker + async scan enqueue + admin poll UI.
+- Collections: private-collection creation + delete/unregister
+  (scan-lock held for delete duration) + Rescan. All contract-tested,
+  browser-verified, merged.
+- Standing follow-ups (not done): non-admin job-progress reads need an
+  `initiator_user_id` migration; collection sharing deferred indefinitely
+  (CLI-only, owner decision 2026-12-13).
+
+## Metadata edit UI + null-clear fix (2026-12-14, `opencode/edit-ui-*`, `opencode/null-clear-fix`)
+
+- Single-book "Edit metadata" form (`editable` flag on `BookDetailDto`)
+  + bulk edit panel on the library bulk bar (same fields, same null/[] mapping).
+- Real bug found post-merge: serde collapsed JSON `null` into absent, so
+  scalar Clear silently kept the old value. Fixed with a tri-state
+  `Option<Option<T>>` deserializer (`opt_opt`); no handler changes needed
+  (consumers were already tri-state-correct). Proven live:
+  `'HarperCollins Publishers'` → PATCH `{"publisher": null}` → 200 → `None`.
+- 266/0 at merge; browser-verified (edit persisted across reload).
+
+## Move/copy between collections (2026-12-14, `opencode/move-1-transfer`, `move-2-physical`, `move-3-ui`)
+
+- `POST /api/v1/books/move` `{book_uuids, dest_collection, mode}` →
+  202 `{job_id}` (one `move_files` job per request, server worker).
+  Modes: `transfer` (row reassignment only, overlapping roots;
+  anti-resurrection via `0006_file_transferred_marker` column + scan
+  skip rule, proven: rescan adds 0), `physical` (hash-verified copy +
+  commit-then-delete; crash window covered by the transfer marker),
+  `copy` (same pipeline minus source delete; rescans create no dupes).
+- Auth: read source + write dest, invisible==nonexistent, writer-only
+  paths 422-consistent. Destination dedup joins on exact content-hash.
+- UI: shared Move/Copy panel on book detail + library bulk bar (mode
+  radio with plan semantics, 202 → poll → success banner; selection kept
+  on failure; non-admin writers see queued-only — initiator scoping still
+  open, see above). Browser-proven incl. the negative (physical out of a
+  readonly collection refused, banner + selection kept).
+- 291/0 at merge.
+
+## Outbox retention (2026-12-14, `opencode/outbox-retention`)
+
+- `prune_outbox(older_than_days)`: deletes rows older than
+  `outbox_retention_days` (default 30, TOML + `LGL_` env) keeping the
+  newest row (max-id cursors stay valid) and never touching claimed rows.
+  Hourly from the server worker loop. Stale SSE cursors unaffected
+  (gap-tolerant range scan). Webhooks stay on ice (owner decision).
+- 273/0 at merge.
+
+## UI end-to-end suite (2026-12-14, `opencode/ui-e2e-1`)
+
+- Vendored `webapp-testing` skill project-local (`.opencode/skills/`);
+  no worker restart needed. Worker box can now run real browsers without
+  sudo (user-space Node + Chromium headless shell + `apt-get download`
+  system libs into `~/.local`).
+- `frontend/e2e/` (Playwright, chromium headless shell, serial): login
+  ± wrong password, bulk edit, move copy, shelves, users admin
+  (create/disable/revoke + real invalidation), jobs view, SSE visibility,
+  SSE consume — 11 specs, retries:0, green on both boxes (suite is
+  portable; only requires the pinned browser rev per the README).
+- 298/0 + 11 e2e at merge.
+
+## SSE hardening + live views (2026-12-14, `opencode/sse-caps-1`, `sse-visibility-1`, `sse-consume-1`)
+
+- Caps: global 64 + per-user 8 concurrent streams (config + env),
+  over-cap → 429 problem-details + `Retry-After: 5`. RAII guard in
+  `state.rs` (every exit path releases; counters return to baseline —
+  leak-tested). Poll model, 30-min lifetime, per-poll revocation
+  re-check unchanged.
+- Client: the frontend never opened `/events` before — new `sse.ts`
+  `SseClient` (fetch + explicit `Last-Event-ID`, since native
+  EventSource can't set headers) with hidden-tab close + replay
+  reconnect (single backoff path, toggle-guard, 401 stops, 429 honors
+  Retry-After). Surfaced as `window lgl:sse-event`.
+- Views consume it: library/jobs/shelves/collections re-fetch on
+  relevant topics (300ms shared debounce, silent, selection + open
+  forms preserved/deferred per view; jobs 5s poll kept as fallback).
+  Two-context e2e + live two-tab browser proof (edit elsewhere appears
+  without reload). First live event delivery in app history.
+- 298/0 + 11 e2e at merge.
+
+## Next — consolidated (2026-12-14)
+
+Done since the P1 note: P2, rescan, MOBI fix, fuzz program, admin UI
+(users/sessions/jobs/collections), edit UI + null-clear, move/copy +
+UI, outbox retention, UI e2e, SSE caps/visibility/consume.
+Outstanding: initiator-scoped job reads (`initiator_user_id`
+migration), server-emitted shelf topics (remote filing still needs
+manual refresh), Phase 4 reader/OPDS/providers/uploads/webhooks,
+Phase 5 plugins/OIDC/Postgres (see implementation-plan §§12–15).
