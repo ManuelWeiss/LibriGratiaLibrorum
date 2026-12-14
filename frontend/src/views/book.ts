@@ -146,6 +146,10 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
       download.href = `/api/v1/books/${encodeURIComponent(detail.uuid)}/files/${file.id}/download`;
       download.textContent = `Download ${file.filename}`;
       download.setAttribute("download", file.filename);
+      const read = document.createElement("a");
+      read.href = `/reader/${encodeURIComponent(detail.uuid)}?file=${encodeURIComponent(String(file.id))}`;
+      read.textContent = `Read ${file.filename}`;
+      read.dataset.route = "";
       tbody.append(
         h(
           "tr",
@@ -154,7 +158,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
           h("td", {}, file.filename),
           h("td", {}, file.format),
           h("td", {}, formatSize(file.size)),
-          h("td", {}, download),
+          h("td", {}, download, " ", read),
         ),
       );
     }

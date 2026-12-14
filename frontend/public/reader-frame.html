@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Reader</title>
+    <!-- No inline script/style: the app CSP is default-src 'self',
+         so the placeholder logic lives in reader-frame.js. The
+         script is classic (not type=module): module scripts are
+         CORS-mode and are blocked from the sandboxed iframe's
+         opaque origin when the server sends no CORS headers
+         (deny-by-default); classic scripts load no-cors. -->
+    <script src="/reader-frame.js"></script>
+  </head>
+  <body>
+    <main id="reader-placeholder">
+      <p class="status">Waiting for book…</p>
+    </main>
+  </body>
+</html>

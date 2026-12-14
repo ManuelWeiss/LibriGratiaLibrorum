@@ -440,6 +440,14 @@ a {
   margin-bottom: 1rem;
 }
 
+.reader-frame {
+  width: 100%;
+  min-height: 24rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+}
+
 @media (max-width: 700px) {
   .topbar {
     gap: 0.5rem;

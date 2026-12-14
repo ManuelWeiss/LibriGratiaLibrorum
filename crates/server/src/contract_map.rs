@@ -31,6 +31,12 @@ pub(crate) const CONTRACT_MAP: &[(&str, &str, &str)] = &[
         "/api/v1/books/{uuid}/files/{file_id}/download",
         "download_contract",
     ),
+    (
+        "get",
+        "/api/v1/books/{uuid}/files/{file_id}/content",
+        "content_contract",
+    ),
+    ("get", "/api/v1/reader-config", "reader_config_contract"),
     ("get", "/api/v1/books/missing", "missing_contract"),
     ("get", "/api/v1/duplicates", "duplicates_contract"),
     ("get", "/api/v1/search", "search_contract"),

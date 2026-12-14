@@ -15,7 +15,9 @@ use crate::state::AppState;
 /// probes (never the extension, never stored metadata). Unknown content
 /// is served as `application/octet-stream` (with `nosniff` + attachment
 /// the client cannot be tricked into rendering it as anything else).
-fn sniff_download_mime(head: &[u8]) -> &'static str {
+/// Shared by download (attachment) and content (inline): the sniff
+/// rule is identical, only the disposition/headers differ.
+pub(crate) fn sniff_download_mime(head: &[u8]) -> &'static str {
     use lgl_formats::FormatHandler as _;
     let limits = lgl_formats::ParseLimits::default();
     if lgl_formats::epub::EpubHandler::new(limits.clone()).probe(head) {
@@ -51,8 +53,8 @@ fn download_filename(rel_path_raw: &str) -> String {
 /// thread reads the fd (never the path again), so bytes come from the
 /// opened snapshot: a later rename/replace/truncate of the path cannot
 /// change what is served (plan section 11). Reading stops at the length
-/// the fd reported when it was opened.
-fn spawn_fd_stream(
+/// the fd reported when it was opened. Shared by download and content.
+pub(crate) fn spawn_fd_stream(
     mut file: lgl_collfs::OpenedFile,
     total: u64,
 ) -> crate::channel_stream::ChannelStream<std::io::Error> {
@@ -81,6 +83,94 @@ fn spawn_fd_stream(
     crate::channel_stream::ChannelStream { rx }
 }
 
+/// One visible `book_files` row opened descriptor-relative to its
+/// collection root, with the sniff head read from the same fd and the
+/// fd rewound for streaming. The single open is the security
+/// invariant for both download and content (plan §11): the path is
+/// never re-resolved, and the stream serves the opened snapshot.
+/// `log` names the caller in warn logs only (no uuid/path/secret).
+pub(crate) struct OpenedVisibleFile {
+    pub(crate) opened: lgl_collfs::OpenedFile,
+    pub(crate) total: u64,
+    pub(crate) head: Vec<u8>,
+    /// Stored raw relative path (download's server-derived filename
+    /// only; content never exposes it).
+    pub(crate) rel_path_raw: String,
+}
+
+pub(crate) async fn open_visible_book_file(
+    db: &lgl_storage::Db,
+    user_id: i64,
+    is_admin: bool,
+    uuid: &str,
+    file_id_raw: &str,
+    log: &'static str,
+) -> Result<OpenedVisibleFile, Response> {
+    // A non-numeric file_id is simply a nonexistent file: identical 404.
+    let Ok(file_id) = file_id_raw.parse::<i64>() else {
+        return Err(not_found_response());
+    };
+    let row = match db.visible_book_file(user_id, is_admin, uuid, file_id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return Err(not_found_response()),
+        Err(e) => {
+            tracing::warn!(error = %e, "{}", log);
+            return Err(internal_error());
+        }
+    };
+    // One open, descriptor-relative to the collection root. Everything
+    // below reads this fd; the path is never re-resolved.
+    let fs = match lgl_collfs::open_collection(
+        std::path::Path::new(&row.root_path),
+        row.follow_symlinks,
+    ) {
+        Ok(fs) => fs,
+        Err(e) => {
+            tracing::warn!(error = %e, book_id = row.book_id, "{}", log);
+            return Err(file_unavailable());
+        }
+    };
+    let mut opened = match fs.open_read(&lgl_collfs::RelativePath {
+        raw: row.rel_path_raw.clone(),
+        norm: row.rel_path_norm.clone(),
+    }) {
+        Ok(opened) => opened,
+        Err(e) => {
+            tracing::warn!(error = %e, book_id = row.book_id, "{}", log);
+            return Err(file_unavailable());
+        }
+    };
+    // Sniff the head from the same fd, then rewind it for the stream.
+    let total = opened.len();
+    let mut head = vec![0u8; total.min(4096) as usize];
+    {
+        use std::io::Read as _;
+        let mut filled = 0;
+        while filled < head.len() {
+            match opened.read(&mut head[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) => {
+                    tracing::warn!(error = %e, "{}", log);
+                    return Err(file_unavailable());
+                }
+            }
+        }
+        head.truncate(filled);
+        use std::io::{Seek as _, SeekFrom};
+        if let Err(e) = opened.seek(SeekFrom::Start(0)) {
+            tracing::warn!(error = %e, "{}", log);
+            return Err(file_unavailable());
+        }
+    }
+    Ok(OpenedVisibleFile {
+        opened,
+        total,
+        head,
+        rel_path_raw: row.rel_path_raw,
+    })
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/books/{uuid}/files/{file_id}/download",
@@ -103,74 +193,33 @@ pub(crate) async fn download_book_file(
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    // A non-numeric file_id is simply a nonexistent file: identical 404.
-    let Ok(file_id) = file_id_raw.parse::<i64>() else {
-        return not_found_response();
-    };
     let db = match db_ref(&state) {
         Ok(db) => db,
         Err(resp) => return resp,
     };
-    let row = match db
-        .visible_book_file(ctx.user_id, ctx.is_admin(), &uuid, file_id)
-        .await
+    let opened_file = match open_visible_book_file(
+        db,
+        ctx.user_id,
+        ctx.is_admin(),
+        &uuid,
+        &file_id_raw,
+        "download lookup/open failed",
+    )
+    .await
     {
-        Ok(Some(row)) => row,
-        Ok(None) => return not_found_response(),
-        Err(e) => {
-            tracing::warn!(error = %e, "download lookup failed");
-            return internal_error();
-        }
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
-    // One open, descriptor-relative to the collection root. Everything
-    // below reads this fd; the path is never re-resolved.
-    let fs = match lgl_collfs::open_collection(
-        std::path::Path::new(&row.root_path),
-        row.follow_symlinks,
-    ) {
-        Ok(fs) => fs,
-        Err(e) => {
-            tracing::warn!(error = %e, book_id = row.book_id, "collection root unavailable");
-            return file_unavailable();
-        }
-    };
-    let mut opened = match fs.open_read(&lgl_collfs::RelativePath {
-        raw: row.rel_path_raw.clone(),
-        norm: row.rel_path_norm.clone(),
-    }) {
-        Ok(opened) => opened,
-        Err(e) => {
-            tracing::warn!(error = %e, book_id = row.book_id, "download open failed");
-            return file_unavailable();
-        }
-    };
-    // Sniff the head from the same fd, then rewind it for the stream.
-    let total = opened.len();
-    let mut head = vec![0u8; total.min(4096) as usize];
-    {
-        use std::io::Read as _;
-        let mut filled = 0;
-        while filled < head.len() {
-            match opened.read(&mut head[filled..]) {
-                Ok(0) => break,
-                Ok(n) => filled += n,
-                Err(e) => {
-                    tracing::warn!(error = %e, "download sniff failed");
-                    return file_unavailable();
-                }
-            }
-        }
-        head.truncate(filled);
-        use std::io::{Seek as _, SeekFrom};
-        if let Err(e) = opened.seek(SeekFrom::Start(0)) {
-            tracing::warn!(error = %e, "download rewind failed");
-            return file_unavailable();
-        }
-    }
+    let OpenedVisibleFile {
+        opened,
+        total,
+        head,
+        rel_path_raw,
+    } = opened_file;
     let mime = sniff_download_mime(&head);
     let disposition = format!(
         "attachment; filename=\"{}\"",
-        download_filename(&row.rel_path_raw)
+        download_filename(&rel_path_raw)
     );
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));

@@ -215,6 +215,18 @@ export interface ProviderCandidatesResponse {
   candidates: ProviderCandidateDto[];
 }
 
+/**
+ * Reader delivery configuration. Mirrors the server
+ * `ReaderConfigDto` (`dto_reader.rs`): `reader_base_url` is the
+ * operator-configured isolated reader origin (no secrets), or
+ * `null` when unset; `mode` is `"isolated"` when set and
+ * `"dev-fallback"` (warned same-origin degraded mode) when not.
+ */
+export interface ReaderConfigDto {
+  reader_base_url: string | null;
+  mode: "isolated" | "dev-fallback";
+}
+
 export interface JobDto {
   id: number;
   kind: string;

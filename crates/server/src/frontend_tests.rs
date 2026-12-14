@@ -140,6 +140,26 @@ async fn unknown_non_get_is_problem_not_index() {
 }
 
 #[tokio::test]
+async fn reader_frame_is_frameable_only_by_self_when_built() {
+    let (_dir, app) = temp_app();
+    let (status, headers, body) = get(app, "/reader-frame.html").await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8_lossy(&body);
+    // Clean-checkout placeholder builds (no Vite) have no frame
+    // asset: the SPA fallback serves index.html there. Only the
+    // real build carries the frame page, and only it may be framed.
+    if text.contains("reader-placeholder") {
+        let csp = headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert_eq!(csp, "default-src 'self'; frame-ancestors 'self'");
+    } else {
+        assert_app_headers(&headers);
+    }
+}
+
+#[tokio::test]
 async fn login_round_trip_through_served_router() {
     let (_dir, db, app) = db_app().await;
     seed_user(&db, "alice", "correct-horse-123").await;

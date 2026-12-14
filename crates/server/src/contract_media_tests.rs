@@ -61,6 +61,32 @@ async fn spec_media_types_are_accurate() {
             "application/x-mobipocket-ebook"
         ]
     );
+    // Inline content declares the same sniffed types as download.
+    let mut content_keys_sorted = content_keys(
+        &spec,
+        "get",
+        "/api/v1/books/{uuid}/files/{file_id}/content",
+        "200",
+    );
+    content_keys_sorted.sort();
+    assert_eq!(
+        content_keys_sorted,
+        vec![
+            "application/epub+zip",
+            "application/octet-stream",
+            "application/x-mobipocket-ebook"
+        ]
+    );
+    // Reader config is JSON with mode + nullable base url.
+    let reader_cfg = &spec["components"]["schemas"]["ReaderConfigDto"];
+    assert_eq!(
+        reader_cfg["properties"]["reader_base_url"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    assert!(
+        reader_cfg["properties"].get("mode").is_some(),
+        "{reader_cfg}"
+    );
     // Errors are problem+json everywhere the spec declares them.
     for (method, path, status) in [
         ("get", "/api/v1/auth/me", "401"),
@@ -78,6 +104,12 @@ async fn spec_media_types_are_accurate() {
     let dl = &spec["paths"]["/api/v1/books/{uuid}/files/{file_id}/download"]["get"]["responses"]["200"]
         ["content"]["application/epub+zip"];
     assert!(dl.get("example").is_some(), "download epub example: {dl}");
+    let content = &spec["paths"]["/api/v1/books/{uuid}/files/{file_id}/content"]["get"]["responses"]
+        ["200"]["content"]["application/epub+zip"];
+    assert!(
+        content.get("example").is_some(),
+        "content epub example: {content}"
+    );
     let cover = &spec["paths"]["/api/v1/books/{uuid}/cover"]["get"]["responses"]["200"]["content"]
         ["image/png"];
     assert!(cover.get("example").is_some(), "cover example: {cover}");

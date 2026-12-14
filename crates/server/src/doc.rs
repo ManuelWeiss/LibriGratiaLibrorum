@@ -12,6 +12,7 @@ use crate::dto_edit::{
 };
 use crate::dto_jobs::JobDto;
 use crate::dto_providers::{ProviderCandidateDto, ProviderCandidatesResponse};
+use crate::dto_reader::{ReaderConfigDto, ReaderMode};
 use crate::dto_scan::{ScanEnqueueResponse, ScanResponse};
 use crate::dto_search::{
     DuplicateFileDto, DuplicateGroupDto, DuplicatesResponse, FacetCountDto, MissingItemDto,
@@ -40,6 +41,8 @@ use crate::dto_users::{
         crate::books::list_books,
         crate::book_detail::book_detail,
         crate::download::download_book_file,
+        crate::content::book_file_content,
+        crate::reader::reader_config,
         crate::cover::book_cover,
         crate::search::search_books,
         crate::listings::list_missing,
@@ -109,6 +112,8 @@ use crate::dto_users::{
         SplitResponse,
         ProviderCandidateDto,
         ProviderCandidatesResponse,
+        ReaderConfigDto,
+        ReaderMode,
         AdminUserDto,
         CreateUserRequest,
         PatchUserRequest,

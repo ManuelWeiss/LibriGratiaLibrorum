@@ -14,6 +14,7 @@ import { renderJobs } from "./views/jobs.js";
 import { renderLibrary } from "./views/library.js";
 import { renderLogin } from "./views/login.js";
 import { renderMissing } from "./views/missing.js";
+import { renderReader } from "./views/reader.js";
 import { renderShelfDetail, renderShelves } from "./views/shelves.js";
 import { renderUsers } from "./views/users.js";
 import { clear, errorBanner, h, loading } from "./ui.js";
@@ -24,6 +25,7 @@ const router = new Router([
   { name: "library", pattern: "/" },
   { name: "library", pattern: "/books" },
   { name: "book", pattern: "/books/:uuid" },
+  { name: "reader", pattern: "/reader/:uuid" },
   { name: "collections", pattern: "/collections" },
   { name: "shelves", pattern: "/shelves" },
   { name: "shelf", pattern: "/shelves/:uuid" },
@@ -170,6 +172,9 @@ async function renderRoute(root: HTMLElement): Promise<void> {
         break;
       case "book":
         await renderBook(host, ctx);
+        break;
+      case "reader":
+        await renderReader(host, ctx);
         break;
       case "collections":
         await renderCollections(host, ctx);

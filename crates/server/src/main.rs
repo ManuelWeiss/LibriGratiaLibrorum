@@ -7,6 +7,7 @@ mod bulk_edit;
 mod channel_stream;
 mod collections;
 mod config;
+mod content;
 mod cover;
 mod doc;
 mod download;
@@ -16,6 +17,7 @@ mod dto_collections;
 mod dto_edit;
 mod dto_jobs;
 mod dto_providers;
+mod dto_reader;
 mod dto_scan;
 mod dto_search;
 mod dto_shelves;
@@ -41,6 +43,7 @@ mod opds_feeds;
 mod physical;
 mod provider_candidates;
 mod providers;
+mod reader;
 mod scan;
 mod search;
 mod session;
@@ -75,6 +78,8 @@ mod bulk_edit_tests;
 mod catalog_tests;
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod content_tests;
 #[cfg(test)]
 mod contract_admin_tests;
 #[cfg(test)]
@@ -128,6 +133,8 @@ mod contract_opds_tests;
 #[cfg(test)]
 mod contract_provider_tests;
 #[cfg(test)]
+mod contract_reader_tests;
+#[cfg(test)]
 mod contract_scan_tests;
 #[cfg(test)]
 mod contract_search_tests;
@@ -175,6 +182,8 @@ mod opds_tests;
 mod physical_tests;
 #[cfg(test)]
 mod providers_tests;
+#[cfg(test)]
+mod reader_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
@@ -238,7 +247,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.allow_basic_over_http_lan,
         cfg.allowed_roots.clone(),
     )
-    .with_sse_caps(cfg.sse_max_connections, cfg.sse_max_connections_per_user);
+    .with_sse_caps(cfg.sse_max_connections, cfg.sse_max_connections_per_user)
+    .with_reader_base_url(cfg.reader_base_url.clone());
     // Background worker (scan_collection + reindex + move_files). Spawned only
     // here, at real server startup — not in `AppState` construction,
     // so in-process test fixtures never run a claim loop against
