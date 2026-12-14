@@ -1490,3 +1490,65 @@ additional providers), Phase 5 plugins/OIDC/Postgres
   without a Rust change — `#[cfg(test)]`-only base override), real
   PATCH to the real backend. Suite 337/0 + 15 e2e at merge; live
   Open Library query proven (Clean Code via ISBN + title/author).
+
+## Phase 4 Reader slice 1 — inline content + sandboxed placeholder (2026-12-14, `opencode/reader-1`)
+
+- Backend `GET /api/v1/books/{uuid}/files/{file_id}/content` (`content.rs`):
+  same per-file read as download (shared `open_visible_book_file` in
+  `download.rs` — one descriptor-relative open, sniff head from the
+  same fd, stream the opened snapshot, never re-open by path), sniffed
+  MIME (EPUB/MOBI/octet-stream), bare `Content-Disposition: inline`
+  (no filename leak), `Content-Length`, `nosniff`,
+  `Content-Security-Policy: default-src 'none'; sandbox`, and
+  `Accept-Ranges: bytes` reserved. No `Range` in slice 1 (whole-file
+  stream; slice-2 TODO in `content.rs`). Invisible/nonexistent is the
+  byte-identical 404, unauthenticated 401, missing-on-disk 503.
+  Global CSP layer is now `if_not_present` so this sandbox policy
+  survives (every other handler sets no CSP and still gets the app
+  default).
+- `GET /api/v1/reader-config` (`reader.rs` + `dto_reader.rs`,
+  authenticated any-scope, no secrets): `{reader_base_url,
+  mode: "isolated"|"dev-fallback"}` from the wired config value
+  (`AppState::with_reader_base_url`; normalised: trimmed, trailing
+  slash stripped, non-`http(s)` fails closed to dev-fallback).
+- Frontend: `/reader/{uuid}?file={id}` (`views/reader.ts` + route in
+  `main.ts`); book detail gets a "Read {file}" link per file row.
+  Isolated mode frames `{reader_base_url}/reader?book=&file=`, dev
+  fallback frames `/reader-frame.html` (`frontend/public/`) with a
+  `console.warn` deprecation. Sandbox is `allow-scripts` ONLY.
+  Parent fetches content same-origin, then postMessages
+  `{type:'lgl:book', mime, title, buffer}`; the placeholder frame
+  (classic script, text-node rendering) shows title / MIME /
+  `N bytes` / "Reader placeholder — epub.js lands in slice 2".
+  Unauth → login with `next`, 404 → "Book not found", non-ebook MIME
+  → error banner, fetch failure → errorBanner + Retry.
+- Sandbox findings (proved live, documented in code): a
+  `allow-scripts`-only iframe has an opaque origin, so (a) postMessage
+  must use `"*"` (a specific targetOrigin is dropped) — mitigated by
+  the frame accepting only `event.source === window.parent` and the
+  payload carrying book bytes only, no credentials; (b) module
+  scripts are CORS-blocked from opaque origins under deny-by-default,
+  so the frame script is classic; (c) the app's
+  `frame-ancestors 'none'` default would block the frame page itself,
+  so `frontend.rs` serves it with `frame-ancestors 'self'` (the one
+  frameable embedded page).
+- Verification: 346 tests passing (api 2, auth 7, calibre 10, cli 8,
+  collfs 15, core 2, formats 42, jobs 4, scanner 35, server 202,
+  storage 19; +9 server tests this slice); `cargo fmt --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `jscpd`
+  2.44% (exit 0), `npm run typecheck` + `npm run build` green.
+  Playwright `reader-view.spec.ts` 2/2 (placeholder mime/size +
+  sandbox flags, 404 path; content GET browser-stubbed — server
+  legs proven Rust-side against real on-disk EPUBs in
+  `content_tests`/`content_contract`). Live curl: login →
+  `reader-config {"reader_base_url":null,"mode":"dev-fallback"}` →
+  content 200 `application/epub+zip` `inline` CSP-sandboxed 1538-byte
+  body (PK magic) → download still `attachment` → unauth 401s →
+  404 `not_found` → `/reader-frame.html` frameable-by-self →
+  OpenAPI lists both new paths.
+- Next slice: isolated-origin delivery + epub.js (serve the real
+  reader app at `reader_base_url` with no app cookies, EPUB CSP
+  `img-src/media-src/font-src` self-only, scripts in EPUB content
+  stripped/blocked; implement HTTP `Range` 206/416 on the content
+  endpoint; parent postMessage source-check on the isolated reader;
+  progress sync later).

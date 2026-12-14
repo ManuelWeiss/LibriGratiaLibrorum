@@ -86,6 +86,17 @@ fn serve_asset(name: &str, file: EmbeddedFile, head: bool) -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static(mime_for(name)),
     );
+    // The dev-fallback reader frame is the ONE embedded page that
+    // must be frameable (by the same-origin parent only): the app
+    // default `frame-ancestors 'none'` would block its own iframe.
+    // `if_not_present` global CSP layer (app.rs) keeps this stricter
+    // `frame-ancestors 'self'` framing policy for this file alone.
+    if name == "reader-frame.html" {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'self'; frame-ancestors 'self'"),
+        );
+    }
     if let Ok(value) = HeaderValue::from_str(&len.to_string()) {
         headers.insert(header::CONTENT_LENGTH, value);
     }

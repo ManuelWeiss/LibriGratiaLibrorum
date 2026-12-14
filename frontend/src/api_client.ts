@@ -13,6 +13,7 @@ import type {
   MissingResponse,
   MoveResponse,
   ProviderCandidatesResponse,
+  ReaderConfigDto,
   ScanEnqueueResponse,
   ScanResponse,
   SearchResponse,
@@ -192,6 +193,7 @@ export interface Api {
   listJobs(): Promise<JobDto[]>;
   getJob(id: number): Promise<JobDto>;
   cancelJob(id: number): Promise<JobDto>;
+  getReaderConfig(): Promise<ReaderConfigDto>;
 }
 
 export function createApi(hooks: ApiClientHooks = {}): Api {
@@ -359,6 +361,8 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json(`/api/v1/admin/jobs/${encodeURIComponent(String(id))}`, { method: "GET" }, guards.isJobDto, "$"),
     cancelJob: (id) =>
       json(`/api/v1/admin/jobs/${encodeURIComponent(String(id))}/cancel`, { method: "POST" }, guards.isJobDto, "$"),
+    getReaderConfig: () =>
+      json("/api/v1/reader-config", { method: "GET" }, guards.isReaderConfigDto, "$"),
   };
 }
 

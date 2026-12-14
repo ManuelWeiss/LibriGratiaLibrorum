@@ -19,6 +19,7 @@ use crate::book_move::move_books;
 use crate::books::list_books;
 use crate::bulk_edit::bulk_edit_book;
 use crate::collections::{create_collection, delete_collection, list_collections};
+use crate::content::book_file_content;
 use crate::cover::book_cover;
 use crate::doc::ApiDoc;
 use crate::download::download_book_file;
@@ -32,6 +33,7 @@ use crate::merge::merge_books;
 use crate::opds_acquisition::opds_collection_acquisition;
 use crate::opds_feeds::{opds_navigation, opds_opensearch_description};
 use crate::provider_candidates::provider_candidates;
+use crate::reader::reader_config;
 use crate::scan::trigger_scan;
 use crate::search::search_books;
 use crate::shelf_books::{add_shelf_book, add_shelf_books_batch, remove_shelf_book};
@@ -170,6 +172,14 @@ pub fn build_router(state: AppState) -> Router {
             get(download_book_file).fallback(method_not_allowed),
         )
         .route(
+            "/api/v1/books/{uuid}/files/{file_id}/content",
+            get(book_file_content).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/reader-config",
+            get(reader_config).fallback(method_not_allowed),
+        )
+        .route(
             "/api/v1/books/{uuid}/cover",
             get(book_cover).fallback(method_not_allowed),
         )
@@ -230,7 +240,11 @@ pub fn build_router(state: AppState) -> Router {
             HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
         ))
-        .layer(SetResponseHeaderLayer::overriding(
+        // `if_not_present` (not `overriding`) so the inline-content
+        // endpoint can set its own stricter sandboxed CSP
+        // (`default-src 'none'; sandbox`, plan §12) per-response;
+        // every other handler sets no CSP and gets this app default.
+        .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"),
         ))

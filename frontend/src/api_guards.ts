@@ -21,6 +21,7 @@ import type {
   MoveResponse,
   ProviderCandidateDto,
   ProviderCandidatesResponse,
+  ReaderConfigDto,
   ScanEnqueueResponse,
   ScanResponse,
   SearchFacetsDto,
@@ -280,6 +281,14 @@ function isSplitResponse(value: unknown): value is SplitResponse {
   );
 }
 
+function isReaderConfigDto(value: unknown): value is ReaderConfigDto {
+  return (
+    isRecord(value) &&
+    isNullableString(value["reader_base_url"]) &&
+    (value["mode"] === "isolated" || value["mode"] === "dev-fallback")
+  );
+}
+
 function isJobDto(value: unknown): value is JobDto {
   return (
     isRecord(value) &&
@@ -331,4 +340,5 @@ export const guards = {
   isSplitResponse,
   isAdminUserDto,
   isJobDto,
+  isReaderConfigDto,
 };

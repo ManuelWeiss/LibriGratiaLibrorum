@@ -29,6 +29,7 @@ export type {
   MoveResponse,
   ProviderCandidateDto,
   ProviderCandidatesResponse,
+  ReaderConfigDto,
   ScanEnqueueResponse,
   ScanResponse,
   SearchFacetsDto,

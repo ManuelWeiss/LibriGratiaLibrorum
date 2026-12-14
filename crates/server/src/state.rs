@@ -206,6 +206,12 @@ pub struct AppState {
     pub(crate) allowed_roots: Vec<PathBuf>,
     pub(crate) sse_max_connections: u32,
     pub(crate) sse_max_connections_per_user: u32,
+    /// Isolated reader origin (`reader_base_url` in config, plan §12).
+    /// `None`/empty means the warned same-origin dev fallback. Carried
+    /// here (not read from env per-request) so `GET /reader-config`
+    /// reports exactly what the process was started with, and tests can
+    /// set it via [`AppState::with_reader_base_url`].
+    pub(crate) reader_base_url: Option<String>,
     sse_counters: Arc<SseCounters>,
     login_guard: Arc<LoginGuard>,
     /// Test-only provider origin override (a local mirror URL the
@@ -228,6 +234,7 @@ impl AppState {
             allowed_roots: vec![],
             sse_max_connections: crate::config::default_sse_max_connections(),
             sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
+            reader_base_url: None,
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
@@ -271,6 +278,7 @@ impl AppState {
             allowed_roots,
             sse_max_connections: crate::config::default_sse_max_connections(),
             sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
+            reader_base_url: None,
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
@@ -310,6 +318,14 @@ impl AppState {
         self.sse_max_connections = max_connections;
         self.sse_max_connections_per_user = max_per_user;
         self.sse_counters = Arc::new(SseCounters::default());
+        self
+    }
+
+    /// Override the isolated reader origin. The server wires the
+    /// `AppConfig::reader_base_url` at startup; tests set it directly
+    /// to prove both `reader-config` modes without env manipulation.
+    pub fn with_reader_base_url(mut self, reader_base_url: Option<String>) -> Self {
+        self.reader_base_url = reader_base_url;
         self
     }
 
