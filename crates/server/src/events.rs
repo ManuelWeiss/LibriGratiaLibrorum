@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use std::time::{Duration, Instant};
 
-use crate::errors::internal_error;
+use crate::errors::{internal_error, sse_capacity_response};
 use crate::events_filter::filtered_payload;
 use crate::session::authenticated_db;
 use crate::state::AppState;
@@ -38,7 +38,8 @@ use crate::channel_stream::ChannelStream;
     description = "Server-Sent Events (`text/event-stream`): polled fan-out over the transactional outbox, filtered per subscriber so only events about books/collections the caller may read are delivered. Send `Last-Event-ID: <outbox id>` to replay recent events; without it (or with a stale id) only new events arrive and the client resyncs via REST. Heartbeat comments keep proxies alive; connections close after 30 minutes. Non-JSON stream — documented path, no JSON schema. Example frame: `id: 1 / event: book.metadata_edited / data: {\"book_uuid\":\"...\"}`.",
     responses(
         (status = 200, description = "Event stream", body = String, content_type = "text/event-stream", example = json!("id: 1\nevent: book.metadata_edited\ndata: {}\n\n")),
-        (status = 401, description = "Authentication required", body = lgl_api::ProblemDetails, content_type = "application/problem+json")
+        (status = 401, description = "Authentication required", body = lgl_api::ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "Too many live event streams (global / per-user SSE caps); retry after `Retry-After` seconds", body = lgl_api::ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -48,6 +49,14 @@ pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) ->
     };
     let user_id = ctx.user_id;
     let is_admin = ctx.is_admin();
+    // Cap live SSE streams before any DB work (head lookup included):
+    // each held stream is one task polling the DB every 250 ms. The
+    // reservation moves into the producer task and releases on every
+    // exit path (see `SseGuard`); an over-cap request is refused
+    // without incrementing either counter.
+    let Some(stream_guard) = state.sse_try_acquire(user_id) else {
+        return sse_capacity_response();
+    };
     let max_id = match db.outbox_max_id().await {
         Ok(n) => n,
         Err(e) => {
@@ -64,6 +73,10 @@ pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) ->
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::convert::Infallible>>(32);
     tokio::spawn(async move {
+        // Held for the task's whole lifetime: disconnects, lifetime
+        // expiry, the disabled-user break, and send failures all drop
+        // it here and release this stream's slot.
+        let _stream_guard = stream_guard;
         let mut cursor = cursor;
         let started = Instant::now();
         let mut last_hb = Instant::now();
