@@ -33,9 +33,12 @@
 
 use axum::{
     body::Body,
+    extract::State,
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
     response::{IntoResponse, Response},
 };
+
+use crate::state::AppState;
 use rust_embed::{EmbeddedFile, RustEmbed};
 
 #[derive(Debug, RustEmbed)]
@@ -44,8 +47,10 @@ struct FrontendAssets;
 
 /// Exact-match asset lookup. `rust-embed` keys may or may not carry the
 /// leading `/` (prefix configuration differs across versions), so try
-/// both forms; both resolve inside the embed only.
-fn lookup(rel: &str) -> Option<EmbeddedFile> {
+/// both forms; both resolve inside the embed only. Shared by the app
+/// SPA and the isolated reader origin ([`crate::reader_origin`]): both
+/// serve the same embedded `frontend/dist`, distinguished by `Host`.
+pub(crate) fn lookup(rel: &str) -> Option<EmbeddedFile> {
     let rel = rel.trim_start_matches('/');
     FrontendAssets::get(rel).or_else(|| FrontendAssets::get(&format!("/{rel}")))
 }
@@ -113,9 +118,14 @@ fn is_api_path(path: &str) -> bool {
 }
 
 /// The router fallback: the only path that reaches here matched no API
-/// route. Serve the SPA for non-API reads; keep the API's `problem+json`
-/// 404 for everything else.
-pub async fn fallback(req: Request<Body>) -> Response {
+/// route. When the request `Host` names the isolated reader origin,
+/// the reader document/assets are served with reader headers (see
+/// [`crate::reader_origin`]); otherwise the SPA for non-API reads,
+/// keeping the API's `problem+json` 404 for everything else.
+pub async fn fallback(State(state): State<AppState>, req: Request<Body>) -> Response {
+    if crate::reader_origin::is_reader_host(req.headers(), state.reader_base_url.as_deref()) {
+        return crate::reader_origin::fallback_reader(state, req).await;
+    }
     let path = req.uri().path().to_string();
     if is_api_path(&path) {
         return crate::errors::not_found_response();
@@ -123,6 +133,20 @@ pub async fn fallback(req: Request<Body>) -> Response {
     let head = req.method() == Method::HEAD;
     if req.method() != Method::GET && !head {
         return crate::app::not_found().await;
+    }
+    // The epub.js reader document lives only on the reader origin:
+    // on the app host `/reader*` is the SPA route (client router
+    // ignores it and lands on the app), never the isolated bundle.
+    // (`/reader-frame.html`, the dev-fallback placeholder, stays
+    // served here — the parent loads it same-origin.)
+    if matches!(path.as_str(), "/reader" | "/reader/" | "/reader.html") {
+        match lookup("index.html") {
+            Some(index) => return serve_asset("index.html", index, head),
+            None => {
+                tracing::error!("serving frontend: embedded index.html missing");
+                return (StatusCode::INTERNAL_SERVER_ERROR, "frontend not built").into_response();
+            }
+        }
     }
     let rel = path.trim_start_matches('/');
     if !rel.is_empty()

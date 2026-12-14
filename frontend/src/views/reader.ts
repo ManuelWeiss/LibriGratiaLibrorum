@@ -1,13 +1,25 @@
-// Reader view (Phase 4 slice 1): cookie-authed parent + sandboxed
+// Reader view (Phase 4 slice 2): cookie-authed parent + sandboxed
 // iframe. The parent fetches the book bytes same-origin from the
 // inline content endpoint, then postMessages them to the iframe
 // (`{type:'lgl:book', mime, title, buffer}`). The iframe carries
 // `sandbox="allow-scripts"` ONLY — never `allow-same-origin`
 // (plan §12): with both, same-origin script could reach the app
 // cookies/DOM. Isolated mode points at the configured reader
-// origin (no app cookies there); unset config is the warned
-// same-origin dev fallback (`/reader-frame.html`, console.warn).
-// epub.js lands in slice 2 on the isolated origin.
+// origin (no app cookies there, Host-header routing — see
+// `crates/server/src/reader_origin.rs`) and renders with epub.js
+// bundled at build time (TOC / prev-next / close); unset config
+// is the warned same-origin dev fallback (`/reader-frame.html`
+// placeholder, console.warn).
+//
+// Bytes choice (slice 2, documented): kept whole-file
+// `postMessage` over a short-lived single-use token fetch. No token
+// table to expire/revoke/log, and the reader origin stays
+// credential-free; the parent already holds the session. Tradeoff:
+// the whole EPUB is buffered in the parent and cloned into the
+// iframe (chunking would add assembly state without removing the
+// buffering). `Range` on `/content` (same slice) is the escape
+// hatch for a later direct-fetch design. Archive buffer is one
+// `ArrayBuffer` (no chunking) for the same reason.
 
 import { ApiProblemError, describeError, UnauthorizedError } from "../api.js";
 import type { ViewCtx } from "../view.js";
@@ -105,6 +117,21 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
   host.append(h("h1", {}, title), iframe, status);
   host.append(h("p", {}, link(`/books/${encodeURIComponent(uuid)}`, "Back to book")));
 
+  // Close-from-reader: the epub.js reader's "Close reader" button
+  // postMessages `{type:'lgl:close'}` (under the allow-scripts
+  // sandbox it cannot navigate the top window). Accept only this
+  // iframe's own window as source, then return to the book page.
+  // Stale listeners (from a previous render) no-op: their iframe
+  // is no longer in the document.
+  window.addEventListener("message", (event: MessageEvent) => {
+    if (event.source !== iframe.contentWindow) return;
+    if (!document.contains(iframe)) return;
+    const data = event.data as unknown;
+    if (!data || typeof data !== "object") return;
+    if ((data as Record<string, unknown>)["type"] !== "lgl:close") return;
+    ctx.router.navigate(`/books/${encodeURIComponent(uuid)}`);
+  });
+
   // postMessage must reach the iframe's own document: queue the
   // payload until its load event, then send exactly once.
   let iframeLoaded = false;
@@ -120,7 +147,7 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
     // credentials), the iframe src is operator-configured (isolated)
     // or same-origin (dev fallback), and the frame accepts only
     // messages whose source is its parent window (reader-frame.js;
-    // slice 2's isolated reader must do the same).
+    // the isolated epub.js reader does the same).
     iframe.contentWindow?.postMessage(
       { type: "lgl:book", mime: pending.mime, title, buffer: pending.buffer },
       "*",

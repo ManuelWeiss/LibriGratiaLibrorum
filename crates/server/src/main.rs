@@ -44,6 +44,7 @@ mod physical;
 mod provider_candidates;
 mod providers;
 mod reader;
+mod reader_origin;
 mod scan;
 mod search;
 mod session;
@@ -78,6 +79,8 @@ mod bulk_edit_tests;
 mod catalog_tests;
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod content_range_tests;
 #[cfg(test)]
 mod content_tests;
 #[cfg(test)]
@@ -183,6 +186,8 @@ mod physical_tests;
 #[cfg(test)]
 mod providers_tests;
 #[cfg(test)]
+mod reader_origin_tests;
+#[cfg(test)]
 mod reader_tests;
 #[cfg(test)]
 mod search_tests;
@@ -248,7 +253,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.allowed_roots.clone(),
     )
     .with_sse_caps(cfg.sse_max_connections, cfg.sse_max_connections_per_user)
-    .with_reader_base_url(cfg.reader_base_url.clone());
+    .with_reader_base_url(cfg.reader_base_url.clone())
+    .with_base_url(cfg.base_url.clone());
     // Background worker (scan_collection + reindex + move_files). Spawned only
     // here, at real server startup — not in `AppState` construction,
     // so in-process test fixtures never run a claim loop against

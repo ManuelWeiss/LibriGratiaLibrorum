@@ -143,6 +143,67 @@ async fn content_contract() {
 }
 
 #[tokio::test]
+async fn content_range_contract() {
+    use crate::test_support::get_with_range;
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let uri = format!(
+        "/api/v1/books/{}/files/{}/content",
+        fx.bob_book_uuid, fx.bob_file_id
+    );
+    // 206 single slice: declared, byte-exact, carries Content-Range.
+    let total = epub_bytes().len();
+    let (s, h, body) =
+        get_with_range(fx.app.clone(), &uri, Some(&fx.bob_cookie), "bytes=0-99").await;
+    assert_eq!(s, StatusCode::PARTIAL_CONTENT);
+    assert_declared_status(
+        &spec,
+        "get",
+        "/api/v1/books/{uuid}/files/{file_id}/content",
+        s,
+    );
+    assert_eq!(body, epub_bytes()[0..100]);
+    assert_eq!(
+        h.get("content-range").and_then(|v| v.to_str().ok()),
+        Some(format!("bytes 0-99/{total}").as_str())
+    );
+    assert_eq!(
+        h.get("accept-ranges").and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    // 416 multi-range: declared, problem+json, Content-Range */total.
+    let (s, h, b) = get_with_range(
+        fx.app.clone(),
+        &uri,
+        Some(&fx.bob_cookie),
+        "bytes=0-9,20-30",
+    )
+    .await;
+    assert_eq!(s, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_declared_status(
+        &spec,
+        "get",
+        "/api/v1/books/{uuid}/files/{file_id}/content",
+        s,
+    );
+    assert_eq!(
+        h.get("content-range").and_then(|v| v.to_str().ok()),
+        Some(format!("bytes */{total}").as_str())
+    );
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "range_not_satisfiable");
+    // Download still ignores Range (200, no Content-Range).
+    let dl = format!(
+        "/api/v1/books/{}/files/{}/download",
+        fx.bob_book_uuid, fx.bob_file_id
+    );
+    let (s, h, body) = get_with_range(fx.app.clone(), &dl, Some(&fx.bob_cookie), "bytes=0-9").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.get("content-range").is_none());
+    assert_eq!(body, epub_bytes());
+}
+
+#[tokio::test]
 async fn cover_contract() {
     let fx = fixture().await;
     let spec = served_spec(fx.app.clone()).await;

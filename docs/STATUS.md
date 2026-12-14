@@ -1552,3 +1552,135 @@ additional providers), Phase 5 plugins/OIDC/Postgres
   stripped/blocked; implement HTTP `Range` 206/416 on the content
   endpoint; parent postMessage source-check on the isolated reader;
   progress sync later).
+
+## Phase 4 Reader slice 2 — isolated origin + epub.js + Range (2026-12-14, `opencode/reader-2`)
+
+- **Range on `GET /api/v1/books/{uuid}/files/{file_id}/content`**
+  (`content.rs` + `errors.rs::range_not_satisfiable`, `parse_single_range`):
+  single byte-ranges (`bytes=start-end`, `bytes=start-`,
+  `bytes=-suffix`) → `206` with `Content-Range: bytes start-end/total`
+  + slice `Content-Length` + `Accept-Ranges: bytes`, streamed by
+  `seek`-ing the already-opened fd (never re-opened; sniff head read
+  from the same fd first). Invalid/unsatisfiable (bad unit, `start >
+  end`, `start >= total`, `-0`, empty, overflow) and *multi-range*
+  (any comma, no `multipart/byteranges` — documented in the OpenAPI
+  description) → `416` `problem+json` `range_not_satisfiable` with
+  `Content-Range: bytes */total` + `Accept-Ranges`. No `Range` is `200`
+  whole-file. Authz runs first (`401`/`404` outrank `416`; missing
+  on-disk stays `503`). Download (`/download`) never reads `Range`
+  (always `200` whole-file).
+- **Isolated origin — Host-header routing, one listener**
+  (`reader_origin.rs`, guard middleware in `app.rs`, Host-aware
+  `frontend::fallback`): the `Host` header vs the normalised
+  `reader_base_url` authority decides the origin. Different host
+  strings are different browser origins *and* different cookie
+  partitions (cookies ignore ports), so the app session cookie is
+  never sent to, nor set for, the reader host (no `Set-Cookie` on any
+  reader response; `/api/*` on the reader host is the identical `404`
+  without CORS — the reader origin carries no privileged API).
+  The reader host serves only the epub.js document (`/reader`,
+  `/reader.html`) + hashed assets (`/assets/*`); the app host never
+  serves the reader document (`/reader*` → SPA index there). Reader
+  CSP: `default-src 'self'; img-src/media-src/font-src 'self' blob:`
+  (`data:` for fonts), `script-src 'self'`, `style-src 'self'
+  'unsafe-inline'` (epub.js book styles), `frame-ancestors` =
+  `base_url` origin when configured else `'self'` (documented
+  same-config fallback — set `base_url` for cross-host), plus
+  `base-uri 'self'`, `form-action 'none'`, `connect-src 'none'`.
+  Legacy `X-Frame-Options` is `ALLOW-FROM <app-origin>` / `SAMEORIGIN`
+  (global layer switched `overriding` → `if_not_present` so reader
+  responses keep their framing policy; the app default `DENY` is
+  unchanged elsewhere). Static bundle responses carry
+  `Access-Control-Allow-Origin: *` (ES modules from the opaque
+  sandbox need CORS; the bundle is public static with no credentials,
+  `/api/*` stays `404` without CORS). `AppState::base_url` is now
+  wired (`main.rs` + `with_base_url`) for the `frame-ancestors`
+  value; app CSP is built per-process as
+  `default-src 'self'; frame-ancestors 'none'; frame-src 'self'
+  <reader-origin>` so the app page may embed the cross-origin
+  reader iframe.
+- **Bytes: parent `postMessage`, whole file (Slice 1 contract kept,
+  documented choice).** No single-use token table (nothing to expire,
+  revoke, store, or log; the reader origin stays credential-free and
+  the parent already holds the session). Tradeoff noted: the whole
+  EPUB is buffered in the parent and cloned into the iframe (one
+  `ArrayBuffer`, no chunking — chunking would add assembly state
+  without removing the buffering); `Range` on `/content` is the escape
+  hatch for a later direct-fetch design. The reader accepts only
+  `event.source === window.parent` messages (opaque-origin sandbox,
+  so origin-string checks cannot work).
+- **epub.js bundled (`epubjs@0.3.93` pinned, no CDN) as a second Vite
+  entry** (`vite.config.ts` `rollupOptions.input {main, reader}`,
+  `reader.html` + `src/reader_main.ts` + `src/reader.css`): the reader
+  chunk (354 kB) is code-split from the app bundle (73 kB, no epub.js
+  leak). The reader uses epub.js `InlineView` (deep import
+  `epubjs/src/managers/views/inline.js`) with TOC (from
+  `book.loaded.navigation`), prev/next (`rendition.prev/next`),
+  close (`postMessage {type:'lgl:close'}` → parent navigates back to
+  the book page after a source check), and graceful text errors
+  (MOBI is download-only; corrupt EPUBs end in `Could not open this
+  EPUB.` via the `openFailed` event + 15 s timeout race, because
+  epub.js `ready` never settles on archive failure alone). No
+  `innerHTML` in the reader code (text nodes only; epub.js handles
+  sanitisation). The default iframe views cannot paginate under the
+  required `allow-scripts`-only sandbox (nested `srcdoc`/blob frames
+  get fresh opaque origins: `contentDocument` is null, rendition
+  stuck hidden at 0x0) — documented in `reader_main.ts`. Book-detail
+  "Read" links are unchanged; the parent's view (`views/reader.ts`)
+  auto-selects isolated vs dev-fallback from `reader-config` and now
+  also listens for `lgl:close`.
+- **Fixture validity (`scripts/make-epub.py`):** nav is now valid
+  EPUB3 (`<nav epub:type="toc">` — epub.js requires the type to list
+  any TOC) and chapters carry a `<head><title>` (epub.js head hooks
+  for base/canonical/identifier otherwise throw `No Element
+  Provided`). The scanner/formats parser is lenient about both, so
+  no Rust fixture changed.
+
+### Verification
+
+- 354 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 42, jobs 4, scanner 35,
+  server 210 (202 existing + 8 new: 4 `content_range_tests`
+  (byte-exact slices, suffix/open-ended, 416 set, authz-first +
+  download-ignores-Range) + 3 `reader_origin_tests` (authority/host
+  matching, reader CSP + no-cookie, API-blocked + app-unaffected)
+  + 1 `content_range_contract` (206/416 declared + download
+  unchanged)), storage 19; zero clippy warnings
+  (`clippy --workspace --all-targets -- -D warnings`), `cargo fmt
+  --check` clean, `jscpd crates frontend/src --silent --min-lines
+  10 --min-tokens 50 --threshold 5` green (81 clones / 1224 lines,
+  2.39%, exit 0). `npm run typecheck` + `npm run build` green
+  (`dist/index.html` + `dist/reader.html`, reader chunk
+  `reader-*.js` 359 kB with epub.js; main chunk unchanged at
+  73 kB — no epub.js in the app bundle).
+- Playwright `reader-view.spec.ts` 5/5 (placeholder mime/size + sandbox
+  (reader-config stubbed to dev-fallback), 404 path, isolated epub.js
+  TOC/title + `alpha-marker` page text + close navigation with real
+  server bytes, Range 206/416/200 via `fetch` in the browser context
+  (PK magic `50 4b 03 04`, `Content-Range`/`Content-Length` asserted),
+  graceful-error path with stubbed garbage bytes); full suite 21/21
+  green (boot now configures `reader_base_url=http://localhost:PORT`
+  + `base_url=http://127.0.0.1:PORT`, so isolated tests exercise the
+  real Host-routing server).
+- Live curl (boot-seeded EPUB, loopback): `Range: bytes=0-99` →
+  `206 Partial Content`, `content-range: bytes 0-99/1709`,
+  `content-length: 100`, slice bytes `50 4b 03 04` (PK) and
+  `cmp`-identical to `whole[0..100]`; unsatisfiable
+  `Range: bytes=999999999-` → `416` `problem+json`
+  `{"title":"range_not_satisfiable","status":416,...}` with
+  `content-range: bytes */1709`; no-Range → `200` whole file
+  (1709 bytes). Reader origin (`Host: localhost:PORT`
+  `/reader?book=…&file=1`): `200 text/html`, reader CSP with
+  `img-src 'self' blob:` + `frame-ancestors http://127.0.0.1:PORT`,
+  `X-Frame-Options: ALLOW-FROM …`, `Access-Control-Allow-Origin:
+  *` on the bundle, no `Set-Cookie`; `/api/v1/reader-config` on the
+  reader host → `404 not_found` with reader CSP and no `Set-Cookie`.
+- File-size note: `reader_origin.rs` is 318 lines (one cohesive
+  responsibility — host matching + CSP + fallback — kept whole per
+  the AGENTS.md guideline, under the 400-line flag); `app.rs` is
+  307 lines (thin router + the Host-guard closure).
+- Next slice (Phase 4 order per plan §12): progress/sync UI
+  (KOReader/Kobo-compatible `user_book_state` progress API + reader
+  position reporting), then OPDS audit follow-ups, then managed
+  uploads + watched import folder (quarantine flow §11).
+  Webhooks stay on ice (owner decision).

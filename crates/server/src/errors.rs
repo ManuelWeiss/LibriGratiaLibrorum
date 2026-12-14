@@ -1,7 +1,7 @@
 //!
 //! Uniform RFC 9457 errors (`application/problem+json`) + pagination clamp.
 use axum::extract::Query;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lgl_api::{ApiError, ProblemDetails};
 
@@ -214,6 +214,30 @@ pub(crate) fn parse_pagination(limit: Option<i64>, offset: Option<i64>) -> (i64,
     let limit = limit.unwrap_or(DEFAULT_BOOK_LIMIT).clamp(1, MAX_BOOK_LIMIT);
     let offset = offset.unwrap_or(0).max(0);
     (limit, offset)
+}
+
+/// Unsatisfiable or unparsable single byte-range on the inline
+/// content endpoint (plan §12, slice 2). 416 carrying
+/// `Content-Range: bytes */total` plus `Accept-Ranges: bytes`, so a
+/// client can learn the size and retry without a range. The
+/// `problem+json` body follows the uniform shape (title
+/// `range_not_satisfiable`); the total is a length, not a secret.
+pub(crate) fn range_not_satisfiable(total: u64) -> Response {
+    let mut resp = problem(
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        "range_not_satisfiable",
+        "requested range is invalid or unsatisfiable",
+    );
+    let headers = resp.headers_mut();
+    headers.insert(
+        HeaderName::from_static("content-range"),
+        HeaderValue::from_str(&format!("bytes */{total}")).expect("content-range is numeric"),
+    );
+    headers.insert(
+        HeaderName::from_static("accept-ranges"),
+        HeaderValue::from_static("bytes"),
+    );
+    resp
 }
 
 pub(crate) fn db_unavailable() -> Response {
