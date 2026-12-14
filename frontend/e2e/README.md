@@ -40,11 +40,12 @@ layout below is fixed:
 - Collections (CLI `collection-add`, both `managed`): `e2e-main`
   (scanned) and `e2e-dst` (empty move destination). `bob` granted
   `read` on `e2e-main` via `lgl share add`.
-- Books (4 EPUBs via `scripts/make-epub.py`, scanned with
+- Books (5 EPUBs via `scripts/make-epub.py`, scanned with
   `lgl scan --enqueue` + `lgl worker run --until-idle` so the Jobs
   view has a finished `scan_collection` job before serve):
   `Bulk Alpha E2E` / `Bulk Beta E2E` (author `E2E Bulk Author`),
-  `Move Target E2E`, `Shelf Target E2E` — all in `e2e-main`.
+  `Move Target E2E`, `Shelf Target E2E`, `Provider Target E2E` —
+  all in `e2e-main`.
 - Server config is `bind_addr = "127.0.0.1:<E2E_PORT>"` +
   `data_dir = <scratch>/data`; the server's background worker
   (5s poll) completes move jobs, matching the UI's 5s job poll.
@@ -60,6 +61,7 @@ execution only avoids shared-server contention.
 |---|---|
 | `login.spec.ts` | Happy login lands on Library; wrong password stays on `/login` with `Invalid credentials.` |
 | `library-bulk-edit.spec.ts` | Search + select both bulk books + bulk edit (unique tag) applies to both (re-search finds both) |
+| `provider-match.spec.ts` | "Match metadata" panel: apply picked fields (first suggestion wins per field) with re-render banner, 502 `provider_unavailable` retry, empty-list copy, PATCH-failure keep-picks (candidates GET browser-stubbed, PATCH real) |
 | `move-copy.spec.ts` | Copy via the shared move panel queues (`Move queued (job N)`) then `Moved 1 book to "e2e-dst".` |
 | `shelves.spec.ts` | Create uniquely-named shelf + assign via library bulk bar + book on shelf detail |
 | `users-admin.spec.ts` | Admin creates unique user, revokes its session (cookie then lands on `/login`), disables it |

@@ -1,12 +1,15 @@
 // Book detail: metadata, cover, readable files with download links,
-// "split selected into new book", "add to shelf", and the single-book
-// "Edit metadata" form (rendered only when `detail.editable` is true;
-// the server enforces the write gate on PATCH regardless).
+// "split selected into new book", "add to shelf", the provider
+// "Match metadata" panel, and the single-book "Edit metadata" form
+// (both the panel and the form render only when `detail.editable`
+// is true — the match endpoint is writer-only like PATCH; the
+// server enforces the write gate on both regardless).
 
 import { ApiProblemError, describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
+import { mountMatchPanel } from "./match.js";
 import { mountMovePanel } from "./move.js";
 
 // Frontend mirrors of the server validation caps (`edit_validate`
@@ -418,12 +421,45 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     moveStatus,
   );
 
+  // Match metadata (provider suggestions): a button next to the
+  // edit affordance, gated on the same `editable` flag (the
+  // candidates endpoint is writer-only like PATCH). Opens the
+  // shared panel (see `views/match.ts`); apply re-renders the
+  // detail with the banner surviving through `flash`; cancel just
+  // closes the panel.
+  let matchSection: HTMLElement | null = null;
+  if (detail.editable) {
+    const matchStatus = h("div", {});
+    const matchPanel = h("div", {});
+    const matchBtn = h("button", { type: "button", class: "btn" }, "Match metadata");
+    matchBtn.addEventListener("click", () => {
+      clear(matchStatus);
+      matchBtn.disabled = true;
+      mountMatchPanel(ctx, matchPanel, matchStatus, detail.uuid, {
+        onDone: (message) => renderBook(host, ctx, message),
+        onClose: () => {
+          clear(matchPanel);
+          matchBtn.disabled = false;
+        },
+      });
+    });
+    matchSection = h(
+      "section",
+      { class: "match card" },
+      h("h2", {}, "Match metadata"),
+      matchBtn,
+      matchPanel,
+      matchStatus,
+    );
+  }
+
   host.append(
     h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`), h("div", {}, h("h1", {}, title), dl)),
     ...(flash === undefined ? [] : [infoBanner(flash)]),
     filesSection,
     shelfSection,
     moveSection,
+    ...(matchSection === null ? [] : [matchSection]),
     ...(editSection === null ? [] : [editSection]),
   );
 }
