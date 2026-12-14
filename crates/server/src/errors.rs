@@ -206,3 +206,17 @@ pub(crate) fn internal_error() -> Response {
         "internal error",
     )
 }
+
+/// SSE connection caps reached (global / per-user live streams): the
+/// existing `rate_limited` problem shape plus `Retry-After: 5`, so
+/// clients back off instead of reconnect-looping into 429s.
+pub(crate) fn sse_capacity_response() -> Response {
+    let mut resp = problem(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "too many event streams, try again later",
+    );
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    resp
+}

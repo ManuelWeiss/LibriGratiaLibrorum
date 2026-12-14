@@ -20,3 +20,18 @@ fn outbox_retention_is_configurable_in_toml() {
     let cfg: AppConfig = toml::from_str("outbox_retention_days = 7").unwrap();
     assert_eq!(cfg.outbox_retention_days, 7);
 }
+
+#[test]
+fn sse_caps_default_to_64_and_8() {
+    let c = AppConfig::default();
+    assert_eq!(c.sse_max_connections, 64);
+    assert_eq!(c.sse_max_connections_per_user, 8);
+}
+
+#[test]
+fn sse_caps_are_configurable_in_toml() {
+    let cfg: AppConfig =
+        toml::from_str("sse_max_connections = 128\nsse_max_connections_per_user = 4").unwrap();
+    assert_eq!(cfg.sse_max_connections, 128);
+    assert_eq!(cfg.sse_max_connections_per_user, 4);
+}

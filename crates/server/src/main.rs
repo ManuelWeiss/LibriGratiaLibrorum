@@ -174,6 +174,8 @@ mod split_authz_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
+mod sse_caps_tests;
+#[cfg(test)]
 mod sse_tests;
 #[cfg(test)]
 mod transfer_tests;
@@ -225,7 +227,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.https_enforced,
         cfg.allow_basic_over_http_lan,
         cfg.allowed_roots.clone(),
-    );
+    )
+    .with_sse_caps(cfg.sse_max_connections, cfg.sse_max_connections_per_user);
     // Background worker (scan_collection + reindex + move_files). Spawned only
     // here, at real server startup — not in `AppState` construction,
     // so in-process test fixtures never run a claim loop against
