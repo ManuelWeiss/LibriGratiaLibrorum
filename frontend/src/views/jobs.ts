@@ -1,14 +1,20 @@
 // Jobs (admin only): newest-first job table with per-row Cancel,
-// a manual Refresh button, and a 5s poll while the view is open.
+// a manual Refresh button, and a 5s poll while the view is open —
+// kept as the fallback: enqueuing a job emits no event, so only the
+// poll lists a freshly queued job. Live events (see the subscription
+// at the bottom) drive the other refreshes: `scan.*` / `file.*`
+// are the completion proxies for scan/move jobs (the server emits
+// no `job.*` topic today; a future one will drive this directly).
 // The server enforces admin authorization on every route regardless
-// of this view rendering. No progress bars yet — those need the
-// background worker + job events (the next slice).
+// of this view rendering.
 //
-// Timer lifecycle: the poll checks `host.isConnected` on every tick
-// and clears its own interval once the host is detached (navigation
-// replaces the whole shell), so no timer leaks across views.
+// Timer/listener lifecycle: the poll checks `host.isConnected` on
+// every tick and clears its own interval once the host is detached
+// (navigation replaces the whole shell), so no timer leaks across
+// views; the SSE subscription self-removes the same way.
 
 import { describeError, type JobDto } from "../api.js";
+import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
 import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
 
@@ -150,4 +156,15 @@ export async function renderJobs(host: HTMLElement, ctx: ViewCtx): Promise<void>
     }
     void reload();
   }, POLL_MS);
+
+  // Live resync augments the poll (see `sse_consume.ts`): `job.`
+  // (future topic), plus the `scan.*` / `file.*` completion proxies
+  // for jobs that emit them through their work. No edit state
+  // exists here — `paint` only rebuilds rows, while the status
+  // banners live outside the table — so no deferral is needed.
+  subscribeSseRefresh({
+    prefixes: ["job.", "scan.", "file."],
+    isAlive: () => host.isConnected,
+    refresh: () => reload(),
+  });
 }
