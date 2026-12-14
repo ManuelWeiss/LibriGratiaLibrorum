@@ -2,12 +2,15 @@
 
 Phases 0–2 are complete; the Phase 3 backend + UI are substantially complete
 (edit UI single + bulk, move/copy transfer + physical + copy with UI, outbox
-retention, SSE caps + visibility + live views, Playwright e2e suite).
+retention, SSE caps + visibility + live views, Playwright e2e suite, plus the
+first Phase 4 feature: EgressGuard + Open Library metadata provider with
+match-and-merge UI).
 All code is clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 298 workspace tests passing plus 11 Playwright e2e specs
+fmt-clean, with 337 workspace tests passing plus 15 Playwright e2e specs
 (verified 2026-12-14: `cargo test --workspace`, `cargo clippy --workspace
 --all-targets -- -D warnings`, `cargo fmt --check`, `npx playwright test`,
-plus live browser verification of every UI slice — details below).
+plus live browser verification of every UI slice and a live Open Library
+query — details below).
 
 ## Phase 0 — Foundations (done)
 
@@ -1436,8 +1439,54 @@ collections management) per the reordered queue above.
 
 Done since the P1 note: P2, rescan, MOBI fix, fuzz program, admin UI
 (users/sessions/jobs/collections), edit UI + null-clear, move/copy +
-UI, outbox retention, UI e2e, SSE caps/visibility/consume.
+UI, outbox retention, UI e2e, SSE caps/visibility/consume, EgressGuard,
+Open Library provider + match-and-merge UI.
 Outstanding: initiator-scoped job reads (`initiator_user_id`
 migration), server-emitted shelf topics (remote filing still needs
-manual refresh), Phase 4 reader/OPDS/providers/uploads/webhooks,
-Phase 5 plugins/OIDC/Postgres (see implementation-plan §§12–15).
+manual refresh), Phase 4 remaining (isolated-origin reader, OPDS audit,
+uploads + watched folder, merge-suggestion queue, webhooks on ice,
+additional providers), Phase 5 plugins/OIDC/Postgres
+(see implementation-plan §§12–15).
+
+## EgressGuard (2026-12-14, `opencode/egress-1`)
+
+- SSRF-safe outbound fetch in `crates/server/src/egress.rs` (server crate,
+  no new crate): resolve every A/AAAA, refuse if ANY is
+  loopback/private/link-local/reserved/multicast/unspecified or a
+  cloud-metadata address (169.254.169.254, 100.100.100.100,
+  fd00:ec2::254, NAT64/discard too), connect to pinned validated IP,
+  redirects off by default (3xx → `RedirectRefused` naming Location;
+  per-hop re-validation hook built, max 5), header 16KiB cap, caller
+  timeout + body-size cap.
+- Failure taxonomy: `RefusedTarget` (Display exactly "egress: target
+  address refused" — no resolved IPs leaked), timeout, over-cap,
+  redirect-refused, non-2xx. No variant echoes the body.
+- TLS prerequisite for providers (HTTPS-only OL): SNI = original
+  hostname, cert verified against it, TCP to pinned IP (`webpki-roots`
+  bundled roots over system roots; `rcgen` dev-only for the test
+  self-signed CA, `#[cfg(test)]` trust anchor only). Refused targets
+  refused BEFORE any handshake.
+- 319/0 at merge (21 per-rule socket tests, no new prod deps besides
+  the TLS stack, no wiremock).
+
+## Open Library provider + match-and-merge UI (2026-12-14, `opencode/provider-ol-1`, `provider-ui-1`)
+
+- `GET /api/v1/books/{uuid}/provider-candidates` (writer-only, mirrors
+  metadata-edit authz: bearer needs `write` scope; invisible → 404,
+  read-only → 403; unknown `provider` → 422 listing `["openlibrary"]`
+  — the multi-provider extension point; egress failure → generic 502
+  `provider_unavailable`, never echoed). No DB writes.
+- Adapter (`providers/openlibrary.rs`): ISBN branch
+  (`/isbn/{isbn}.json`, 404 → empty list, hops re-validated) else
+  `/search.json?q={title author}&limit=5`. Defensive parsing (unknown
+  ignored, one bad record skipped). Limits: 10s total, 1MiB cap.
+- UI: "Match metadata" on book detail (same `editable` gate as Edit),
+  per-field "Use" picks across candidates (first checked wins per
+  field, stated in panel copy), single all-or-nothing PATCH via the
+  tri-state path. Year applicable (pubdate free-text `"2008"`); ISBN
+  reference-only (no identifier editing invented). Suggest-only —
+  nothing auto-applies. 502 → errorBanner + Retry; failure keeps picks.
+- E2E: browser-stubbed candidates GET (server-side mirror impossible
+  without a Rust change — `#[cfg(test)]`-only base override), real
+  PATCH to the real backend. Suite 337/0 + 15 e2e at merge; live
+  Open Library query proven (Clean Code via ISBN + title/author).
