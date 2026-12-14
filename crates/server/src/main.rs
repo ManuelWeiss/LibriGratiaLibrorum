@@ -22,6 +22,7 @@ mod dto_users;
 mod edit;
 mod edit_model;
 mod edit_validate;
+mod egress;
 mod errors;
 mod events;
 mod events_filter;
@@ -143,6 +144,8 @@ mod download_tests;
 mod dto_edit_tests;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod egress_tests;
 #[cfg(test)]
 mod events_tests;
 #[cfg(test)]
