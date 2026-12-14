@@ -7,6 +7,8 @@ import { expect } from "@playwright/test";
 
 export const ALICE_USERNAME = "alice";
 export const ALICE_PASSWORD = "alicepw12345";
+export const BOB_USERNAME = "bob";
+export const BOB_PASSWORD = "bobpw1234567";
 
 export const MAIN_COLLECTION = "e2e-main";
 export const DST_COLLECTION = "e2e-dst";
@@ -22,13 +24,21 @@ export async function fillLoginForm(page: Page, username: string, password: stri
   await page.getByLabel("Password", { exact: true }).fill(password);
 }
 
-export async function loginAsAlice(page: Page): Promise<void> {
+export async function loginAs(page: Page, username: string, password: string): Promise<void> {
   await page.goto("/login");
   await expect(page.getByRole("heading", { name: "Log in" })).toBeVisible();
-  await fillLoginForm(page, ALICE_USERNAME, ALICE_PASSWORD);
+  await fillLoginForm(page, username, password);
   await page.getByRole("button", { name: "Log in", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Log out" })).toBeVisible();
+}
+
+export async function loginAsAlice(page: Page): Promise<void> {
+  await loginAs(page, ALICE_USERNAME, ALICE_PASSWORD);
+}
+
+export async function loginAsBob(page: Page): Promise<void> {
+  await loginAs(page, BOB_USERNAME, BOB_PASSWORD);
 }
 
 /** Short lowercase-alphanumeric suffix for unique names/tags. */

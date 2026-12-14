@@ -12,7 +12,7 @@ use utoipa::ToSchema;
 /// (clear), value → `Some(Some(v))` (set). `deserialize_with` only
 /// runs when the key is present, so deserializing `Option<T>` here
 /// and re-wrapping yields exactly that split for every `T`.
-fn deserialize_opt_opt<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn deserialize_opt_opt<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,

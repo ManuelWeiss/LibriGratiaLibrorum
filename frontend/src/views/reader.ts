@@ -20,6 +20,25 @@
 // buffering). `Range` on `/content` (same slice) is the escape
 // hatch for a later direct-fetch design. Archive buffer is one
 // `ArrayBuffer` (no chunking) for the same reason.
+//
+// Progress sync (Phase 4 §12 item 2, KOReader/Kobo-compatible):
+// the isolated reader origin carries no cookies and `connect-src
+// 'none'`, so it cannot PUT `/progress` itself. Instead the epub.js
+// reader postMessages `{type:'lgl:progress', cfi, percent?}` on
+// every `relocated` (page/chapter change) plus a 30 s heartbeat
+// (see `reader_main.ts`), and this parent forwards them to
+// `PUT /api/v1/books/{uuid}/progress` (session cookie, partial
+// merge — server-side last-writer-wins). The parent throttles to
+// one PUT per 3 s with a trailing flush, flushes on `lgl:close`
+// and on `beforeunload` (keepalive), and ignores sync failures
+// (reading must never break on a sync error). Restore: the parent
+// reads `GET /progress` before sending the book and includes the
+// saved `cfi` in the `lgl:book` message when it annotates this file
+// (`file_id` null = book-level legacy, `file_id === file` = same
+// file; a different file's CFI is never applied); the reader then
+// `rendition.display(cfi)` and falls back to the start on a stale
+// CFI. MOBI/dev-fallback frames never send progress (the
+// placeholder has no epub.js rendition).
 
 import { ApiProblemError, describeError, UnauthorizedError } from "../api.js";
 import type { ViewCtx } from "../view.js";
@@ -117,25 +136,91 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
   host.append(h("h1", {}, title), iframe, status);
   host.append(h("p", {}, link(`/books/${encodeURIComponent(uuid)}`, "Back to book")));
 
+  // Progress reports from the reader (see module comment): the
+  // parent throttles to one PUT per 3 s (trailing flush keeps the
+  // final position), best-effort fire-and-forget — failures are
+  // ignored here (the next relocated/heartbeat retries).
+  const PROGRESS_THROTTLE_MS = 3000;
+  let lastProgressPutAt = 0;
+  let pendingProgress: { cfi: string; percent?: number } | null = null;
+  let progressFlushTimer: number | undefined;
+  const progressUrl = `/api/v1/books/${encodeURIComponent(uuid)}/progress`;
+  const reportProgress = (payload: { cfi: string; percent?: number }, keepalive: boolean): void => {
+    void fetch(progressUrl, {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ file_id: fileId, cfi: payload.cfi, ...(payload.percent === undefined ? {} : { percent: payload.percent }) }),
+      keepalive,
+    }).catch(() => {
+      // Best-effort sync: the reader keeps working offline.
+    });
+  };
+  const flushPendingProgress = (keepalive: boolean): void => {
+    if (pendingProgress === null) return;
+    const payload = pendingProgress;
+    pendingProgress = null;
+    lastProgressPutAt = Date.now();
+    reportProgress(payload, keepalive);
+  };
+  const onProgressMessage = (record: Record<string, unknown>): void => {
+    const cfi = record["cfi"];
+    if (typeof cfi !== "string" || cfi === "") return;
+    const rawPercent = record["percent"];
+    const percent =
+      typeof rawPercent === "number" && Number.isFinite(rawPercent) && rawPercent >= 0 && rawPercent <= 100
+        ? rawPercent
+        : undefined;
+    const payload = percent === undefined ? { cfi } : { cfi, percent };
+    const now = Date.now();
+    if (now - lastProgressPutAt >= PROGRESS_THROTTLE_MS) {
+      lastProgressPutAt = now;
+      pendingProgress = null;
+      reportProgress(payload, false);
+      return;
+    }
+    pendingProgress = payload;
+    if (progressFlushTimer === undefined) {
+      progressFlushTimer = window.setTimeout(() => {
+        progressFlushTimer = undefined;
+        flushPendingProgress(false);
+      }, Math.max(0, PROGRESS_THROTTLE_MS - (now - lastProgressPutAt)));
+    }
+  };
+  window.addEventListener("beforeunload", () => {
+    flushPendingProgress(true);
+  });
+
   // Close-from-reader: the epub.js reader's "Close reader" button
   // postMessages `{type:'lgl:close'}` (under the allow-scripts
   // sandbox it cannot navigate the top window). Accept only this
   // iframe's own window as source, then return to the book page.
   // Stale listeners (from a previous render) no-op: their iframe
-  // is no longer in the document.
+  // is no longer in the document. The final position flushes
+  // before navigating (same-document SPA nav keeps the fetch alive).
   window.addEventListener("message", (event: MessageEvent) => {
     if (event.source !== iframe.contentWindow) return;
     if (!document.contains(iframe)) return;
     const data = event.data as unknown;
     if (!data || typeof data !== "object") return;
-    if ((data as Record<string, unknown>)["type"] !== "lgl:close") return;
+    const type = (data as Record<string, unknown>)["type"];
+    if (type === "lgl:progress") {
+      onProgressMessage(data as Record<string, unknown>);
+      return;
+    }
+    if (type !== "lgl:close") return;
+    if (progressFlushTimer !== undefined) {
+      window.clearTimeout(progressFlushTimer);
+      progressFlushTimer = undefined;
+    }
+    flushPendingProgress(false);
     ctx.router.navigate(`/books/${encodeURIComponent(uuid)}`);
   });
 
   // postMessage must reach the iframe's own document: queue the
   // payload until its load event, then send exactly once.
   let iframeLoaded = false;
-  let pending: { mime: string; buffer: ArrayBuffer } | null = null;
+  let pending: { mime: string; buffer: ArrayBuffer; cfi: string | null; percent: number | null } | null = null;
   let sent = false;
   const sendPending = (): void => {
     if (!iframeLoaded || pending === null || sent) return;
@@ -147,9 +232,11 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
     // credentials), the iframe src is operator-configured (isolated)
     // or same-origin (dev fallback), and the frame accepts only
     // messages whose source is its parent window (reader-frame.js;
-    // the isolated epub.js reader does the same).
+    // the isolated epub.js reader does the same). `cfi`/`percent`
+    // carry the saved position for `rendition.display(cfi)` restore
+    // (null when never read or annotated for a different file).
     iframe.contentWindow?.postMessage(
-      { type: "lgl:book", mime: pending.mime, title, buffer: pending.buffer },
+      { type: "lgl:book", mime: pending.mime, title, buffer: pending.buffer, cfi: pending.cfi, percent: pending.percent },
       "*",
     );
   };
@@ -226,8 +313,22 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
       );
       return;
     }
+    // Saved position for restore: best-effort (a sync failure must
+    // not block reading). A CFI annotated for a different file is
+    // never applied — only `file_id` null (book-level) or this file.
+    let savedCfi: string | null = null;
+    let savedPercent: number | null = null;
+    try {
+      const saved = await ctx.api.getProgress(uuid);
+      if (saved.file_id === null || saved.file_id === fileId) {
+        savedCfi = saved.cfi;
+        savedPercent = saved.percent;
+      }
+    } catch (error) {
+      if (error instanceof UnauthorizedError) return; // 401 hook navigates to login.
+    }
     clear(status);
-    pending = { mime, buffer };
+    pending = { mime, buffer, cfi: savedCfi, percent: savedPercent };
     sendPending();
   };
 

@@ -11,6 +11,7 @@ use crate::dto_edit::{
     MoveResponse, SplitRequest, SplitResponse,
 };
 use crate::dto_jobs::JobDto;
+use crate::dto_progress::{ProgressDto, PutProgressRequest};
 use crate::dto_providers::{ProviderCandidateDto, ProviderCandidatesResponse};
 use crate::dto_reader::{ReaderConfigDto, ReaderMode};
 use crate::dto_scan::{ScanEnqueueResponse, ScanResponse};
@@ -60,6 +61,8 @@ use crate::dto_users::{
         crate::book_move::move_books,
         crate::split::split_book,
         crate::provider_candidates::provider_candidates,
+        crate::progress::get_progress,
+        crate::progress::put_progress,
         crate::opds_feeds::opds_navigation,
         crate::opds_acquisition::opds_collection_acquisition,
         crate::opds_feeds::opds_opensearch_description,
@@ -112,6 +115,8 @@ use crate::dto_users::{
         SplitResponse,
         ProviderCandidateDto,
         ProviderCandidatesResponse,
+        ProgressDto,
+        PutProgressRequest,
         ReaderConfigDto,
         ReaderMode,
         AdminUserDto,

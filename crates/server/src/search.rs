@@ -12,6 +12,7 @@ use crate::dto_search::{
     FacetCountDto, SearchFacetsDto, SearchHitDto, SearchQuery, SearchResponse,
 };
 use crate::errors::{internal_error, parse_pagination, problem, query_params};
+use crate::progress::progress_by_uuid;
 use crate::session::{authenticated_user, db_ref};
 use crate::state::AppState;
 
@@ -50,6 +51,9 @@ fn search_hit_dto(r: lgl_storage::SearchRow) -> SearchHitDto {
         source_rating,
         authors,
         file_name: book_file_name(first_file_rel_path_raw.as_deref()),
+        user_rating: None,
+        progress_percent: None,
+        progress_updated_at: None,
     };
     SearchHitDto {
         uuid: base.uuid,
@@ -65,6 +69,9 @@ fn search_hit_dto(r: lgl_storage::SearchRow) -> SearchHitDto {
         file_name: base.file_name,
         rank,
         snippet,
+        user_rating: None,
+        progress_percent: None,
+        progress_updated_at: None,
     }
 }
 
@@ -119,7 +126,23 @@ pub(crate) async fn search_books(
             return internal_error();
         }
     };
-    let items: Vec<SearchHitDto> = rows.into_iter().map(search_hit_dto).collect();
+    // Per-user display fields attach post-filter (same rule as the
+    // book list: the hits are already visible, so the lookup leaks
+    // nothing).
+    let uuids: Vec<String> = rows.iter().map(|r| r.uuid.clone()).collect();
+    let progress = progress_by_uuid(db, ctx.user_id, &uuids).await;
+    let items: Vec<SearchHitDto> = rows
+        .into_iter()
+        .map(search_hit_dto)
+        .map(|mut hit| {
+            if let Some((rating, percent, updated)) = progress.get(&hit.uuid) {
+                hit.user_rating = *rating;
+                hit.progress_percent = *percent;
+                hit.progress_updated_at = updated.clone();
+            }
+            hit
+        })
+        .collect();
     let facet = |v: Vec<lgl_storage::FacetCount>| {
         v.into_iter()
             .map(|f| FacetCountDto {

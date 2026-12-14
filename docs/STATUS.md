@@ -1684,3 +1684,80 @@ additional providers), Phase 5 plugins/OIDC/Postgres
   position reporting), then OPDS audit follow-ups, then managed
   uploads + watched import folder (quarantine flow §11).
   Webhooks stay on ice (owner decision).
+
+## Phase 4 Progress sync — reading position + rating (2026-12-14, `opencode/progress-1`)
+
+- **Backend `GET|PUT /api/v1/books/{uuid}/progress`** (`progress.rs`
+  + `dto_progress.rs`, storage `ProgressData`): per-user
+  `user_book_state` (rating column + versioned `progress_json`
+  `{"v":1, file_id/file_uuid, cfi, percent, page, position_hex}`).
+  GET (read scope) is 200 with every optional field `null` when
+  never read — visibility is the only 404 (identical
+  invisible/nonexistent/hidden, outranking 400). PUT (write scope,
+  same as shelves/edit — read bearer is the identical 401) is a
+  partial merge, last-writer-wins on the server clock: absent
+  keeps, explicit `null` clears, a value sets; empty `{}` returns
+  current without a write. `percent` is **0..=100** (the existing
+  seed scale — `{"percent":90}` etc. — and KOReader `percent` /
+  Kobo `percentRead`); out-of-range is 400 `invalid_input` (never
+  clamped). `rating` is **0..=10**, mirroring `source_rating`
+  (user rating lives only in `user_book_state`, never mixed with
+  the imported global). `page` (1..=100000, KOReader page),
+  `cfi` ≤2048 (Kobo locator), `position_hex` ≤512 opaque verbatim.
+  `file_id`/`file_uuid` annotate the file read — either must name
+  a `book_files` row of this book, else 400; both spellings are
+  stored when annotated, so split's file-following rule is
+  unchanged. `updated_at` is always server time; repeated
+  identical PUTs store the same position.
+- **Display fields on every book-carrying DTO** (`dto_books.rs` +
+  `dto_search.rs`): `user_rating`, `progress_percent`,
+  `progress_updated_at` (post-filter in-memory merge via
+  `progress_by_uuid` — list, search, detail, shelf; one extra
+  query per page, no existence leak). Contract map + OpenAPI
+  declared for both verbs.
+- **Frontend:** reader posts `lgl:progress` on `relocated` + a 30 s
+  heartbeat + before close; the parent throttles to one PUT per
+  3 s (trailing flush, keepalive `beforeunload`) and restores via
+  `lgl:book` `cfi` (file-annotated only). Detail shows `X% read ·
+  Last read …` + Your-rating UI (0..=10, save/clear through the
+  partial PUT); library cards/rows show the percent. epub.js
+  0.3.93 findings documented in `reader_main.ts`: the InlineView
+  `relocated` path throws (`s.width is not a function`, no
+  `width()`/`height()`/`offset()`), so chapter positions come
+  from `displayed`'s spine section as the chapter-start CFI
+  (`epubcfi(<cfiBase>!/4/2)`); a second `rendition.display(cfi)`
+  hangs (already-visible branch), so restore scrolls via
+  `getRange` + `scrollIntoView`.
+
+### Verification
+
+- 362 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 42, jobs 4, scanner 35,
+  server 217 (210 existing + 7 new: 6 `progress_tests` (empty-GET +
+  roundtrip + idempotent, partial-merge preserve/clear, 400 set
+  incl. foreign file, identical-404 + 401, cross-user isolation +
+  bearer scopes, display fields) + 1 `progress_contract`), storage
+  20 (19 + 1 `progress_roundtrip_and_fail_closed_parse`); zero
+  clippy warnings, `cargo fmt --check` clean, `jscpd` green
+  (86 clones / 2.41%, exit 0). `npm run typecheck` + `npm run build`
+  green (main 76 kB — no epub.js leak; reader 360 kB).
+- Playwright `progress-sync.spec.ts` 5/5 (PUT→GET roundtrip
+  persists across reload, cross-user isolation via two browser
+  contexts, 400 set incl. boundaries, detail `55% read` + rating
+  persists across reload with partial-merge check, reader reports
+  a real CFI through route-capture + real backend and restores it
+  on reopen); full suite 25/25 green.
+- Live curl (seeded EPUB, loopback): empty GET `200` all-null →
+  `PUT {"file_id":1,"cfi":"epubcfi(/6/4!/4/2:0)","percent":42.5,…}`
+  → `200` with `file_uuid` + server `updated_at` → GET roundtrip
+  identical → detail carries `{user_rating:8, progress_percent:42.5}`
+  → `PUT {"percent":150}` + `{"file_id":999999}` → `400`
+  `invalid_input` → unauth → `401` → nonexistent → `404
+  not_found`.
+- File-size note: `progress.rs` is 376 lines (handlers +
+  validation + merge + display-attach + file-resolve in one
+  cohesive module, under the 400-line flag); `progress_tests.rs`
+  is 409 lines (shared-fixture two-user tests).
+- Next slice (Phase 4 order per plan §12): OPDS audit follow-ups,
+  then managed uploads + watched import folder (quarantine flow
+  §11). Webhooks stay on ice (owner decision).

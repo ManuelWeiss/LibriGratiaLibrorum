@@ -242,6 +242,113 @@ impl Db {
         .await
         .map_err(db_err)
     }
+    /// One user's `user_book_state` row for one book (progress-sync
+    /// read; `None` = never read this book). Callers (server) check
+    /// book visibility first and answer invisible/nonexistent/hidden
+    /// uniformly as 404, so this lookup never leaks existence.
+    pub async fn get_user_book_state(
+        &self,
+        user_id: i64,
+        book_id: i64,
+    ) -> Result<Option<UserBookStateRow>, StorageError> {
+        sqlx::query_as::<_, UserBookStateRow>(
+            "SELECT user_id, book_id, status, rating, progress_json, updated_at
+               FROM user_book_state WHERE user_id = ? AND book_id = ?",
+        )
+        .bind(user_id)
+        .bind(book_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)
+    }
+    /// The caller's `user_book_state` rows for the given book uuids
+    /// (list/search/shelf display merge: the books are already
+    /// post-filter visible, so this in-memory join cannot leak
+    /// existence — it only attaches per-user fields to rows the
+    /// caller may already see). Returned as `(book_uuid, row)` pairs;
+    /// books with no row are simply absent from the result.
+    pub async fn user_book_states_for_uuids(
+        &self,
+        user_id: i64,
+        book_uuids: &[String],
+    ) -> Result<Vec<(String, UserBookStateRow)>, StorageError> {
+        if book_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids_json = serde_json::to_string(book_uuids).unwrap_or_else(|_| "[]".to_string());
+        #[derive(sqlx::FromRow)]
+        struct UuidStateRow {
+            uuid: String,
+            book_id: i64,
+            status: Option<String>,
+            rating: Option<i64>,
+            progress_json: Option<String>,
+            updated_at: String,
+        }
+        let rows: Vec<UuidStateRow> = sqlx::query_as(
+            "SELECT b.uuid, ubs.book_id, ubs.status, ubs.rating, ubs.progress_json, ubs.updated_at
+               FROM user_book_state ubs JOIN books b ON b.id = ubs.book_id
+               WHERE ubs.user_id = ? AND b.uuid IN (SELECT value FROM json_each(?))",
+        )
+        .bind(user_id)
+        .bind(ids_json)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.uuid,
+                    UserBookStateRow {
+                        user_id,
+                        book_id: r.book_id,
+                        status: r.status,
+                        rating: r.rating,
+                        progress_json: r.progress_json,
+                        updated_at: r.updated_at,
+                    },
+                )
+            })
+            .collect())
+    }
+    /// Upsert one user's `user_book_state` row in full (progress-sync
+    /// write; the server merges the caller's partial PUT against the
+    /// existing row first, so this writes the already-resolved status,
+    /// rating, and progress blob whole). `updated_at` is always the
+    /// server clock (`datetime('now')`, never client time); the row
+    /// is read back so the handler returns the stored timestamp
+    /// verbatim. Unguarded: the server checks visibility + validates
+    /// the file annotation before calling.
+    pub async fn put_user_book_state(
+        &self,
+        user_id: i64,
+        book_id: i64,
+        status: Option<&str>,
+        rating: Option<i64>,
+        progress_json: Option<&str>,
+    ) -> Result<UserBookStateRow, StorageError> {
+        if let Some(raw) = progress_json {
+            crate::check_json_blob(raw, 8192)?;
+        }
+        sqlx::query(
+            "INSERT INTO user_book_state (user_id, book_id, status, rating, progress_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, datetime('now'))
+             ON CONFLICT(user_id, book_id) DO UPDATE SET
+               status = excluded.status, rating = excluded.rating,
+               progress_json = excluded.progress_json, updated_at = datetime('now')",
+        )
+        .bind(user_id)
+        .bind(book_id)
+        .bind(status)
+        .bind(rating)
+        .bind(progress_json)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let row = self.get_user_book_state(user_id, book_id).await?;
+        row.ok_or_else(|| StorageError::Db("user_book_state upsert lost its row".to_string()))
+    }
     /// Full scalar metadata patch (HTTP edit path): writes every scalar
     /// book column, resolving series/publisher names to ids (empty name
     /// clears). Callers (server) check visibility, write access, and

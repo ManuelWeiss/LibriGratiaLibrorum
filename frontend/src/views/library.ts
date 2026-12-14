@@ -27,6 +27,7 @@ import type { BookPatch } from "../api_client.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
+import { formatPercent } from "./book.js";
 import { mountMovePanel } from "./move.js";
 
 const PAGE_SIZE = 50;
@@ -199,6 +200,11 @@ function bookCard(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
   if (book.pubdate) sub.push(book.pubdate);
   if (book.language) sub.push(book.language);
   if (book.source_rating !== null) sub.push(`★ ${book.source_rating}`);
+  // Per-user progress (Phase 4 progress sync): "42% read" on the
+  // card; the user's rating is labelled "Your" so it cannot be
+  // confused with the imported source rating's star.
+  if (book.progress_percent !== null) sub.push(formatPercent(book.progress_percent));
+  if (book.user_rating !== null) sub.push(`Your rating ${book.user_rating}`);
 
   const title = displayTitle(book);
   const titleLink = document.createElement("a");
@@ -222,6 +228,7 @@ function bookRow(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
   titleLink.textContent = displayTitle(book);
   titleLink.dataset.route = "";
   const series = seriesLabel(book.series, book.series_index);
+  const progress = book.progress_percent === null ? "—" : formatPercent(book.progress_percent);
   return h(
     "tr",
     {},
@@ -231,6 +238,7 @@ function bookRow(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
     h("td", {}, series ?? "—"),
     h("td", {}, book.pubdate ?? "—"),
     h("td", {}, book.language ?? "—"),
+    h("td", {}, progress),
   );
 }
 
@@ -759,7 +767,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           const tbody = h("tbody", {});
           for (const hit of search.items) tbody.append(rowFor(hit, bulk));
           table.append(
-            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"))),
+            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"), h("th", {}, "Progress"))),
             tbody,
           );
           items.append(table);
@@ -790,7 +798,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           const tbody = h("tbody", {});
           for (const book of page.items) tbody.append(rowFor(book, bulk));
           table.append(
-            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"))),
+            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"), h("th", {}, "Progress"))),
             tbody,
           );
           container.append(table);

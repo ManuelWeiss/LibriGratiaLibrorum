@@ -37,6 +37,17 @@ book_core_struct!(BookDto, {
     /// `title || file_name || "Untitled"`.
     #[schema(example = "metadata-less-book.epub")]
     pub file_name: Option<String>,
+    /// The caller's per-user rating (`user_book_state.rating`,
+    /// 0..=10; never the global `source_rating`).
+    #[schema(example = 8)]
+    pub user_rating: Option<i64>,
+    /// The caller's reading percent (0..=100; `null` = not started).
+    #[schema(example = 42.5)]
+    pub progress_percent: Option<f64>,
+    /// Server time of the caller's last progress/rating write
+    /// (ISO-8601 UTC); `null` when never written.
+    #[schema(example = "2026-12-14 00:00:00")]
+    pub progress_updated_at: Option<String>,
 });
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -83,4 +94,15 @@ book_core_struct!(BookDetailDto, {
     /// PATCH gate — `book_is_writable`, not a new rule; admins: any
     /// present file). UI gating only: the server re-checks on PATCH.
     pub editable: bool,
+    /// The caller's per-user rating (`user_book_state.rating`,
+    /// 0..=10; never the global `source_rating`).
+    #[schema(example = 8)]
+    pub user_rating: Option<i64>,
+    /// The caller's reading percent (0..=100; `null` = not started).
+    #[schema(example = 42.5)]
+    pub progress_percent: Option<f64>,
+    /// Server time of the caller's last progress/rating write
+    /// (ISO-8601 UTC); `null` when never written.
+    #[schema(example = "2026-12-14 00:00:00")]
+    pub progress_updated_at: Option<String>,
 });

@@ -1,7 +1,8 @@
 //! Storage tests: transaction commit/rollback, provenance/progress helpers, split.
 
 use crate::{
-    StorageError, progress_file_refs, provenance_with_merged_from, provenance_with_merged_into,
+    ProgressData, StorageError, parse_progress, progress_file_refs, progress_to_json,
+    provenance_with_merged_from, provenance_with_merged_into,
 };
 use lgl_core::CollectionMode;
 
@@ -67,6 +68,36 @@ fn progress_file_refs_accept_two_spellings_only() {
     assert_eq!(progress_file_refs(Some("nope")), (None, None));
     assert_eq!(progress_file_refs(Some("[1]")), (None, None));
     assert_eq!(progress_file_refs(None), (None, None));
+}
+
+#[test]
+fn progress_roundtrip_and_fail_closed_parse() {
+    // Full envelope round-trips through parse + serialize.
+    let data = ProgressData {
+        file_id: Some(7),
+        file_uuid: Some("00000000-0000-7000-8000-000000000002".to_string()),
+        cfi: Some("epubcfi(/6/4!/4/2:0)".to_string()),
+        percent: Some(42.5),
+        page: Some(3),
+        position_hex: Some("0001".to_string()),
+    };
+    let json = progress_to_json(&data).expect("present position serializes");
+    assert_eq!(parse_progress(Some(&json)), data);
+    // Percent accepts both spellings (integers from old seeds).
+    assert_eq!(
+        parse_progress(Some(r#"{"v":1,"percent":90}"#)).percent,
+        Some(90.0)
+    );
+    // Corrupt / non-object / wrong-typed blobs fail closed to empty.
+    assert_eq!(parse_progress(Some("nope")), ProgressData::default());
+    assert_eq!(parse_progress(Some("[1]")), ProgressData::default());
+    assert_eq!(parse_progress(None), ProgressData::default());
+    assert_eq!(
+        parse_progress(Some(r#"{"percent":"42"}"#)),
+        ProgressData::default()
+    );
+    // An all-absent position stores as SQL NULL, never {"v":1}.
+    assert_eq!(progress_to_json(&ProgressData::default()), None);
 }
 
 #[tokio::test]

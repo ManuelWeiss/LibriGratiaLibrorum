@@ -36,6 +36,13 @@ export interface BookDto {
   source_rating: number | null;
   authors: string | null;
   file_name: string | null;
+  // Per-user progress/rating (mirrors crates/server/src/dto_books.rs):
+  // `user_rating` is this user's 0..=10 rating (never `source_rating`),
+  // `progress_percent` the 0..=100 reading percent (null = not
+  // started), `progress_updated_at` the server write time.
+  user_rating: number | null;
+  progress_percent: number | null;
+  progress_updated_at: string | null;
 }
 
 export interface BookListResponse {
@@ -70,6 +77,10 @@ export interface BookDetailDto {
   // Write on ≥1 collection of the book (the PATCH gate); gates the
   // edit form only, the server re-checks on PATCH regardless.
   editable: boolean;
+  // Per-user progress/rating (same shape as `BookDto`).
+  user_rating: number | null;
+  progress_percent: number | null;
+  progress_updated_at: string | null;
 }
 
 export interface SearchHitDto {
@@ -86,6 +97,10 @@ export interface SearchHitDto {
   file_name: string | null;
   rank: number;
   snippet: string;
+  // Per-user progress/rating (same shape as `BookDto`).
+  user_rating: number | null;
+  progress_percent: number | null;
+  progress_updated_at: string | null;
 }
 
 export interface FacetCountDto {
@@ -225,6 +240,27 @@ export interface ProviderCandidatesResponse {
 export interface ReaderConfigDto {
   reader_base_url: string | null;
   mode: "isolated" | "dev-fallback";
+}
+
+/**
+ * Per-user reading position + rating. Mirrors the server
+ * `ProgressDto` (`dto_progress.rs`) with the KOReader/Kobo mapping
+ * documented there: `percent` 0..=100 (KOReader `percent` / Kobo
+ * `percentRead`), `cfi` the EPUB CFI (Kobo locator),
+ * `page` the KOReader page, `position_hex` the opaque hex
+ * locator, `rating` 0..=10 mirroring `source_rating`.
+ * A never-read book has every optional field `null`.
+ */
+export interface ProgressDto {
+  book_uuid: string;
+  file_id: number | null;
+  file_uuid: string | null;
+  cfi: string | null;
+  page: number | null;
+  percent: number | null;
+  position_hex: string | null;
+  rating: number | null;
+  updated_at: string | null;
 }
 
 export interface JobDto {

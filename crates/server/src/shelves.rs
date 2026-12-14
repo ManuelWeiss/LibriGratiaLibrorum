@@ -9,6 +9,7 @@ use lgl_api::ProblemDetails;
 use crate::books::book_dto;
 use crate::dto_shelves::{CreateShelfRequest, ShelfDetailDto, ShelfDto};
 use crate::errors::{internal_error, json_body, not_found_response, problem};
+use crate::progress::progress_by_uuid;
 use crate::session::{authenticated_db, authenticated_writer, authenticated_writer_db, db_ref};
 use crate::state::AppState;
 
@@ -139,13 +140,26 @@ pub(crate) async fn get_shelf(
             return internal_error();
         }
     };
+    let uuids: Vec<String> = books.iter().map(|r| r.uuid.clone()).collect();
+    let progress = progress_by_uuid(&db, ctx.user_id, &uuids).await;
     let book_count = books.len() as i64;
     Json(ShelfDetailDto {
         uuid: shelf.uuid,
         name: shelf.name,
         shared: shelf.shared,
         book_count,
-        books: books.into_iter().map(book_dto).collect(),
+        books: books
+            .into_iter()
+            .map(|r| {
+                let mut dto = book_dto(r);
+                if let Some((rating, percent, updated)) = progress.get(&dto.uuid) {
+                    dto.user_rating = *rating;
+                    dto.progress_percent = *percent;
+                    dto.progress_updated_at = updated.clone();
+                }
+                dto
+            })
+            .collect(),
     })
     .into_response()
 }

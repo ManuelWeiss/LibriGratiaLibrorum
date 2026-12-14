@@ -22,6 +22,15 @@ const EDIT_DESCRIPTION_MAX = 65536;
 const EDIT_RELATION_MAX_ENTRIES = 100;
 const EDIT_RATING_MIN = 0;
 const EDIT_RATING_MAX = 10;
+// Per-user rating (progress sync) shares the imported-rating range:
+// 0..=10 over `user_book_state.rating` (never `source_rating`).
+const USER_RATING_MIN = 0;
+const USER_RATING_MAX = 10;
+
+/** "42% read" / "42.5% read" from a 0..=100 server percent. */
+export function formatPercent(percent: number): string {
+  return `${Number.isInteger(percent) ? String(percent) : percent.toFixed(1)}% read`;
+}
 
 function textInput(type: "text" | "number", value: string, maxLength?: number): HTMLInputElement {
   const input = document.createElement("input");
@@ -103,6 +112,85 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   for (const [term, value] of meta) {
     dl.append(h("dt", {}, term), h("dd", {}, value));
   }
+
+  // Your progress + rating (Phase 4 progress sync, `user_book_state`):
+  // "X% read · Last read …" from the detail DTO's display fields,
+  // and a per-user rating (0..=10, the imported `source_rating`
+  // range) saved through the partial PUT — the save never erases
+  // the reading position and vice versa (server-side merge).
+  const progressStatus = h("div", {});
+  const progressParts: string[] = [];
+  if (detail.progress_percent !== null) progressParts.push(formatPercent(detail.progress_percent));
+  if (detail.progress_updated_at !== null) progressParts.push(`Last read ${detail.progress_updated_at}`);
+  const progressInfo = h(
+    "p",
+    { class: "muted" },
+    progressParts.length > 0 ? progressParts.join(" · ") : "Not started yet.",
+  );
+  const ratingInput = textInput("number", detail.user_rating === null ? "" : String(detail.user_rating));
+  ratingInput.min = String(USER_RATING_MIN);
+  ratingInput.max = String(USER_RATING_MAX);
+  ratingInput.step = "1";
+  ratingInput.setAttribute("aria-label", "Your rating");
+  const saveRatingBtn = h("button", { type: "button", class: "btn btn-primary" }, "Save rating");
+  const clearRatingBtn = h("button", { type: "button", class: "btn" }, "Clear rating");
+  saveRatingBtn.addEventListener("click", () => {
+    void (async () => {
+      clear(progressStatus);
+      const raw = ratingInput.value.trim();
+      const rating = Number(raw);
+      if (raw === "" || !Number.isInteger(rating) || rating < USER_RATING_MIN || rating > USER_RATING_MAX) {
+        progressStatus.append(errorBanner(`Your rating must be a whole number from ${USER_RATING_MIN} to ${USER_RATING_MAX}.`));
+        return;
+      }
+      if (rating === detail.user_rating) {
+        progressStatus.append(infoBanner("Already saved."));
+        return;
+      }
+      try {
+        await ctx.api.putProgress(detail.uuid, { rating });
+      } catch (error) {
+        progressStatus.append(errorBanner(describeError(error)));
+        return;
+      }
+      await renderBook(host, ctx, "Rating saved.");
+    })();
+  });
+  clearRatingBtn.addEventListener("click", () => {
+    void (async () => {
+      clear(progressStatus);
+      if (detail.user_rating === null) {
+        progressStatus.append(infoBanner("Already unrated."));
+        return;
+      }
+      try {
+        await ctx.api.putProgress(detail.uuid, { rating: null });
+      } catch (error) {
+        progressStatus.append(errorBanner(describeError(error)));
+        return;
+      }
+      await renderBook(host, ctx, "Rating cleared.");
+    })();
+  });
+  const progressSection = h(
+    "section",
+    { class: "progress card" },
+    h("h2", {}, "Your progress"),
+    progressInfo,
+    h(
+      "p",
+      { class: "help-block" },
+      `Your rating (${USER_RATING_MIN}–${USER_RATING_MAX}) is separate from the imported rating above.`,
+    ),
+    h(
+      "div",
+      { class: "inline-form" },
+      h("label", { class: "shelf-picker" }, `Your rating (${USER_RATING_MIN}–${USER_RATING_MAX})`, ratingInput),
+      saveRatingBtn,
+      clearRatingBtn,
+    ),
+    progressStatus,
+  );
 
   const filesSection = h("section", { class: "files" }, h("h2", {}, "Files"));
   if (detail.files.length === 0) {
@@ -460,6 +548,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   host.append(
     h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`), h("div", {}, h("h1", {}, title), dl)),
     ...(flash === undefined ? [] : [infoBanner(flash)]),
+    progressSection,
     filesSection,
     shelfSection,
     moveSection,
