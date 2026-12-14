@@ -40,6 +40,16 @@ pub struct AppConfig {
     /// always kept (see `Db::prune_outbox`).
     #[serde(default = "default_outbox_retention_days")]
     pub outbox_retention_days: u32,
+    /// SSE connection caps: every live `GET /api/v1/events` stream is one
+    /// task polling the DB every 250 ms, so unbounded streams are an
+    /// unbounded poll load. `sse_max_connections` bounds live streams
+    /// server-wide; `sse_max_connections_per_user` bounds one account's
+    /// (tab-hoard / reconnect-storm defense). Over-cap requests get a
+    /// 429 `rate_limited` problem response with `Retry-After: 5`.
+    #[serde(default = "default_sse_max_connections")]
+    pub sse_max_connections: u32,
+    #[serde(default = "default_sse_max_connections_per_user")]
+    pub sse_max_connections_per_user: u32,
 }
 
 fn default_bind() -> String {
@@ -54,6 +64,12 @@ fn default_true() -> bool {
 fn default_outbox_retention_days() -> u32 {
     30
 }
+pub(crate) fn default_sse_max_connections() -> u32 {
+    64
+}
+pub(crate) fn default_sse_max_connections_per_user() -> u32 {
+    8
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -67,6 +83,8 @@ impl Default for AppConfig {
             https_enforced: true,
             allow_basic_over_http_lan: false,
             outbox_retention_days: default_outbox_retention_days(),
+            sse_max_connections: default_sse_max_connections(),
+            sse_max_connections_per_user: default_sse_max_connections_per_user(),
         }
     }
 }
@@ -96,6 +114,18 @@ impl AppConfig {
                 .trim()
                 .parse()
                 .map_err(|e| anyhow::anyhow!("LGL_OUTBOX_RETENTION_DAYS: {e}"))?;
+        }
+        if let Ok(v) = std::env::var("LGL_SSE_MAX_CONNECTIONS") {
+            cfg.sse_max_connections = v
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("LGL_SSE_MAX_CONNECTIONS: {e}"))?;
+        }
+        if let Ok(v) = std::env::var("LGL_SSE_MAX_CONNECTIONS_PER_USER") {
+            cfg.sse_max_connections_per_user = v
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("LGL_SSE_MAX_CONNECTIONS_PER_USER: {e}"))?;
         }
         Ok(cfg)
     }

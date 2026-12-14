@@ -1,6 +1,7 @@
 # Libri gratia librorum example config. Copy to config.toml and adjust.
 # Env overrides: LGL_BIND_ADDR, LGL_DATA_DIR, LGL_BASE_URL, LGL_READER_BASE_URL,
-# LGL_OUTBOX_RETENTION_DAYS.
+# LGL_OUTBOX_RETENTION_DAYS, LGL_SSE_MAX_CONNECTIONS,
+# LGL_SSE_MAX_CONNECTIONS_PER_USER.
 
 # Loopback by default. Expose via reverse proxy or explicit Docker -p.
 bind_addr = "127.0.0.1:8080"
@@ -33,3 +34,17 @@ allow_basic_over_http_lan = false
 # claimed (in-flight) rows are never touched; with webhooks off,
 # retention is purely age-based. Env override: LGL_OUTBOX_RETENTION_DAYS.
 outbox_retention_days = 30
+
+# SSE connection caps: every live GET /api/v1/events stream is one task
+# polling the DB every 250 ms, so unbounded streams would be an
+# unbounded poll load. sse_max_connections bounds live streams
+# server-wide (64 covers many household tabs/clients with headroom;
+# each stream costs up to ~2 small DB queries per 250 ms tick, so 64
+# streams ≈ 512 qps worst case if the outbox is quiet).
+# sse_max_connections_per_user bounds one account (a single tab needs
+# one stream; 8 tolerates multi-tab + reconnect overlap while one
+# client cannot starve every other user). Over-cap requests get a 429
+# rate_limited problem response with Retry-After: 5.
+# Env overrides: LGL_SSE_MAX_CONNECTIONS, LGL_SSE_MAX_CONNECTIONS_PER_USER.
+sse_max_connections = 64
+sse_max_connections_per_user = 8

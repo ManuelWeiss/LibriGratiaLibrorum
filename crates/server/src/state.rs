@@ -124,6 +124,56 @@ impl LoginGuard {
     }
 }
 
+// ---- SSE connection caps (bounded long-lived streams) ----
+// Mutex-guarded counters + a drop guard beat semaphores here: acquisition
+// is one lock with no await (over cap is an immediate 429, never a wait),
+// the check-then-increment is atomic, and live counts stay observable at
+// debug for leak tests. Per-user semaphores would need a dynamic permit
+// map with the same zero-entry cleanup and no readable counts.
+
+#[derive(Debug, Default)]
+struct SseCounts {
+    global: usize,
+    per_user: HashMap<i64, usize>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SseCounters {
+    inner: Mutex<SseCounts>,
+}
+
+/// RAII reservation for one live SSE stream: acquisition bumps the global
+/// and per-user counters; drop releases both. Holding the guard in the
+/// producer task makes every exit path — client disconnect, lifetime
+/// expiry, disabled-user break, send failure — release the slot with no
+/// per-path bookkeeping.
+#[derive(Debug)]
+pub(crate) struct SseGuard {
+    counters: Arc<SseCounters>,
+    user_id: i64,
+}
+
+impl Drop for SseGuard {
+    fn drop(&mut self) {
+        let mut counts = self.counters.inner.lock().expect("sse counters lock");
+        counts.global = counts.global.saturating_sub(1);
+        match counts.per_user.get_mut(&self.user_id) {
+            Some(n) if *n <= 1 => {
+                counts.per_user.remove(&self.user_id);
+            }
+            Some(n) => {
+                *n -= 1;
+            }
+            None => {}
+        }
+        tracing::debug!(
+            global = counts.global,
+            user_id = self.user_id,
+            "sse stream closed"
+        );
+    }
+}
+
 pub(crate) fn account_key(username: &str) -> String {
     // Usernames are capped at 64 chars at creation (CLI `user_add`),
     // so truncating the limiter key there is the identity for every
@@ -154,6 +204,9 @@ pub struct AppState {
     /// non-admins cannot create any collection (403); admins may use
     /// a free-form path.
     pub(crate) allowed_roots: Vec<PathBuf>,
+    pub(crate) sse_max_connections: u32,
+    pub(crate) sse_max_connections_per_user: u32,
+    sse_counters: Arc<SseCounters>,
     login_guard: Arc<LoginGuard>,
 }
 
@@ -167,6 +220,9 @@ impl AppState {
             https_enforced: true,
             allow_basic_over_http_lan: false,
             allowed_roots: vec![],
+            sse_max_connections: crate::config::default_sse_max_connections(),
+            sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
+            sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
         }
     }
@@ -205,6 +261,9 @@ impl AppState {
             https_enforced,
             allow_basic_over_http_lan,
             allowed_roots,
+            sse_max_connections: crate::config::default_sse_max_connections(),
+            sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
+            sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
         }
     }
@@ -233,5 +292,45 @@ impl AppState {
 
     pub(crate) fn login_guard_record_success(&self, account: &str) {
         self.login_guard.record_success(account);
+    }
+
+    /// Override the SSE connection caps. Tests use small caps to trip
+    /// the 429; the server wires the `AppConfig` values at startup.
+    pub fn with_sse_caps(mut self, max_connections: u32, max_per_user: u32) -> Self {
+        self.sse_max_connections = max_connections;
+        self.sse_max_connections_per_user = max_per_user;
+        self.sse_counters = Arc::new(SseCounters::default());
+        self
+    }
+
+    /// Reserve one live SSE stream for `user_id` (`None` when either cap
+    /// is reached — the caller answers 429 without touching the DB).
+    pub(crate) fn sse_try_acquire(&self, user_id: i64) -> Option<SseGuard> {
+        let mut counts = self.sse_counters.inner.lock().expect("sse counters lock");
+        if counts.global >= self.sse_max_connections as usize
+            || counts.per_user.get(&user_id).copied().unwrap_or(0)
+                >= self.sse_max_connections_per_user as usize
+        {
+            return None;
+        }
+        counts.global += 1;
+        *counts.per_user.entry(user_id).or_insert(0) += 1;
+        tracing::debug!(global = counts.global, user_id, "sse stream opened");
+        Some(SseGuard {
+            counters: Arc::clone(&self.sse_counters),
+            user_id,
+        })
+    }
+
+    /// Live `(global, per-user)` stream counts for `user_id` (tests
+    /// only — production exposes the same numbers via debug logs, never
+    /// via HTTP).
+    #[cfg(test)]
+    pub(crate) fn sse_counts(&self, user_id: i64) -> (usize, usize) {
+        let counts = self.sse_counters.inner.lock().expect("sse counters lock");
+        (
+            counts.global,
+            counts.per_user.get(&user_id).copied().unwrap_or(0),
+        )
     }
 }
