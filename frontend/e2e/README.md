@@ -64,11 +64,19 @@ execution only avoids shared-server contention.
 | `shelves.spec.ts` | Create uniquely-named shelf + assign via library bulk bar + book on shelf detail |
 | `users-admin.spec.ts` | Admin creates unique user, revokes its session (cookie then lands on `/login`), disables it |
 | `jobs.spec.ts` | Jobs view lists the seeded `scan_collection` job as `done` with summary `e2e-main` |
+| `sse-visibility.spec.ts` | Hidden tab closes the SSE stream; visible reconnect resends `Last-Event-ID` and the server replays the gap event (plus a mocked-fetch pass for close-before-open / single-stream / rapid toggles) |
 
 Selectors are `getByRole`/`getByLabel`/`getByText` against the
 existing markup (every input already carries an `aria-label` or a
 `label for=` association) — no `data-testid` was needed and none
 were added.
+
+Headless Chromium on this box cannot truly hide a tab (every page
+reports `visible`, even with `bringToFront` / CDP lifecycle states),
+so `sse-visibility.spec.ts` overrides `document.hidden` and
+dispatches the real `visibilitychange` event to drive the real
+close/reconnect/replay path; only the browser visibility flip is
+simulated.
 
 `test-results/` and `playwright-report/` are gitignored. Do not
 commit them.
