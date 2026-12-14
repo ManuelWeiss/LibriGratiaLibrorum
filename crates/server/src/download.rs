@@ -1,14 +1,22 @@
 //! Per-file download (`GET /api/v1/books/{uuid}/files/{file_id}/download`).
+//!
+//! This is the OPDS acquisition link target, so it accepts the same
+//! credentials as the feeds (session cookie, Bearer, or Basic under
+//! the OPDS transport policy — see `crate::opds`): an OPDS reader
+//! that browses with Basic auth must be able to follow the links it
+//! was given. JSON REST routes keep the cookie/Bearer-only contract.
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
+use std::net::SocketAddr;
 
 use crate::books::file_basename;
 use crate::errors::{file_unavailable, internal_error, not_found_response};
-use crate::session::{authenticated_user, db_ref};
+use crate::opds::opds_authenticated_user;
+use crate::session::db_ref;
 use crate::state::AppState;
 
 /// MIME sniffed from the file's own bytes via `lgl-formats` handler
@@ -175,7 +183,7 @@ pub(crate) async fn open_visible_book_file(
     get,
     path = "/api/v1/books/{uuid}/files/{file_id}/download",
     tag = "books",
-    description = "Download one exact `book_files` row. The file must belong to the book AND sit in a collection the caller can read, else the identical 404 as book detail (IDOR-safe). MIME is sniffed from content, the file name is server-derived, and bytes stream from the single opened fd. A file that is authorized but missing on disk is 503 `file_unavailable`. Example: `Content-Type: application/epub+zip` with `Content-Disposition: attachment; filename=\"book.epub\"`.",
+    description = "Download one exact `book_files` row. The file must belong to the book AND sit in a collection the caller can read, else the identical 404 as book detail (IDOR-safe). MIME is sniffed from content, the file name is server-derived, and bytes stream from the single opened fd. A file that is authorized but missing on disk is 503 `file_unavailable`. Auth is the OPDS link-target set (cookie, Bearer, or Basic under the OPDS transport policy) so OPDS readers can follow acquisition links. Example: `Content-Type: application/epub+zip` with `Content-Disposition: attachment; filename=\"book.epub\"`.",
     params(("uuid" = String, Path, description = "Book uuid"), ("file_id" = i64, Path, description = "book_files row id")),
     responses(
         (status = 200, description = "File bytes (sniffed content type, attachment)", content((Vec<u8> = "application/epub+zip", example = json!([80, 75, 3, 4])), (Vec<u8> = "application/x-mobipocket-ebook"), (Vec<u8> = "application/octet-stream"))),
@@ -186,10 +194,12 @@ pub(crate) async fn open_visible_book_file(
 )]
 pub(crate) async fn download_book_file(
     State(state): State<AppState>,
+    connect: ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path((uuid, file_id_raw)): Path<(String, String)>,
 ) -> Response {
-    let ctx = match authenticated_user(&state, &headers).await {
+    let ip = connect.0.ip().to_string();
+    let ctx = match opds_authenticated_user(&state, &headers, &ip).await {
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };

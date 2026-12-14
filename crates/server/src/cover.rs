@@ -1,12 +1,18 @@
 //! Book cover (`GET /api/v1/books/{uuid}/cover`).
+//!
+//! This is the OPDS image link target, so it accepts the same
+//! credentials as the feeds (cookie, Bearer, or Basic under the OPDS
+//! transport policy — see `crate::opds`).
 
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
+use std::net::SocketAddr;
 
 use crate::errors::{file_unavailable, internal_error, not_found_response};
-use crate::session::authenticated_db;
+use crate::opds::opds_authenticated_user;
+use crate::session::db_ref;
 use crate::state::AppState;
 
 /// Content-addressed cover cache names produced by the scanner:
@@ -24,7 +30,7 @@ fn is_cover_cache_name(name: &str) -> bool {
     get,
     path = "/api/v1/books/{uuid}/cover",
     tag = "books",
-    description = "Cover image for a visible book, served from the content-addressed cache (`<data_dir>/cache`). Served only when the cover's source file is readable by the caller; otherwise (and for invisible/nonexistent books) the identical 404 as book detail. A readable cover whose cache file is missing is 503 `file_unavailable`. Example: `Content-Type: image/png`.",
+    description = "Cover image for a visible book, served from the content-addressed cache (`<data_dir>/cache`). Served only when the cover's source file is readable by the caller; otherwise (and for invisible/nonexistent books) the identical 404 as book detail. A readable cover whose cache file is missing is 503 `file_unavailable`. Auth is the OPDS link-target set (cookie, Bearer, or Basic under the OPDS transport policy) so OPDS readers can follow image links. Example: `Content-Type: image/png`.",
     params(("uuid" = String, Path, description = "Book uuid")),
     responses(
         (status = 200, description = "Cover PNG bytes", body = Vec<u8>, content_type = "image/png", example = json!([137, 80, 78, 71])),
@@ -35,11 +41,17 @@ fn is_cover_cache_name(name: &str) -> bool {
 )]
 pub(crate) async fn book_cover(
     State(state): State<AppState>,
+    connect: ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(uuid): Path<String>,
 ) -> Response {
-    let (ctx, db) = match authenticated_db(&state, &headers).await {
-        Ok(v) => v,
+    let ip = connect.0.ip().to_string();
+    let ctx = match opds_authenticated_user(&state, &headers, &ip).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+    let db = match db_ref(&state) {
+        Ok(db) => db,
         Err(resp) => return resp,
     };
     let row = match db

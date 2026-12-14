@@ -91,7 +91,7 @@ impl Db {
                         (SELECT COUNT(DISTINCT bf.book_id)
                            FROM book_files bf
                           WHERE bf.collection_id = c.id AND bf.status = 'present') AS book_count
-                 FROM collections c ORDER BY c.name",
+                 FROM collections c ORDER BY c.name, c.id",
             )
             .fetch_all(&self.pool)
             .await
@@ -108,7 +108,7 @@ impl Db {
                  FROM collections c
                  JOIN collection_access ca ON ca.collection_id = c.id
                  WHERE ca.user_id = ? AND ca.level IN ('read', 'write')
-                 ORDER BY c.name",
+                 ORDER BY c.name, c.id",
             )
             .bind(user_id)
             .fetch_all(&self.pool)

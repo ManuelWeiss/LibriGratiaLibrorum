@@ -43,6 +43,7 @@ use crate::shelf_books::{add_shelf_book, add_shelf_books_batch, remove_shelf_boo
 use crate::shelves::{create_shelf, delete_shelf, get_shelf, list_shelves};
 use crate::split::split_book;
 use crate::state::AppState;
+use crate::tokens::{issue_token, list_tokens, regenerate_token, revoke_token};
 use crate::users::{
     create_admin_user, list_admin_user_sessions, list_admin_users, patch_admin_user,
     reset_admin_user_password, revoke_admin_user_session,
@@ -101,6 +102,20 @@ pub fn build_router(state: AppState) -> Router {
             post(logout).fallback(method_not_allowed),
         )
         .route("/api/v1/auth/me", get(me).fallback(method_not_allowed))
+        .route(
+            "/api/v1/auth/tokens",
+            get(list_tokens)
+                .post(issue_token)
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/auth/tokens/{id}",
+            delete(revoke_token).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/auth/tokens/{id}/regenerate",
+            post(regenerate_token).fallback(method_not_allowed),
+        )
         .route(
             "/api/v1/collections",
             get(list_collections)

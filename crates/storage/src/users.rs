@@ -210,4 +210,71 @@ impl Db {
             .await
             .map_err(db_err)
     }
+    /// Revoke one token owned by `user_id`. Returns `true` when a row
+    /// was actually deleted, `false` for another user's or a
+    /// nonexistent id (both answered 404 by the caller).
+    pub async fn revoke_user_token(&self, user_id: i64, id: i64) -> Result<bool, StorageError> {
+        let res = sqlx::query("DELETE FROM api_tokens WHERE id = ? AND user_id = ?")
+            .bind(id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+    /// Rotate one owned token atomically: the old row is deleted and a
+    /// new row (same name, scopes forced to `["read"]`, the old expiry
+    /// carried over verbatim) is inserted in one transaction, so there
+    /// is no window in which both secrets are valid and no window in
+    /// which the caller has none. `None` means the id is not this
+    /// user's (or does not exist): nothing is written. The scopes are
+    /// deliberately not carried from the old row: these HTTP tokens
+    /// are read-only OPDS credentials, so rotation can only ever
+    /// narrow a CLI-minted write token to read, never widen anything.
+    pub async fn rotate_user_token(
+        &self,
+        user_id: i64,
+        id: i64,
+        prefix: &str,
+        token_hash: &str,
+    ) -> Result<Option<TokenRow>, StorageError> {
+        let mut tx = self.transaction().await?;
+        let old: Option<TokenRow> =
+            sqlx::query_as::<_, TokenRow>("SELECT * FROM api_tokens WHERE id = ? AND user_id = ?")
+                .bind(id)
+                .bind(user_id)
+                .fetch_optional(&mut *tx.tx)
+                .await
+                .map_err(db_err)?;
+        let Some(old) = old else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "INSERT INTO api_tokens (user_id, name, prefix, token_hash, scopes, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(user_id)
+        .bind(&old.name)
+        .bind(prefix)
+        .bind(token_hash)
+        .bind(r#"["read"]"#)
+        .bind(old.expires_at.as_deref())
+        .execute(&mut *tx.tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query("DELETE FROM api_tokens WHERE id = ? AND user_id = ?")
+            .bind(id)
+            .bind(user_id)
+            .execute(&mut *tx.tx)
+            .await
+            .map_err(db_err)?;
+        let row: Option<TokenRow> =
+            sqlx::query_as::<_, TokenRow>("SELECT * FROM api_tokens WHERE prefix = ?")
+                .bind(prefix)
+                .fetch_optional(&mut *tx.tx)
+                .await
+                .map_err(db_err)?;
+        tx.commit().await?;
+        Ok(row)
+    }
 }

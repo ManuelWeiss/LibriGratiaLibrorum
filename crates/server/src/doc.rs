@@ -22,6 +22,7 @@ use crate::dto_search::{
 use crate::dto_shelves::{
     CreateShelfRequest, ShelfBookRequest, ShelfBooksBatchRequest, ShelfDetailDto, ShelfDto,
 };
+use crate::dto_tokens::{CreateTokenRequest, TokenCreatedDto, TokenDto};
 use crate::dto_users::{
     AdminSessionDto, AdminUserDto, CreateUserRequest, PatchUserRequest, ResetPasswordRequest,
 };
@@ -35,6 +36,10 @@ use crate::dto_users::{
         crate::auth::login,
         crate::auth::logout,
         crate::auth::me,
+        crate::tokens::list_tokens,
+        crate::tokens::issue_token,
+        crate::tokens::revoke_token,
+        crate::tokens::regenerate_token,
         crate::collections::list_collections,
         crate::collections::create_collection,
         crate::collections::delete_collection,
@@ -82,6 +87,9 @@ use crate::dto_users::{
         ProblemDetails,
         LoginRequest,
         CurrentUser,
+        CreateTokenRequest,
+        TokenDto,
+        TokenCreatedDto,
         CollectionDto,
         CreateCollectionRequest,
         ScanResponse,
