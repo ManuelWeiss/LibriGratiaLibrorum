@@ -37,6 +37,9 @@ time.workspace = true
 rust-embed.workspace = true
 blake3.workspace = true
 unicode-normalization.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -44,6 +47,7 @@ tower.workspace = true
 sqlx.workspace = true
 http-body-util.workspace = true
 jsonschema.workspace = true
+rcgen.workspace = true
 
 [lints]
 workspace = true
