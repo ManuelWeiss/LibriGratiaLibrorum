@@ -1,11 +1,21 @@
-//! Admin-only job visibility + cancel (`/api/v1/admin/jobs`).
+//! Job visibility + cancel (`/api/v1/admin/jobs`, paths kept).
 //!
-//! Admin-only for now: `JobRow` carries no initiator column, so the
-//! plan section 7 rule ("admin, or initiator for own jobs") cannot be
-//! enforced without an `initiator_user_id` migration — that scoping is a
-//! defined follow-up, not something this slice approximates.
-//! Every route follows the users-admin pattern: logged-out is the
-//! identical 401, an authenticated non-admin is 403 `forbidden`.
+//! Plan section 7 ("admin, or initiator for own jobs"): admins see
+//! every job, non-admins only the ones they enqueued over HTTP
+//! (`JobRow.initiator_user_id`, migration 0008). NULL-initiator jobs
+//! (CLI/system/watcher, no initiator) are admin-visible only — the
+//! stricter default. A foreign or NULL-initiator job for a non-admin
+//! is the identical 404 `not_found` (invisible == nonexistent, never
+//! 403); logged-out is the identical 401.
+//!
+//! Bearer scope: list/get need `read` (via `authenticated_user`),
+//! cancel needs `write` (via `authenticated_writer`, the writer
+//! pattern used elsewhere).
+//!
+//! Paths stay `/api/v1/admin/jobs*` to avoid contract churn (the
+//! frontend client and contract map keep working); handler names and
+//! the OpenAPI tag no longer say "admin" because the routes are not
+//! admin-only anymore.
 //!
 //! Cancel is idempotent by design: it always answers 200 with the
 //! job's *current* state, even when the job already finished (or is
@@ -29,7 +39,6 @@ use crate::dto_jobs::JobDto;
 use crate::errors::{internal_error, not_found_response};
 use crate::session::{authenticated_db, authenticated_writer, db_ref};
 use crate::state::AppState;
-use crate::users::require_admin;
 
 /// List page size: the newest 100 jobs.
 const JOB_LIST_LIMIT: i64 = 100;
@@ -75,6 +84,7 @@ fn job_dto(row: &lgl_storage::JobRow) -> JobDto {
         created: row.created_at.clone(),
         started_at: row.started_at.clone(),
         finished_at: row.finished_at.clone(),
+        initiator_user_id: row.initiator_user_id,
         summary: job_summary(&row.kind, &row.payload_json),
     }
 }
@@ -83,6 +93,12 @@ fn job_dto(row: &lgl_storage::JobRow) -> JobDto {
 /// `download.rs` `file_id` precedent), never a distinct 400.
 fn parse_job_id(raw: &str) -> Result<i64, Response> {
     raw.parse::<i64>().map_err(|_| not_found_response())
+}
+
+/// Whether `ctx` may see this row: admins see all (including
+/// NULL-initiator); non-admins only rows they initiated.
+fn visible_to(ctx: &lgl_auth::AuthnContext, row: &lgl_storage::JobRow) -> bool {
+    ctx.is_admin() || row.initiator_user_id == Some(ctx.user_id)
 }
 
 async fn get_job_or_404(
@@ -100,29 +116,46 @@ async fn get_job_or_404(
     }
 }
 
+/// The row visible to `ctx`, or the identical 404 for a nonexistent,
+/// foreign, or NULL-initiator (non-admin) job.
+async fn get_visible_job(
+    db: &lgl_storage::Db,
+    ctx: &lgl_auth::AuthnContext,
+    id: i64,
+    log: &'static str,
+) -> Result<lgl_storage::JobRow, Response> {
+    let row = get_job_or_404(db, id, log).await?;
+    if visible_to(ctx, &row) {
+        Ok(row)
+    } else {
+        Err(not_found_response())
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/admin/jobs",
-    tag = "admin",
-    description = "List jobs, newest first (admin only). Reads at most 100 jobs via the storage layer, which orders newest-first in SQL (`ORDER BY id DESC`). Each entry carries id/kind/state/attempts/max_attempts/error/run_after/lease_until/worker_claim/created/started_at/finished_at plus a parsed `summary` (the collection name for scan jobs) — never the raw payload.",
+    tag = "jobs",
+    description = "List jobs, newest first. Admins see all jobs; non-admins see only the jobs they enqueued over HTTP (NULL-initiator CLI/system jobs are admin-only). Reads at most 100 jobs via the storage layer, which orders newest-first in SQL (`ORDER BY id DESC`). Each entry carries id/kind/state/attempts/max_attempts/error/run_after/lease_until/worker_claim/created/started_at/finished_at/initiator_user_id plus a parsed `summary` (the collection name for scan jobs) — never the raw payload.",
     responses(
-        (status = 200, description = "Jobs, newest first", body = Vec<JobDto>),
-        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Authenticated non-admin", body = ProblemDetails, content_type = "application/problem+json")
+        (status = 200, description = "Jobs visible to the caller, newest first", body = Vec<JobDto>),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json")
     )
 )]
-pub(crate) async fn list_admin_jobs(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn list_jobs(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let (ctx, db) = match authenticated_db(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_admin(&ctx) {
-        return resp;
-    }
-    let mut rows = match db.list_jobs_newest(JOB_LIST_LIMIT).await {
+    let initiator = if ctx.is_admin() {
+        None
+    } else {
+        Some(ctx.user_id)
+    };
+    let mut rows = match db.list_jobs_newest(JOB_LIST_LIMIT, initiator).await {
         Ok(rows) => rows,
         Err(e) => {
-            tracing::warn!(error = %e, "admin list jobs failed");
+            tracing::warn!(error = %e, "list jobs failed");
             return internal_error();
         }
     };
@@ -139,17 +172,16 @@ pub(crate) async fn list_admin_jobs(State(state): State<AppState>, headers: Head
 #[utoipa::path(
     get,
     path = "/api/v1/admin/jobs/{id}",
-    tag = "admin",
-    description = "One job (admin only). An unknown or non-numeric id is the identical 404.",
+    tag = "jobs",
+    description = "One job visible to the caller (admin: any job; non-admin: only their own). An unknown, foreign, NULL-initiator (non-admin), or non-numeric id is the identical 404.",
     params(("id" = i64, Path, description = "Job id")),
     responses(
         (status = 200, description = "The job", body = JobDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Authenticated non-admin", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 404, description = "Unknown job id", body = ProblemDetails, content_type = "application/problem+json")
+        (status = 404, description = "Unknown or invisible job id", body = ProblemDetails, content_type = "application/problem+json")
     )
 )]
-pub(crate) async fn get_admin_job(
+pub(crate) async fn get_job(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(raw_id): Path<String>,
@@ -158,14 +190,11 @@ pub(crate) async fn get_admin_job(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_admin(&ctx) {
-        return resp;
-    }
     let id = match parse_job_id(&raw_id) {
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    match get_job_or_404(&db, id, "admin get job lookup failed").await {
+    match get_visible_job(&db, &ctx, id, "get job lookup failed").await {
         Ok(row) => Json(job_dto(&row)).into_response(),
         Err(resp) => resp,
     }
@@ -174,17 +203,16 @@ pub(crate) async fn get_admin_job(
 #[utoipa::path(
     post,
     path = "/api/v1/admin/jobs/{id}/cancel",
-    tag = "admin",
-    description = "Cancel a job (admin only). Idempotent: always 200 with the job's current state, even if already finished (storage only transitions queued to cancelled, so a running/finished job is returned unchanged). An unknown or non-numeric id is the identical 404.",
+    tag = "jobs",
+    description = "Cancel a job visible to the caller (admin: any job; non-admin: only their own; requires write scope for bearer tokens). Idempotent: always 200 with the job's current state, even if already finished (storage only transitions queued to cancelled, so a running/finished job is returned unchanged). An unknown, foreign, NULL-initiator (non-admin), or non-numeric id is the identical 404.",
     params(("id" = i64, Path, description = "Job id")),
     responses(
         (status = 200, description = "The job with its current state", body = JobDto),
         (status = 401, description = "Authentication required (or bearer token without the write scope)", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 403, description = "Authenticated non-admin", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 404, description = "Unknown job id", body = ProblemDetails, content_type = "application/problem+json")
+        (status = 404, description = "Unknown or invisible job id", body = ProblemDetails, content_type = "application/problem+json")
     )
 )]
-pub(crate) async fn cancel_admin_job(
+pub(crate) async fn cancel_job(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(raw_id): Path<String>,
@@ -193,9 +221,6 @@ pub(crate) async fn cancel_admin_job(
         Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_admin(&ctx) {
-        return resp;
-    }
     let db = match db_ref(&state) {
         Ok(db) => db,
         Err(resp) => return resp,
@@ -204,17 +229,18 @@ pub(crate) async fn cancel_admin_job(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    // Pre-read so an unknown id is the identical 404 (not a 200 no-op).
-    if let Err(resp) = get_job_or_404(db, id, "admin cancel job lookup failed").await {
+    // Pre-read so an unknown/invisible id is the identical 404 (not a
+    // 200 no-op, and never a state change for a foreign job).
+    if let Err(resp) = get_visible_job(db, &ctx, id, "cancel job lookup failed").await {
         return resp;
     }
     if let Err(e) = db.cancel_job(id).await {
-        tracing::warn!(error = %e, "admin cancel job failed");
+        tracing::warn!(error = %e, "cancel job failed");
         return internal_error();
     }
     // Re-read for the current state (queued becomes cancelled; anything
     // else is returned unchanged) — always 200, see module docs.
-    match get_job_or_404(db, id, "admin cancel job re-read failed").await {
+    match get_visible_job(db, &ctx, id, "cancel job re-read failed").await {
         Ok(row) => Json(job_dto(&row)).into_response(),
         Err(resp) => resp,
     }

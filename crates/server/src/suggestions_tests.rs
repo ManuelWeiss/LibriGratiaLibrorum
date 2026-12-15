@@ -338,6 +338,30 @@ async fn refresh_enqueues_same_job_and_accept_merges() {
     let v2: serde_json::Value = serde_json::from_slice(&b2).unwrap();
     assert_eq!(v1["id"], v2["id"], "re-refresh returns the same job");
     assert_eq!(v1["state"], "queued");
+    // The refresh enqueued over HTTP carries the caller's id; a
+    // re-refresh by another user returns the same row, initiator
+    // unchanged (never overwritten by the later caller).
+    let alice = fx.db.get_user_by_name("alice").await.unwrap();
+    let job_id = v1["id"].as_i64().unwrap();
+    assert_eq!(
+        fx.db.get_job(job_id).await.unwrap().initiator_user_id,
+        Some(alice.id)
+    );
+    let (s3, _, _) = send(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/suggestions/refresh",
+        Some(&fx.bob_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s3, StatusCode::ACCEPTED);
+    assert_eq!(
+        fx.db.get_job(job_id).await.unwrap().initiator_user_id,
+        Some(alice.id),
+        "first enqueuer keeps the initiator"
+    );
     // Run the generation (the worker's `suggest_merges` leg) twice:
     // idempotent (one row per group_key, no duplicate members).
     assert!(fx.db.generate_merge_suggestions().await.unwrap() >= 3);

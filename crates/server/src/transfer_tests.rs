@@ -46,6 +46,9 @@ async fn transfer_reassigns_row_and_stays_sorted() {
     let job_id = v["job_id"].as_i64().unwrap();
     let job = fx.db.get_job(job_id).await.unwrap();
     assert_eq!(job.kind, "move_files");
+    // The move enqueued over HTTP carries the caller's id.
+    let alice = fx.db.get_user_by_name("alice").await.unwrap();
+    assert_eq!(job.initiator_user_id, Some(alice.id));
     // The request enqueued exactly one job; no move yet (the file is
     // still served under its source row).
     assert_eq!(job.state, "queued");

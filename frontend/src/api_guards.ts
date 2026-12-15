@@ -366,6 +366,7 @@ function isJobDto(value: unknown): value is JobDto {
     isString(value["created"]) &&
     isNullableString(value["started_at"]) &&
     isNullableString(value["finished_at"]) &&
+    isNullableNumber(value["initiator_user_id"]) &&
     isNullableString(value["summary"])
   );
 }

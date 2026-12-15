@@ -13,8 +13,10 @@
 //!   `ON CONFLICT DO NOTHING` + select-by-key), never a duplicate.
 //!   The server background worker (`crate::worker`, 5s sleep-poll
 //!   loop started from `main`) executes it; callers poll the job
-//!   (admin-only `GET /api/v1/admin/jobs/{id}` for now — see the
-//!   UI split comment in `views/collections.ts`).
+//!   (`GET /api/v1/admin/jobs/{id}` — admins see all, non-admins
+//!   only jobs they enqueued, stamped with their user id). A
+//!   re-enqueue returns the existing row with the first enqueuer's
+//!   initiator (never overwritten).
 //!
 //! Both modes share the exact same auth matrix: invisible and
 //! nonexistent collections are the identical 404 `not_found`, a
@@ -110,7 +112,15 @@ pub(crate) async fn trigger_scan(
             let key = lgl_jobs::idempotency_key(lgl_jobs::JobKind::ScanCollection, &name);
             let payload = serde_json::json!({"collection": name, "deep": false}).to_string();
             let job = match db
-                .enqueue_job("scan_collection", &key, &payload, 0, 3, 0)
+                .enqueue_job(
+                    "scan_collection",
+                    &key,
+                    &payload,
+                    0,
+                    3,
+                    0,
+                    Some(ctx.user_id),
+                )
                 .await
             {
                 Ok(job) => job,
