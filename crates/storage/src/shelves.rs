@@ -2,31 +2,22 @@
 
 use crate::Db;
 use crate::db_err;
-use crate::{ShelfRow, ShelfWithCount, StorageError, new_uuid};
+use crate::{ShelfRow, ShelfWithCount, StorageError};
 
 impl Db {
+    /// Create an owned shelf and emit `shelf.created` in the same
+    /// transaction (the row and its audit event commit together, or
+    /// neither lands).
     pub async fn create_shelf(
         &self,
         user_id: i64,
         name: &str,
         shared: bool,
     ) -> Result<ShelfRow, StorageError> {
-        let uuid = new_uuid();
-        let id =
-            sqlx::query("INSERT INTO shelves (uuid, user_id, name, shared) VALUES (?, ?, ?, ?)")
-                .bind(&uuid)
-                .bind(user_id)
-                .bind(name)
-                .bind(shared)
-                .execute(&self.pool)
-                .await
-                .map_err(db_err)?
-                .last_insert_rowid();
-        sqlx::query_as::<_, ShelfRow>("SELECT * FROM shelves WHERE id = ?")
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(db_err)
+        let mut tx = self.transaction().await?;
+        let row = tx.create_shelf(user_id, name, shared).await?;
+        tx.commit().await?;
+        Ok(row)
     }
     /// Own shelves only, with the count of *visible* books on each
     /// (post-filter, so a shelf count cannot leak book existence after
