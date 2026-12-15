@@ -34,7 +34,7 @@ use crate::dto_users::{
 
 #[derive(Debug, Clone, OpenApi)]
 #[openapi(
-    info(title = "Libri gratia librorum API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy; admin-only user management and job visibility + cancel)"),
+    info(title = "Libri gratia librorum API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy; admin-only user management and initiator-scoped job visibility + cancel)"),
     paths(
         crate::health::healthz,
         crate::health::readyz,
@@ -87,9 +87,9 @@ use crate::dto_users::{
         crate::users::reset_admin_user_password,
         crate::users::list_admin_user_sessions,
         crate::users::revoke_admin_user_session,
-        crate::jobs::list_admin_jobs,
-        crate::jobs::get_admin_job,
-        crate::jobs::cancel_admin_job,
+        crate::jobs::list_jobs,
+        crate::jobs::get_job,
+        crate::jobs::cancel_job,
         crate::uploads::upload_book
     ),
     components(schemas(

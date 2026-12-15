@@ -49,8 +49,12 @@ async fn test_db() -> (tempfile::TempDir, Db) {
 #[tokio::test]
 async fn worker_drains_queue() {
     let (_d, db) = test_db().await;
-    db.enqueue_job("scan", "k1", "{}", 0, 3, 0).await.unwrap();
-    db.enqueue_job("scan", "k2", "{}", 0, 3, 0).await.unwrap();
+    db.enqueue_job("scan", "k1", "{}", 0, 3, 0, None)
+        .await
+        .unwrap();
+    db.enqueue_job("scan", "k2", "{}", 0, 3, 0, None)
+        .await
+        .unwrap();
     let w = Worker::new(
         db.clone(),
         vec!["scan".to_string()],
@@ -68,7 +72,9 @@ async fn worker_drains_queue() {
 #[tokio::test]
 async fn retryable_failure_requeues_then_completes() {
     let (_d, db) = test_db().await;
-    db.enqueue_job("hash", "k1", "{}", 0, 3, 0).await.unwrap();
+    db.enqueue_job("hash", "k1", "{}", 0, 3, 0, None)
+        .await
+        .unwrap();
     let w = Worker::new(
         db.clone(),
         vec!["hash".to_string()],
@@ -87,7 +93,9 @@ async fn retryable_failure_requeues_then_completes() {
 #[tokio::test]
 async fn permanent_failure_goes_dead() {
     let (_d, db) = test_db().await;
-    db.enqueue_job("hash", "k1", "{}", 0, 3, 0).await.unwrap();
+    db.enqueue_job("hash", "k1", "{}", 0, 3, 0, None)
+        .await
+        .unwrap();
     let w = Worker::new(db.clone(), vec!["hash".to_string()], 60, DeadHandler);
     assert!(w.run_once().await.unwrap());
     assert_eq!(db.get_job(1).await.unwrap().state, "dead");

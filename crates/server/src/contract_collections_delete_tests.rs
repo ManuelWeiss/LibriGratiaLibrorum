@@ -177,6 +177,7 @@ async fn collections_delete_contract() {
             0,
             3,
             0,
+            None,
         )
         .await
         .unwrap();

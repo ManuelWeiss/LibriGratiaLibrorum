@@ -215,7 +215,10 @@ pub(crate) async fn move_books(
         "by_user_id": ctx.user_id,
     })
     .to_string();
-    let job = match db.enqueue_job("move_files", &key, &payload, 0, 3, 0).await {
+    let job = match db
+        .enqueue_job("move_files", &key, &payload, 0, 3, 0, Some(ctx.user_id))
+        .await
+    {
         Ok(job) => job,
         Err(e) => {
             tracing::warn!(error = %e, "move enqueue failed");
