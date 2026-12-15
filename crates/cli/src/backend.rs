@@ -75,6 +75,13 @@ impl JobHandler for CliHandler {
                     .map_err(|e| HandlerError::retry(e.to_string()))?;
                 Ok(JobOutcome::Done)
             }
+            "suggest_merges" => {
+                self.db
+                    .generate_merge_suggestions()
+                    .await
+                    .map_err(|e| HandlerError::retry(e.to_string()))?;
+                Ok(JobOutcome::Done)
+            }
             other => Err(HandlerError::permanent(format!(
                 "unsupported kind: {other}"
             ))),

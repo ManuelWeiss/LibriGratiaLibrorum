@@ -26,9 +26,12 @@ mod shelf_books;
 mod shelves;
 mod sql_fragments;
 #[cfg(test)]
+mod storage_suggestions_tests;
+#[cfg(test)]
 mod storage_tests;
 #[cfg(test)]
 mod storage_tx_tests;
+mod suggestions;
 mod tx;
 mod tx_books;
 mod tx_files;
@@ -48,10 +51,11 @@ pub use rows::{
     BookAssetRow, BookFileRow, BookRow, CollectionRow, DuplicateFileRow, DuplicateGroup,
     FacetCount, FieldDefinitionRow, FieldValueRow, FileCopy, FileJoin, FileMove, JobRow, MemberRow,
     MergeResolved, MissingRow, OutboxRow, SearchFacets, SearchHit, SearchRow, SessionRow,
-    ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, TokenRow, TransferredMark,
-    UserBookStateRow, UserRow, VisibleBookFileRow, VisibleBookRow, VisibleCollection,
-    VisibleCoverRow, VisibleDownloadRow,
+    ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, SuggestionGroup, SuggestionRow, TokenRow,
+    TransferredMark, UserBookStateRow, UserRow, VisibleBookFileRow, VisibleBookRow,
+    VisibleCollection, VisibleCoverRow, VisibleDownloadRow,
 };
+pub use suggestions::{IDENTIFIER_SCORE, TITLE_AUTHOR_SCORE};
 pub use tx::Tx;
 
 pub(crate) use error::db_err;

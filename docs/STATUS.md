@@ -1931,3 +1931,163 @@ path. Webhooks, merge suggestions, OPDS stay untouched.
   merge suggestions queue (suggest-only). Webhooks stay on ice
   (owner decision); subprocess parser isolation stays deferred
   until fuzzing/field experience warrants it.
+
+## Phase 4 — Identifier/title-author merge suggestions (landed, `opencode/suggest-1`)
+
+Suggest-only queue (plan §12 item 4). Webhooks stay out. Existing
+duplicate logic is exact-content-hash only (`GET /api/v1/duplicates`,
+listing in `crates/storage/src/listings.rs`) — there was no
+identifier/title-author grouping, so this slice builds the minimal
+deterministic grouping with explicit match reasons. New `/suggestions`
+view (duplicates view untouched — it stays hash-only).
+
+**Storage choice (one row per GROUP, not per pair).**
+`merge_suggestions` (migration `0007_merge_suggestions.sql`:
+`id`, unique `group_key`, `reason` (`identifier`|`title_author`),
+`score`, `detail`, `state` (`pending`|`dismissed`), timestamps) plus
+`merge_suggestion_members` (`suggestion_id`+`book_id`, both
+`ON DELETE CASCADE`). A candidate set is N > 2 books (e.g. three
+editions on one ISBN); pair rows would fragment it and over-count
+the queue. Idempotency: `UNIQUE(group_key)` + `ON CONFLICT DO
+NOTHING`; the generator never touches `dismissed` rows (tombstones
+frozen — a dismiss survives re-runs and is never resurrected) and
+prunes stale `pending` rows whose key is no longer desired (edited/
+merged/deleted books). Accept hard-deletes the row (the merge hid
+the losers); dismissed rows are never deleted by generation.
+
+**Grouping logic + thresholds.** Library-wide candidates are
+non-hidden books with ≥1 `present` file (caller visibility filters
+at read time, never at generation). Two passes in Rust, one
+transaction to persist:
+- (a) **Identifier** — every row of `identifiers` (all schemes, not
+  just ISBN/OCAID) grouped by normalized (scheme, value). Scheme:
+  lowercase/trim. ISBN-family values compare alphanumerics-only
+  (`978-0-13` == `978013`); others lowercase + whitespace-collapsed
+  (punctuation kept, so `details/x` stays distinct). Score **1.0**,
+  `group_key = id:{scheme}:{norm}`.
+- (b) **Title+author** — normalized `title_sort` (already the
+  `lgl-formats::sort_key` article-move at ingest) + first-author
+  sort (earliest `position`). Normalization: lowercase, punctuation
+  → space (`J.R.R.` == `J R R`), single-space; both sides non-empty
+  required. Score **0.9**, `group_key = ta:{blake3 hex}`. There is
+  **no fuzzy matching** — exact normalized equality is the whole
+  heuristic (stricter option, documented in the migration); a
+  same-set title group duplicating an identifier group keeps the
+  stronger identifier reason only. Members are ordered by
+  `(title_sort, id)`; groups list ordered by `score DESC, group_key`
+  (identifier first, stable after renames: a PATCH that makes a
+  second book's title match a first book's groups on the next
+  generation).
+
+**API.** `GET /api/v1/suggestions` (read scope; `total` post-filter,
+strict like the duplicates listing — every stored member must be
+visible, so a cross-collection group hides entirely and no
+invisible title/count leaks; groups show only visible members by
+construction). `POST /api/v1/suggestions/refresh` (writer; enqueues
+`suggest_merges` with the global idempotency key, re-enqueue returns
+the same job; mirrors the scan enqueue). `POST
+/api/v1/suggestions/{id}/accept` (`{book_uuids?, into?}`, both
+optional — absent/empty = all members, absent = first listed
+survivor; a given subset must ⊆ members, else generic 400) runs
+through the extracted `crate::merge_exec::run_merge` (the same
+validation, locked/most-recent conflict rules, provenance, and
+`book.merged` audit as `POST /api/v1/books/merge` — merge.rs is now
+a thin handler delegating to it; hidden losers are never
+resurrected). Success deletes the suggestion and answers 200 with
+the merge shape. `POST /api/v1/suggestions/{id}/dismiss` (writer +
+write on *every* member collection, same check as merge — a
+read-only caller cannot globally hide a suggestion) tombstones to
+`dismissed`, 204 empty. Invisible/dismissed/nonexistent/non-numeric
+ids are the identical 404 on accept/dismiss (never 403); unauth and
+read-bearer are the identical 401 everywhere. Repeat dismiss/accept
+of a consumed suggestion is 404 (not idempotent by design — the
+group is no longer pending). Background job: new `JobKind::SuggestMerges`
+(`suggest_merges`) claimed by both the server worker (5s poll) and
+the CLI worker (`lgl worker run --kinds suggest_merges`).
+
+**UI.** `/suggestions` (nav entry next to Duplicates):
+suggest-only banner ("Nothing auto-applies…"), per-group reason +
+confidence (`identifier match · confidence 1.00` /
+`title+author match · confidence 0.90`) + matched-key detail,
+member table with checkboxes, per-group "Merge selected" (inline
+confirm, survivor = first selected in listed order) navigating to
+the survivor, "Dismiss" (re-renders the queue), "Refresh
+suggestions" (enqueues + bounded poll to settle, no fake instant
+list), page-scoped selection cleared on re-render like
+duplicates/library. Guards mirror every DTO (fail-closed
+`ApiShapeError`); no new deps.
+
+### Verification
+
+- 400 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 42, jobs 4, scanner 35,
+  server 250 (244 existing + 6 new: 5 `suggestions_tests`
+  (identifier+title-author grouping incl. rename-then-group and
+  social-edition ordering, invisible-member-hidden + cross-user
+  404/401, refresh same-job + generate-twice idempotent +
+  accept→merge (survivor/loser-hidden/audit/group-removed/
+  repeat-404), subset-accept + non-member 400 + read-bearer 401,
+  dismiss tombstone + write-gate 422) + 1 `suggestions_contract`
+  (declared statuses + schema-valid 200/202/204 bodies, all error
+  shapes)), storage 25 (20 existing + 5 new
+  `storage_suggestions_tests` (ISBN normalization, title+author
+  +rename-prune, generate-twice + dismiss-survives, strict
+  invisible hiding incl. admin-sees-all, hidden/missing
+  excluded)); zero clippy warnings
+  (`clippy --workspace --all-targets -- -D warnings`), `cargo
+  fmt --check` clean, `jscpd` green (102 clones / 2.54%, exit 0).
+  `npm run typecheck` + `npm run build` green (main 81.96 kB with
+  the suggestions view; reader 360 kB — note: this box's `node` is
+  v22.24.0, not the v26 the `lgl-frontend` skill says to expect,
+  reported not worked around per the skill; Vite 6/tsc green
+  regardless). Playwright full suite
+  28/28 green (`npm run test:e2e`, new
+  `suggestions.spec.ts`: seeded same-title+author pair appears
+  after Refresh with banner/reason/confidence, Dismiss → gone,
+  regeneration does not resurrect).
+- Live curl (CLI-seeded alice(admin)/bob, scanned library,
+  loopback): unauthenticated `GET /suggestions` 401
+  `unauthenticated`; bob (no access) 200 `total: 0` empty; alice
+  `POST /suggestions/refresh` 202 `{"id":1,"state":"queued"}` →
+  after drain (5s worker poll) `GET /suggestions` total 1
+  `{"reason":"title_author","score":0.9,"detail":"title+author:
+  live pair / live author"}` with both "Live Pair" members
+  (`d1.epub`/`d2.epub`); `POST /suggestions/1/dismiss` 204, list
+  `total: 0`, re-refresh + drain still `total: 0` (tombstone);
+  repeat dismiss and random-id dismiss both 404 `not_found`
+  byte-identical; second fresh DB: refresh → group → accept `{}`
+  200 `{"survivor_uuid":"…","merged_from":["…"]}` (200, group
+  removed); `/openapi.json` lists all 4 suggestion paths; `/`
+  serves the SPA (`200 text/html`, deep link `/suggestions` served
+  as app).
+- File-size notes: `storage/src/suggestions.rs` 479 lines (one
+  storage area — normalize + generate + strict list/get/dismiss
+  share the normalizers and member query; splitting would scatter
+  the rule per the AGENTS.md guideline, same precedent as
+  `upload_import.rs` 508 / `watched.rs` 431); `suggestions_tests.rs`
+  579 (5 two-user fixture tests, precedent `progress_tests.rs` /
+  `uploads_tests.rs`); `merge_exec.rs` 206 (shared execution);
+  `suggestions.ts` 250 (exactly at the cap).
+- Security decisions (stricter option where ambiguous): the list
+  hides the *whole* group when any member is invisible (duplicates
+  strict rule, not partial display — a partial group would leak
+  that an invisible book participates); dismiss requires write on
+  *every* member collection (not just visibility), so a read-only
+  caller cannot hide a suggestion globally; accept subsets are
+  subset-gated (400 generic, names no uuid) so accept can never
+  merge outside the suggestion; dismissed suggestions are frozen
+  (membership changes do not silently un-dismiss them); the
+  identifier-vs-title same-set duplicate keeps the identifier
+  reason (no double-suggestion for one set); no fuzzy threshold
+  exists (exact equality only — field experience can loosen the
+  0.9/1.0 calibration later without a schema change).
+- The `OpenAPI 3.1`/contract coverage: the 4 new operations each
+  have a `CONTRACT_MAP` entry (`get /api/v1/suggestions`,
+  `post /api/v1/suggestions/refresh`,
+  `post /api/v1/suggestions/{id}/accept`,
+  `post /api/v1/suggestions/{id}/dismiss`) — both-ways coverage
+  and the wrong-method 405 probes cover them automatically.
+- Next slice (Phase 4 remaining per plan §12): remaining provider
+  adapters (only Open Library exists), outbox webhook delivery
+  stays on ice (owner decision), subprocess parser isolation stays
+  deferred. Phase 5 (WASM plugins / OIDC / Postgres) follows.

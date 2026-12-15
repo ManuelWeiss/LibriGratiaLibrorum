@@ -21,6 +21,8 @@ import type {
   ShelfDetailDto,
   ShelfDto,
   SplitResponse,
+  SuggestionRefreshResponse,
+  SuggestionsResponse,
 } from "./api_dto.js";
 import {
   ApiProblemError,
@@ -203,6 +205,10 @@ export interface Api {
   removeShelfBook(shelfUuid: string, bookUuid: string): Promise<void>;
   listMissing(limit: number, offset: number): Promise<MissingResponse>;
   listDuplicates(limit: number, offset: number): Promise<DuplicatesResponse>;
+  listSuggestions(limit: number, offset: number): Promise<SuggestionsResponse>;
+  refreshSuggestions(): Promise<SuggestionRefreshResponse>;
+  acceptSuggestion(id: number, bookUuids?: string[], into?: string): Promise<MergeResponse>;
+  dismissSuggestion(id: number): Promise<void>;
   mergeBooks(bookUuids: string[], into?: string): Promise<MergeResponse>;
   moveBooks(bookUuids: string[], destCollection: string, mode: string): Promise<MoveResponse>;
   splitBook(uuid: string, fileIds: number[]): Promise<SplitResponse>;
@@ -305,6 +311,36 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json(`/api/v1/books/missing?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isMissingResponse, "$"),
     listDuplicates: (limit, offset) =>
       json(`/api/v1/duplicates?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isDuplicatesResponse, "$"),
+    listSuggestions: (limit, offset) =>
+      json(`/api/v1/suggestions?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isSuggestionsResponse, "$"),
+    refreshSuggestions: () =>
+      json("/api/v1/suggestions/refresh", { method: "POST" }, guards.isSuggestionRefreshResponse, "$"),
+    acceptSuggestion: (id, bookUuids, into) =>
+      json(
+        `/api/v1/suggestions/${encodeURIComponent(String(id))}/accept`,
+        {
+          method: "POST",
+          body: JSON.stringify(
+            bookUuids === undefined && into === undefined
+              ? {}
+              : {
+                  ...(bookUuids === undefined ? {} : { book_uuids: bookUuids }),
+                  ...(into === undefined ? {} : { into }),
+                },
+          ),
+        },
+        guards.isMergeResponse,
+        "$",
+      ),
+    dismissSuggestion: async (id) => {
+      await requestJson(
+        hooks,
+        `/api/v1/suggestions/${encodeURIComponent(String(id))}/dismiss`,
+        { method: "POST" },
+        () => true,
+        "$",
+      );
+    },
     mergeBooks: (bookUuids, into) =>
       json(
         "/api/v1/books/merge",

@@ -10,6 +10,7 @@ import type { ViewCtx } from "./view.js";
 import { renderBook } from "./views/book.js";
 import { renderCollections } from "./views/collections.js";
 import { renderDuplicates } from "./views/duplicates.js";
+import { renderSuggestions } from "./views/suggestions.js";
 import { renderJobs } from "./views/jobs.js";
 import { renderLibrary } from "./views/library.js";
 import { renderLogin } from "./views/login.js";
@@ -31,6 +32,7 @@ const router = new Router([
   { name: "shelf", pattern: "/shelves/:uuid" },
   { name: "missing", pattern: "/missing" },
   { name: "duplicates", pattern: "/duplicates" },
+  { name: "suggestions", pattern: "/suggestions" },
   { name: "users", pattern: "/users" },
   { name: "jobs", pattern: "/jobs" },
 ]);
@@ -68,6 +70,7 @@ const NAV: Array<[string, string]> = [
   ["Shelves", "/shelves"],
   ["Missing", "/missing"],
   ["Duplicates", "/duplicates"],
+  ["Suggestions", "/suggestions"],
 ];
 
 function isAuthed(): boolean {
@@ -190,6 +193,9 @@ async function renderRoute(root: HTMLElement): Promise<void> {
         break;
       case "duplicates":
         await renderDuplicates(host, ctx);
+        break;
+      case "suggestions":
+        await renderSuggestions(host, ctx);
         break;
       case "users":
         await renderUsers(host, ctx);

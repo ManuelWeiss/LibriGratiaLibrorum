@@ -31,6 +31,10 @@ import type {
   ShelfDetailDto,
   ShelfDto,
   SplitResponse,
+  SuggestionBookDto,
+  SuggestionDto,
+  SuggestionRefreshResponse,
+  SuggestionsResponse,
 } from "./api_dto.js";
 import {
   isBoolean,
@@ -234,6 +238,44 @@ function isMergeResponse(value: unknown): value is MergeResponse {
   );
 }
 
+function isSuggestionBookDto(value: unknown): value is SuggestionBookDto {
+  return (
+    isRecord(value) &&
+    isString(value["book_uuid"]) &&
+    isString(value["title"]) &&
+    isNullableString(value["authors"]) &&
+    isNullableString(value["file_name"])
+  );
+}
+
+function isSuggestionDto(value: unknown): value is SuggestionDto {
+  return (
+    isRecord(value) &&
+    isNumber(value["id"]) &&
+    isString(value["reason"]) &&
+    isNumber(value["score"]) &&
+    isString(value["detail"]) &&
+    isString(value["created_at"]) &&
+    Array.isArray(value["books"]) &&
+    value["books"].every(isSuggestionBookDto)
+  );
+}
+
+function isSuggestionsResponse(value: unknown): value is SuggestionsResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["items"]) &&
+    value["items"].every(isSuggestionDto) &&
+    isNumber(value["total"]) &&
+    isNumber(value["limit"]) &&
+    isNumber(value["offset"])
+  );
+}
+
+function isSuggestionRefreshResponse(value: unknown): value is SuggestionRefreshResponse {
+  return isRecord(value) && isNumber(value["id"]) && isString(value["state"]);
+}
+
 function isScanResponse(value: unknown): value is ScanResponse {
   return (
     isRecord(value) &&
@@ -353,6 +395,8 @@ export const guards = {
   isMissingResponse,
   isDuplicatesResponse,
   isMergeResponse,
+  isSuggestionsResponse,
+  isSuggestionRefreshResponse,
   isMoveResponse,
   isProgressDto,
   isProviderCandidatesResponse,

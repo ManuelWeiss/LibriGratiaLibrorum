@@ -24,6 +24,7 @@ pub enum JobKind {
     FetchMetadata,
     PurgeMissing,
     MoveFiles,
+    SuggestMerges,
 }
 
 /// Idempotency key: unique per (kind, target). Retries reuse it; double

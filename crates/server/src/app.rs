@@ -43,6 +43,9 @@ use crate::shelf_books::{add_shelf_book, add_shelf_books_batch, remove_shelf_boo
 use crate::shelves::{create_shelf, delete_shelf, get_shelf, list_shelves};
 use crate::split::split_book;
 use crate::state::AppState;
+use crate::suggestions::{
+    accept_suggestion, dismiss_suggestion, list_suggestions, refresh_suggestions,
+};
 use crate::tokens::{issue_token, list_tokens, regenerate_token, revoke_token};
 use crate::uploads::upload_book;
 use crate::users::{
@@ -174,6 +177,22 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/duplicates",
             get(list_duplicates).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/suggestions",
+            get(list_suggestions).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/suggestions/refresh",
+            post(refresh_suggestions).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/suggestions/{id}/accept",
+            post(accept_suggestion).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/suggestions/{id}/dismiss",
+            post(dismiss_suggestion).fallback(method_not_allowed),
         )
         .route(
             "/api/v1/search",

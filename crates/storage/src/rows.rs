@@ -548,3 +548,30 @@ pub struct FieldValueRow {
     pub value_json: String,
     pub field_key: String,
 }
+
+/// One pending (or dismissed) merge-suggestion group (migration 0007):
+/// the deterministic `group_key`, why it matched (`identifier` |
+/// `title_author`), the confidence `score` (1.0 / 0.9), human-readable
+/// `detail` provenance, and its lifecycle `state`.
+#[derive(Debug, Clone, FromRow)]
+pub struct SuggestionRow {
+    pub id: i64,
+    pub group_key: String,
+    pub reason: String,
+    pub score: f64,
+    pub detail: String,
+    pub state: String,
+    pub created_at: String,
+}
+
+/// One listable suggestion: its row plus every member as the caller's
+/// visible book rows (author-aggregated, first-readable-file raw path —
+/// the server turns the path into the `file_name` basename). Members are
+/// ordered by `title_sort, id`; `book_count` equals the stored member
+/// count (the listing is strictly visible: a group with any invisible
+/// member is never returned, so the two counts always agree here).
+#[derive(Debug, Clone)]
+pub struct SuggestionGroup {
+    pub suggestion: SuggestionRow,
+    pub books: Vec<VisibleBookRow>,
+}

@@ -39,6 +39,10 @@ export type {
   ShelfDetailDto,
   ShelfDto,
   SplitResponse,
+  SuggestionBookDto,
+  SuggestionDto,
+  SuggestionRefreshResponse,
+  SuggestionsResponse,
 } from "./api_dto.js";
 export {
   ApiProblemError,
