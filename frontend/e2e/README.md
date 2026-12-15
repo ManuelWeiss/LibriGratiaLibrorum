@@ -65,7 +65,7 @@ execution only avoids shared-server contention.
 | `move-copy.spec.ts` | Copy via the shared move panel queues (`Move queued (job N)`) then `Moved 1 book to "e2e-dst".` |
 | `shelves.spec.ts` | Create uniquely-named shelf + assign via library bulk bar + book on shelf detail |
 | `users-admin.spec.ts` | Admin creates unique user, revokes its session (cookie then lands on `/login`), disables it |
-| `jobs.spec.ts` | Jobs view lists the seeded `scan_collection` job as `done` with summary `e2e-main` |
+| `jobs.spec.ts` | Jobs view lists the seeded `scan_collection` job as `done` with summary `e2e-main`; non-admin bob gets the Jobs nav link + view but an empty list (the seeded CLI job's NULL initiator is admin-only) |
 | `sse-visibility.spec.ts` | Hidden tab closes the SSE stream; visible reconnect resends `Last-Event-ID` and the server replays the gap event (plus a mocked-fetch pass for close-before-open / single-stream / rapid toggles) |
 | `sse-consume.spec.ts` | Two contexts: admin edits a book title in context B (API); context A repaints with the new title without a reload, preserving a bulk selection; an open bulk-edit panel (draft intact) defers the repaint until Cancel flushes it |
 | `reader-view.spec.ts` | Book detail "Read" link → reader placeholder (title/MIME/byte count) in a `sandbox="allow-scripts"`-only iframe, plus the 404 "Book not found" path (content GET browser-stubbed; server legs proven Rust-side) |

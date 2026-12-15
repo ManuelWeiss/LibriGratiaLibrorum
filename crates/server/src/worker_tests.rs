@@ -22,7 +22,7 @@ async fn handler() -> (tempfile::TempDir, lgl_storage::Db, ServerHandler) {
 #[tokio::test]
 async fn reindex_job_completes_via_worker() {
     let (_dir, db, handler) = handler().await;
-    db.enqueue_job("reindex", "reindex:main", "{}", 0, 3, 0)
+    db.enqueue_job("reindex", "reindex:main", "{}", 0, 3, 0, None)
         .await
         .unwrap();
     let worker = Worker::new(db.clone(), vec!["reindex".to_string()], 60, handler);
@@ -34,7 +34,7 @@ async fn reindex_job_completes_via_worker() {
 async fn unsupported_kind_is_permanent() {
     let (_dir, db, handler) = handler().await;
     let job = db
-        .enqueue_job("hash_file", "hash_file:x", "{}", 0, 3, 0)
+        .enqueue_job("hash_file", "hash_file:x", "{}", 0, 3, 0, None)
         .await
         .unwrap();
     let err = handler.handle(&job).await.unwrap_err();
@@ -46,7 +46,7 @@ async fn unsupported_kind_is_permanent() {
 async fn scan_job_without_collection_is_permanent() {
     let (_dir, db, handler) = handler().await;
     let job = db
-        .enqueue_job("scan_collection", "scan_collection:x", "{}", 0, 3, 0)
+        .enqueue_job("scan_collection", "scan_collection:x", "{}", 0, 3, 0, None)
         .await
         .unwrap();
     let err = handler.handle(&job).await.unwrap_err();

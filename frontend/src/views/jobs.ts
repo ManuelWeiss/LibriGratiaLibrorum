@@ -1,12 +1,13 @@
-// Jobs (admin only): newest-first job table with per-row Cancel,
-// a manual Refresh button, and a 5s poll while the view is open —
+// Jobs: newest-first job table with per-row Cancel, a manual
+// Refresh button, and a 5s poll while the view is open —
 // kept as the fallback: enqueuing a job emits no event, so only the
 // poll lists a freshly queued job. Live events (see the subscription
 // at the bottom) drive the other refreshes: `scan.*` / `file.*`
 // are the completion proxies for scan/move jobs (the server emits
 // no `job.*` topic today; a future one will drive this directly).
-// The server enforces admin authorization on every route regardless
-// of this view rendering.
+// The server scopes every route to the caller: admins see all jobs,
+// non-admins only their own (NULL-initiator CLI/system jobs are
+// admin-only), regardless of this view rendering.
 //
 // Timer/listener lifecycle: the poll checks `host.isConnected` on
 // every tick and clears its own interval once the host is detached
@@ -147,7 +148,12 @@ export async function renderJobs(host: HTMLElement, ctx: ViewCtx): Promise<void>
   });
 
   paint(first);
-  host.append(head(), status, table);
+  const scopeNote = h(
+    "p",
+    { class: "muted" },
+    "You see only your own jobs here; admins see all jobs, including CLI/system jobs.",
+  );
+  host.append(head(), scopeNote, status, table);
 
   const timer = window.setInterval(() => {
     if (!host.isConnected) {

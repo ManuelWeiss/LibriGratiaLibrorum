@@ -9,13 +9,13 @@
 // so the picker offers every writable collection.
 //
 // Job visibility decides the async tail (`crates/server/src/jobs.rs`:
-// every `/admin/jobs` route requires admin; non-admins answer 403
-// `forbidden`, pinned by `contract_jobs_tests`). Admins poll the queued
-// job to a terminal state (5s setInterval with the `isConnected` guard,
-// the Jobs-view shape) and the caller re-renders on success. Non-admins
-// never poll — the banner stays at "queued" with no progress link, the
-// panel closes, and the selection is kept (the server answers; the UI
-// cannot observe the job).
+// `/admin/jobs` routes are initiator-scoped — admins see all,
+// non-admins only their own, pinned by `contract_jobs_tests`).
+// Admins poll the queued job to a terminal state (5s setInterval
+// with the `isConnected` guard, the Jobs-view shape) and the caller
+// re-renders on success. Non-admins keep the queued banner with no
+// poll/link and the panel closes (the selection is kept) — polling
+// their own move job is possible now but is a separate UX slice.
 
 import { describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
@@ -130,9 +130,9 @@ export function mountMovePanel(
         return;
       }
       if (!isAdmin) {
-        // `GET /api/v1/admin/jobs/{id}` is admin-only: a non-admin
-        // writer cannot poll for completion (it would 403), so the
-        // queued banner is the honest end state — no link, no poll.
+        // Non-admins keep the queued banner by design (see the
+        // header note): no link, no poll, even though the server
+        // would now serve their own job.
         statusEl.append(infoBanner(`Move queued (job ${jobId}).`));
         clear(panelHost);
         callbacks.onClose();

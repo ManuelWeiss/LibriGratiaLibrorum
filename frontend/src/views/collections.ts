@@ -5,14 +5,13 @@
 //
 // Rescan split (admin vs non-admin writer):
 // - Admins (`me.role === "admin"`): Rescan enqueues (`mode=enqueue`)
-//   and polls the admin-only `GET /api/v1/admin/jobs/{id}` every 2s
-//   until a terminal state.
+//   and polls `GET /api/v1/admin/jobs/{id}` every 2s until a
+//   terminal state.
 // - Non-admin writers: Rescan keeps the INLINE path (blocking, the
-//   existing counts banner). They cannot poll the admin-only jobs
-//   endpoint, and inventing a non-admin job read would bypass the
-//   plan §7 rule — non-admin progress needs initiator-scoped job
-//   reads, which require an `initiator_user_id` migration (queued
-//   follow-up, not approximated here).
+//   existing counts banner) even though the jobs endpoint is now
+//   initiator-scoped and non-admins could poll their own scan job —
+//   lifting the poll for writers is a separate UX slice, not done
+//   here (only the Jobs view itself was lifted).
 
 import { describeError, type CollectionDto, type ScanResponse } from "../api.js";
 import { subscribeSseRefresh } from "../sse_consume.js";

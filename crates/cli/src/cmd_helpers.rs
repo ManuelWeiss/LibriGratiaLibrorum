@@ -40,8 +40,9 @@ pub(crate) async fn scan_enqueue(
     let _ = data_dir;
     let key = idempotency_key(JobKind::ScanCollection, collection);
     let payload = serde_json::json!({"collection": collection, "deep": deep}).to_string();
+    // CLI jobs carry no initiator (NULL): admin-visible only.
     let job = db
-        .enqueue_job("scan_collection", &key, &payload, 0, 3, 0)
+        .enqueue_job("scan_collection", &key, &payload, 0, 3, 0, None)
         .await?;
     println!("enqueued job id={} key={}", job.id, job.idempotency_key);
     Ok(job)

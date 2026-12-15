@@ -478,6 +478,10 @@ pub struct JobRow {
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// The user who enqueued this job over HTTP, or NULL for
+    /// CLI/system/watcher jobs (migration 0008). NULL-initiator jobs
+    /// are admin-visible only.
+    pub initiator_user_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, FromRow)]

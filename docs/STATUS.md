@@ -2224,3 +2224,78 @@ events / bob saw none — OK.
   delivery stays on ice (owner decision); `shelf.renamed` emits
   only when a shelf-rename endpoint lands (one `tx.outbox_emit`
   line). Phase 5 (WASM plugins / OIDC / Postgres) follows.
+
+## Phase 4 — Initiator-scoped jobs (`opencode/jobs-initiator-1`)
+
+Plan §7 row "Jobs list/status/cancel": admin, or initiator for own
+jobs. `jobs.initiator_user_id` (migration `0008_job_initiator`:
+nullable FK `ON DELETE SET NULL` + `idx_jobs_initiator`; rollback =
+DROP INDEX + DROP COLUMN) stamps HTTP enqueues (scan, move,
+suggestions refresh) with the caller's id; CLI/system/watcher jobs
+stay NULL and are admin-visible only (the stricter default).
+`JobRow` + `JobDto` carry the flat `initiator_user_id` (no username
+join; the raw payload stays unexposed as before). `enqueue_job`
+takes the initiator as its last arg, `list_jobs_newest` takes the
+filter (`None` = admin/all, `Some(uid)` = own only, newest-first +
+LIMIT in SQL); `get_job`/`cancel_job` are unchanged (the server
+scopes). The `/api/v1/admin/jobs*` paths are kept to avoid contract
+churn (handler names + OpenAPI tag renamed to non-admin); foreign /
+NULL-initiator jobs for a non-admin are the identical 404
+`not_found` (never 403), non-numeric ids the identical 404. Bearer:
+list/get need `read`, cancel needs `write` (the existing
+`authenticated_user` / `authenticated_writer` split). Re-enqueue
+returns the first row with the first enqueuer's initiator — never
+overwritten, so a stranger cannot steal visibility (documented in
+`enqueue_job` + migration). The Jobs nav link + view are shown to
+every logged-in user (the server filters); the view notes "You see
+only your own jobs here; admins see all jobs, including CLI/system
+jobs."
+
+### Verification
+
+- 404 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 42, jobs 4, scanner 35,
+  server 254 (253 existing + 1 new: initiator cancel + bearer
+  read/write + disabled-owner + HTTP scan-stamp matrix; the
+  `admin_jobs_contract` two-user matrix was reworked in place —
+  non-admin 403 loop replaced by scoped list/404 assertions,
+  admin asserts + payload/key + cancel idempotency kept),
+  storage 25 (initiator + non-overwrite + filter assertions inside
+  `job_lifecycle`); prior 403/0 + 1. Zero clippy warnings
+  (`clippy --workspace --all-targets -D warnings`; one justified
+  `too_many_arguments` allow on the 8-arg `enqueue_job`, same
+  precedent as `books.rs`), `cargo fmt --check` clean, `jscpd`
+  green (106 clones / 2.59%, exit 0). `npm run typecheck` + `npm
+  run build` green (Node v22.24.0 on this box, not v26 — same as
+  the e2e README notes; main 82.12 kB, reader 360.54 kB).
+  Playwright `jobs.spec.ts` 2/2 green (new non-admin spec: bob
+  sees the Jobs nav link + view, scope note, and an empty list
+  despite the seeded NULL-initiator CLI job existing).
+- Live curl (CLI-seeded admin/alice/bob, alice-priv write-shared,
+  loopback `127.0.0.1:18099`): alice `POST
+  /collections/alice-priv/scan?mode=enqueue` → `{"id":1,
+  "state":"queued"}`; alice list = exactly job 1
+  (`initiator_user_id: 2`, `summary: "alice-priv"`); bob list =
+  `[]`; bob GET job 1 = 404 `not_found` byte-identical to bob GET
+  `999999`; bob cancel job 1 = 404; alice re-read of job 1 still
+  `queued` (zero state change); admin list + GET = job 1 with
+  `initiator_user_id: 2`; `/` 200 `text/html`. Transcript pasted
+  in the slice report.
+- File-size notes: `server/src/jobs.rs` ~200 (scoped handlers +
+  shared `get_visible_job`); `server/src/contract_jobs_tests.rs`
+  ~470 (the over-400 file — one cohesive two-user matrix + the
+  bearer/disabled matrix; splitting it would fragment the
+  fixture flow, so it stays whole per the guideline); storage
+  `job_queue.rs` ~200. No other file over ~400 lines.
+- Security decisions (stricter option where ambiguous): NULL
+  initiator = admin-only (never guessable by non-admins);
+  re-enqueue never overwrites the initiator; paths kept under
+  `/admin/jobs` (a `/jobs` rename was considered and rejected —
+  contract churn for no security gain; the tag/handlers now say
+  non-admin); DTO exposes the raw id only, no username join.
+- Next slice: lift the scan/move async tails for non-admin
+  writers (collections Rescan + move panel still keep the inline /
+  queued-banner UX even though the server now serves their own
+  jobs). Outbox webhook delivery stays on ice (owner decision);
+  `shelf.renamed` emits only when a shelf-rename endpoint lands.
+  Phase 5 (WASM plugins / OIDC / Postgres) follows.

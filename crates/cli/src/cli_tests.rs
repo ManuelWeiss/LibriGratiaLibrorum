@@ -185,7 +185,7 @@ async fn scan_enqueue_and_worker_reindex_drains() {
     assert_eq!(job.state, "queued");
     assert_eq!(job.idempotency_key, "scan_collection:main");
     let reindex_job = db
-        .enqueue_job("reindex", "reindex:main", "{}", 0, 3, 0)
+        .enqueue_job("reindex", "reindex:main", "{}", 0, 3, 0, None)
         .await
         .unwrap();
     assert_eq!(reindex_job.state, "queued");
