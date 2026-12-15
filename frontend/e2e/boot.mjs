@@ -61,11 +61,17 @@ try {
 const dataDir = path.join(tmpRoot, "data");
 const libMain = path.join(tmpRoot, "lib-main");
 const libDst = path.join(tmpRoot, "lib-dst");
-for (const dir of [dataDir, libMain, libDst]) {
+const watchedDir = path.join(tmpRoot, "watched");
+for (const dir of [dataDir, libMain, libDst, watchedDir]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 console.log(`[e2e-boot] tmpRoot=${tmpRoot}`);
-console.log(`[e2e-boot] data_dir=${dataDir} lib-main=${libMain} lib-dst=${libDst}`);
+console.log(`[e2e-boot] data_dir=${dataDir} lib-main=${libMain} lib-dst=${libDst} watched=${watchedDir}`);
+// Handshake for the uploads spec: it imports via the API (needs
+// the multipart path) and via the watched drop folder (needs to
+// write into `watchedDir` from the spec process). Both read this
+// file to learn the scratch root; it is removed with cleanup.
+fs.writeFileSync(path.join(os.tmpdir(), "lgl-e2e-tmproot"), tmpRoot);
 
 function runLgl(args, input) {
   const opts = { stdio: ["pipe", "inherit", "inherit"] };
@@ -109,8 +115,9 @@ console.log("[e2e-boot] seeded: alice(admin)/bob, e2e-main(managed, scanned), e2
 const configPath = path.join(tmpRoot, "config.toml");
 fs.writeFileSync(
   configPath,
-  `bind_addr = "127.0.0.1:${PORT}"\ndata_dir = "${dataDir}"\nbase_url = "http://127.0.0.1:${PORT}"\nreader_base_url = "http://localhost:${PORT}"\n`,
+  `bind_addr = "127.0.0.1:${PORT}"\ndata_dir = "${dataDir}"\nbase_url = "http://127.0.0.1:${PORT}"\nreader_base_url = "http://localhost:${PORT}"\nuploads_collection = "e2e-main"\nwatched_dir = "${watchedDir}"\nwatched_poll_secs = 2\n`,
 );
+console.log(`[e2e-boot] uploads_collection=e2e-main watched_dir=${watchedDir} poll=2s`);
 
 let shuttingDown = false;
 const child = spawn(serverBin, ["--config", configPath], {
@@ -143,6 +150,7 @@ function shutdown() {
   });
 }
 function cleanup() {
+  fs.rmSync(path.join(os.tmpdir(), "lgl-e2e-tmproot"), { force: true });
   if (process.env.E2E_KEEP_DATA === "1") {
     console.log(`[e2e-boot] keeping data at ${tmpRoot}`);
     return;

@@ -23,6 +23,7 @@ use crate::dto_shelves::{
     CreateShelfRequest, ShelfBookRequest, ShelfBooksBatchRequest, ShelfDetailDto, ShelfDto,
 };
 use crate::dto_tokens::{CreateTokenRequest, TokenCreatedDto, TokenDto};
+use crate::dto_uploads::UploadResponse;
 use crate::dto_users::{
     AdminSessionDto, AdminUserDto, CreateUserRequest, PatchUserRequest, ResetPasswordRequest,
 };
@@ -80,7 +81,8 @@ use crate::dto_users::{
         crate::users::revoke_admin_user_session,
         crate::jobs::list_admin_jobs,
         crate::jobs::get_admin_job,
-        crate::jobs::cancel_admin_job
+        crate::jobs::cancel_admin_job,
+        crate::uploads::upload_book
     ),
     components(schemas(
         Health,
@@ -132,7 +134,8 @@ use crate::dto_users::{
         PatchUserRequest,
         ResetPasswordRequest,
         AdminSessionDto,
-        JobDto
+        JobDto,
+        UploadResponse
     ))
 )]
 pub struct ApiDoc;

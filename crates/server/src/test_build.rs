@@ -177,6 +177,125 @@ pub(crate) fn mobi_bytes() -> Vec<u8> {
     v
 }
 
+/// A real parseable EPUB (zip with container + OPF), built with
+/// the workspace `zip` crate. The upload/watched paths parse
+/// fully, so they need real bytes — the fake `epub_bytes()` above
+/// is zip-magic only and would (correctly) fail validation.
+pub(crate) fn real_epub_bytes(title: &str, creator: &str) -> Vec<u8> {
+    use std::io::{Cursor, Write as _};
+    const CONTAINER: &str = r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#;
+    let opf = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>{title}</dc:title>
+    <dc:creator>{creator}</dc:creator>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest><item id="t" href="t.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="t"/></spine>
+</package>"#
+    );
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in [
+        ("mimetype", "application/epub+zip"),
+        ("META-INF/container.xml", CONTAINER),
+        ("OEBPS/content.opf", &opf),
+        ("OEBPS/t.xhtml", "<html><body>hi</body></html>"),
+    ] {
+        w.start_file(
+            name,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        w.write_all(data.as_bytes()).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// A real parseable MOBI (700-byte PDB scaffold from the formats
+/// test support: title/creator/publisher/identifier in EXTH).
+pub(crate) fn real_mobi_bytes() -> Vec<u8> {
+    fn put_u16(buf: &mut [u8], off: usize, v: u16) {
+        buf[off..off + 2].copy_from_slice(&v.to_be_bytes());
+    }
+    fn put_u32(buf: &mut [u8], off: usize, v: u32) {
+        buf[off..off + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    let mut b = vec![0u8; 700];
+    b[0..9].copy_from_slice(b"Test Book");
+    b[60..64].copy_from_slice(b"BOOK");
+    b[64..68].copy_from_slice(b"MOBI");
+    put_u16(&mut b, 76, 1);
+    put_u32(&mut b, 78, 100);
+    let r = 100;
+    put_u16(&mut b, r, 1);
+    b[r + 16..r + 20].copy_from_slice(b"MOBI");
+    let m = r + 16;
+    put_u32(&mut b, m + 4, 0xE8);
+    put_u32(&mut b, m + 8, 2);
+    put_u32(&mut b, m + 12, 65001);
+    let title = b"Mob Title";
+    let recs: &[&[u8]] = &[b"Jane Doe", b"Pub Co", b"<p>Desc</p>", b"978-0-00-000000-0"];
+    let types = [100u32, 101, 103, 104];
+    let exth_hlen = 12 + recs.iter().map(|d| 8 + d.len()).sum::<usize>();
+    let e = m + 0xE8;
+    let tpos = e + exth_hlen;
+    b[tpos..tpos + title.len()].copy_from_slice(title);
+    put_u32(&mut b, r + 0x54, (tpos - r) as u32);
+    put_u32(&mut b, r + 0x58, title.len() as u32);
+    put_u32(&mut b, r + 0x5C, 9);
+    put_u32(&mut b, r + 0x80, 0x40);
+    b[e..e + 4].copy_from_slice(b"EXTH");
+    put_u32(&mut b, e + 4, exth_hlen as u32);
+    put_u32(&mut b, e + 8, recs.len() as u32);
+    let mut cur = e + 12;
+    for (t, d) in types.iter().zip(recs.iter()) {
+        put_u32(&mut b, cur, *t);
+        put_u32(&mut b, cur + 4, (8 + d.len()) as u32);
+        b[cur + 8..cur + 8 + d.len()].copy_from_slice(d);
+        cur += 8 + d.len();
+    }
+    b
+}
+
+/// EPUB whose OPF entry trips the decompression-ratio cap
+/// (>1000x): 3 MB of highly compressible bytes. Sniffs as EPUB
+/// but `read_package` must reject it (400), never expand it.
+pub(crate) fn bomb_epub_bytes() -> Vec<u8> {
+    use std::io::{Cursor, Write as _};
+    const CONTAINER: &str = r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#;
+    let bomb = vec![b'a'; 3_000_000];
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file(
+        "mimetype",
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )
+    .unwrap();
+    w.write_all(b"application/epub+zip").unwrap();
+    w.start_file(
+        "META-INF/container.xml",
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )
+    .unwrap();
+    w.write_all(CONTAINER.as_bytes()).unwrap();
+    w.start_file(
+        "OEBPS/content.opf",
+        zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated),
+    )
+    .unwrap();
+    w.write_all(&bomb).unwrap();
+    w.finish().unwrap().into_inner()
+}
+
 pub(crate) fn png_bytes() -> Vec<u8> {
     let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
     v.extend_from_slice(b"fake-png-cover-data");

@@ -1,7 +1,9 @@
 # Libri gratia librorum example config. Copy to config.toml and adjust.
 # Env overrides: LGL_BIND_ADDR, LGL_DATA_DIR, LGL_BASE_URL, LGL_READER_BASE_URL,
 # LGL_OUTBOX_RETENTION_DAYS, LGL_SSE_MAX_CONNECTIONS,
-# LGL_SSE_MAX_CONNECTIONS_PER_USER.
+# LGL_SSE_MAX_CONNECTIONS_PER_USER, LGL_MAX_UPLOAD_BYTES,
+# LGL_UPLOADS_COLLECTION, LGL_WATCHED_DIR,
+# LGL_WATCHED_DELETE_ON_IMPORT, LGL_WATCHED_POLL_SECS.
 
 # Loopback by default. Expose via reverse proxy or explicit Docker -p.
 bind_addr = "127.0.0.1:8080"
@@ -48,3 +50,29 @@ outbox_retention_days = 30
 # Env overrides: LGL_SSE_MAX_CONNECTIONS, LGL_SSE_MAX_CONNECTIONS_PER_USER.
 sse_max_connections = 64
 sse_max_connections_per_user = 8
+
+# Managed uploads (Phase 4, plan §12 item 5): POST /api/v1/uploads
+# streams one EPUB/MOBI file through <data_dir>/quarantine,
+# validates it with scanner limits, dedupes by blake3 hash, and
+# copies it into the destination managed collection. Over-cap
+# answers 413 payload_too_large. Env override: LGL_MAX_UPLOAD_BYTES.
+max_upload_bytes = 524288000
+
+# Destination managed collection NAME (collections.name, not a
+# uuid/path). When set, every upload + watched import lands
+# there; when unset, uploads go to the first writable managed
+# collection for the caller (alphabetical by name) and watched
+# imports to the first managed collection by name overall.
+# Env override: LGL_UPLOADS_COLLECTION.
+# uploads_collection = "my-main"
+
+# Watched import folder (optional, off by default). When set and
+# readable, the server polls it for stable new files (size +
+# mtime identical across 2 polls) and imports them via the same
+# quarantine path. Copy, never move, unless delete-on-import is
+# set (then only after a successful import/dedupe, never after
+# a rejection). Env overrides: LGL_WATCHED_DIR,
+# LGL_WATCHED_DELETE_ON_IMPORT, LGL_WATCHED_POLL_SECS.
+# watched_dir = "/inbox"
+# watched_delete_on_import = false
+# watched_poll_secs = 60

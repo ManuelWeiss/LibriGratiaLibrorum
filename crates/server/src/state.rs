@@ -220,6 +220,16 @@ pub struct AppState {
     /// behind a proxy, plan §14.7). Wired at startup, set directly in
     /// tests via [`AppState::with_base_url`].
     pub(crate) base_url: Option<String>,
+    /// Managed-upload size cap in bytes (`max_upload_bytes` in
+    /// config, plan §12 item 5). Carried here (not read from env
+    /// per-request) so the handler enforces exactly what the
+    /// process was started with; tests override via
+    /// [`AppState::with_upload_limits`].
+    pub(crate) max_upload_bytes: u64,
+    /// Uploads destination collection NAME (`uploads_collection` in
+    /// config). `None` means "first writable managed collection
+    /// for the caller" (see `crate::upload_import`).
+    pub(crate) uploads_collection: Option<String>,
     sse_counters: Arc<SseCounters>,
     login_guard: Arc<LoginGuard>,
     /// Test-only provider origin override (a local mirror URL the
@@ -244,6 +254,8 @@ impl AppState {
             sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
             reader_base_url: None,
             base_url: None,
+            max_upload_bytes: crate::config::default_max_upload_bytes(),
+            uploads_collection: None,
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
@@ -289,6 +301,8 @@ impl AppState {
             sse_max_connections_per_user: crate::config::default_sse_max_connections_per_user(),
             reader_base_url: None,
             base_url: None,
+            max_upload_bytes: crate::config::default_max_upload_bytes(),
+            uploads_collection: None,
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
@@ -343,6 +357,20 @@ impl AppState {
     /// wires `AppConfig::base_url` at startup; tests set it directly.
     pub fn with_base_url(mut self, base_url: Option<String>) -> Self {
         self.base_url = base_url;
+        self
+    }
+
+    /// Override the upload size cap + destination collection name.
+    /// The server wires the `AppConfig` values at startup; tests set
+    /// a small cap to trip the 413 and a named collection to probe
+    /// the 404/400 destination matrix.
+    pub fn with_upload_limits(
+        mut self,
+        max_upload_bytes: u64,
+        uploads_collection: Option<String>,
+    ) -> Self {
+        self.max_upload_bytes = max_upload_bytes;
+        self.uploads_collection = uploads_collection;
         self
     }
 

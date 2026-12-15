@@ -44,6 +44,7 @@ use crate::shelves::{create_shelf, delete_shelf, get_shelf, list_shelves};
 use crate::split::split_book;
 use crate::state::AppState;
 use crate::tokens::{issue_token, list_tokens, regenerate_token, revoke_token};
+use crate::uploads::upload_book;
 use crate::users::{
     create_admin_user, list_admin_user_sessions, list_admin_users, patch_admin_user,
     reset_admin_user_password, revoke_admin_user_session,
@@ -264,6 +265,17 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/admin/jobs/{id}/cancel",
             post(cancel_admin_job).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/v1/uploads",
+            // Uploads enforce their own `max_upload_bytes` cap while
+            // streaming to quarantine, so Axum's 2 MB default body
+            // limit must not clip them. Scoped to this route only —
+            // every other route keeps the default (the login
+            // oversize contract depends on it).
+            post(upload_book)
+                .layer(axum::extract::DefaultBodyLimit::disable())
+                .fallback(method_not_allowed),
         )
         .fallback(crate::frontend::fallback)
         .with_state(state)

@@ -240,6 +240,18 @@ pub(crate) fn range_not_satisfiable(total: u64) -> Response {
     resp
 }
 
+/// Uploaded file exceeds the configured `max_upload_bytes` cap
+/// (plan §12 item 5). Distinct from the uniform 400 `invalid_input`
+/// so clients can tell "too big, do not retry as-is" from "bad
+/// content" without probing sizes.
+pub(crate) fn payload_too_large() -> Response {
+    problem(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "payload_too_large",
+        "upload exceeds the maximum size",
+    )
+}
+
 pub(crate) fn db_unavailable() -> Response {
     problem(
         StatusCode::SERVICE_UNAVAILABLE,

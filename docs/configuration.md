@@ -12,8 +12,15 @@ TOML file + `LGL_` env overrides. See `config.example.toml`.
 | `trusted_proxies` | `[]` | Empty = trust no `X-Forwarded-*`/identity headers. |
 | `https_enforced` | `true` | HSTS + Secure cookies when serving HTTPS. |
 | `allow_basic_over_http_lan` | `false` | DANGER: Basic-over-HTTP, LAN dev only; requires `https_enforced=false`. |
+| `max_upload_bytes` | `524288000` (500 MiB) | Single-file upload cap; over-cap is 413 `payload_too_large`. Must be `> 0` and `≤ 2 GB` (formats hard cap). |
+| `uploads_collection` | none | Managed collection **name** receiving uploads + watched imports. Unset = first writable managed (alphabetical by name) for uploads, first managed by name for watched. |
+| `watched_dir` | none (off) | Drop-folder polled for stable new files into the uploads destination via the quarantine path. |
+| `watched_delete_on_import` | `false` | Delete watched sources after a successful import/dedupe only (default is copy, never move). |
+| `watched_poll_secs` | `60` | Watched poll interval (1 min per plan §12; lower for tests). Must be `> 0`. |
 
 Validation (fail fast at startup): `trusted_proxies` without `base_url` is an
-error; `allow_basic_over_http_lan` with `https_enforced=true` is an error.
+error; `allow_basic_over_http_lan` with `https_enforced=true` is an error;
+`max_upload_bytes` zero or over 2 GB is an error; `watched_poll_secs` zero is
+an error.
 
 Validate without starting: `lgl-server --config config.toml --check-config`.

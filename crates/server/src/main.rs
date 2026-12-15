@@ -23,6 +23,7 @@ mod dto_scan;
 mod dto_search;
 mod dto_shelves;
 mod dto_tokens;
+mod dto_uploads;
 mod dto_users;
 mod edit;
 mod edit_model;
@@ -57,7 +58,11 @@ mod split;
 mod state;
 mod tokens;
 mod transfer;
+mod upload_import;
+mod upload_validate;
+mod uploads;
 mod users;
+mod watched;
 mod worker;
 
 #[cfg(test)]
@@ -158,6 +163,8 @@ mod contract_split_tests;
 #[cfg(test)]
 mod contract_tokens_tests;
 #[cfg(test)]
+mod contract_uploads_tests;
+#[cfg(test)]
 mod cover_tests;
 #[cfg(test)]
 mod detail_tests;
@@ -218,7 +225,11 @@ mod tokens_tests;
 #[cfg(test)]
 mod transfer_tests;
 #[cfg(test)]
+mod uploads_tests;
+#[cfg(test)]
 mod users_tests;
+#[cfg(test)]
+mod watched_tests;
 #[cfg(test)]
 mod worker_tests;
 
@@ -268,13 +279,30 @@ async fn main() -> anyhow::Result<()> {
     )
     .with_sse_caps(cfg.sse_max_connections, cfg.sse_max_connections_per_user)
     .with_reader_base_url(cfg.reader_base_url.clone())
-    .with_base_url(cfg.base_url.clone());
+    .with_base_url(cfg.base_url.clone())
+    .with_upload_limits(cfg.max_upload_bytes, cfg.uploads_collection.clone());
     // Background worker (scan_collection + reindex + move_files). Spawned only
     // here, at real server startup — not in `AppState` construction,
     // so in-process test fixtures never run a claim loop against
     // their scratch DB. No graceful-shutdown wiring (see
     // `crate::worker`): the task runs until process exit.
-    let _worker = worker::spawn_worker(db, cfg.data_dir.clone(), cfg.outbox_retention_days);
+    let _worker = worker::spawn_worker(db.clone(), cfg.data_dir.clone(), cfg.outbox_retention_days);
+    // Watched import folder (optional, off by default). Spawned
+    // only here at real startup, like the worker — test fixtures
+    // drive `watched::poll_once` directly. `None` when disabled.
+    let _watched = cfg.watched_dir.clone().map(|dir| {
+        watched::spawn_watched(
+            db.clone(),
+            watched::WatchedConfig {
+                watched_dir: dir,
+                data_dir: cfg.data_dir.clone(),
+                uploads_collection: cfg.uploads_collection.clone(),
+                delete_on_import: cfg.watched_delete_on_import,
+                poll_secs: cfg.watched_poll_secs,
+                max_upload_bytes: cfg.max_upload_bytes,
+            },
+        )
+    });
     let router = app::build_router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
