@@ -37,6 +37,7 @@ mod tx_books;
 mod tx_files;
 mod tx_lifecycle;
 mod tx_move;
+mod tx_shelf;
 mod users;
 mod visible;
 

@@ -163,10 +163,10 @@ export async function renderShelves(host: HTMLElement, ctx: ViewCtx): Promise<vo
   host.append(h("h1", {}, "Shelves"), createForm, list);
   await renderList();
 
-  // Live resync (see `sse_consume.ts`): the server emits no `shelf.*`
-  // topic today (filing/removing a book elsewhere emits nothing), so
-  // this is in place for the day it does — remote shelf changes
-  // will repaint the list with no further view work. The create form
+  // Live resync (see `sse_consume.ts`): shelf mutations emit
+  // `shelf.created` / `shelf.removed` / `shelf.book_added` /
+  // `shelf.book_removed` (owner-filtered server-side), so remote shelf
+  // changes repaint the list with no further view work. The create form
   // (name input + errors) lives outside `list`, so an unsent shelf
   // name survives any repaint; there is no selection here.
   subscribeSseRefresh({
@@ -412,11 +412,11 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
 
   // Live resync (see `sse_consume.ts`): book titles on this shelf
   // change with `book.` / `books.` edits elsewhere (`file.` covers
-  // the filename-fallback title), and a future `shelf.*` topic will
-  // cover remote filing/removal (the server emits none today — see
-  // the list view's note). Preservation: the add-book search +
-  // results, the message banner, and the add form all live outside
-  // `booksHost`, and the bulk selection survives via
+  // the filename-fallback title), and `shelf.*` (owner-filtered)
+  // covers remote filing/removal of books, so every remote shelf
+  // change repaints with no further view work. Preservation: the
+  // add-book search + results, the message banner, and the add form
+  // all live outside `booksHost`, and the bulk selection survives via
   // `renderShelf(true)` — so no deferral is needed.
   subscribeSseRefresh({
     prefixes: ["shelf.", "book.", "books.", "file."],

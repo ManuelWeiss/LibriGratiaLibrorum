@@ -216,6 +216,8 @@ mod reader_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
+mod shelf_sse_tests;
+#[cfg(test)]
 mod shelves_tests;
 #[cfg(test)]
 mod split_authz_tests;
