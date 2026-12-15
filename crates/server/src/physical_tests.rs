@@ -333,7 +333,7 @@ async fn physical_from_readonly_and_copy_to_readonly_are_422() {
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
     assert_eq!(v["title"], "not_editable");
-    let jobs = fx.db.list_jobs_newest(10).await.unwrap();
+    let jobs = fx.db.list_jobs_newest(10, None).await.unwrap();
     assert!(
         jobs.iter().all(|j| j.kind != "move_files"),
         "zero enqueues: {jobs:?}"

@@ -1,10 +1,12 @@
 // Jobs: the seeded scan finished (`done`) and is listed with its
 // collection summary. Refresh keeps it listed (the view polls
-// every 5s on its own).
+// every 5s on its own). Non-admin bob also gets the Jobs nav link
+// and view, but sees none of the seeded NULL-initiator (CLI) job —
+// the server scopes the list to the caller's own jobs.
 
 import { expect, test } from "@playwright/test";
 
-import { MAIN_COLLECTION, loginAsAlice } from "./helpers.js";
+import { MAIN_COLLECTION, loginAsAlice, loginAsBob } from "./helpers.js";
 
 test("jobs view lists a finished scan", async ({ page }) => {
   await loginAsAlice(page);
@@ -21,4 +23,18 @@ test("jobs view lists a finished scan", async ({ page }) => {
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect(scanRow).toContainText("done");
   await expect(scanRow).toContainText(MAIN_COLLECTION);
+});
+
+test("non-admin sees the Jobs view but only their own (empty) list", async ({ page }) => {
+  await loginAsBob(page);
+
+  // The nav link is shown to every logged-in user now (was admin-only).
+  await expect(page.getByRole("link", { name: "Jobs" })).toBeVisible();
+
+  await page.goto("/jobs");
+  await expect(page.getByRole("heading", { name: "Jobs" })).toBeVisible();
+  await expect(page.getByText("You see only your own jobs here")).toBeVisible();
+  // The seeded CLI scan job has a NULL initiator: admin-only, so
+  // bob's list is empty despite the job existing server-side.
+  await expect(page.getByText("No jobs yet.")).toBeVisible();
 });

@@ -316,5 +316,6 @@ export interface JobDto {
   created: string;
   started_at: string | null;
   finished_at: string | null;
+  initiator_user_id: number | null;
   summary: string | null;
 }

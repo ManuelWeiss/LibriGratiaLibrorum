@@ -1,4 +1,4 @@
-//! Admin job-visibility DTOs.
+//! Job-visibility DTOs (admin sees all, non-admin only own).
 //!
 //! Payload-exposure decision: `JobRow.payload_json` is **never**
 //! serialized. The only production payload today is the scan payload
@@ -8,10 +8,13 @@
 //! (the collection name for scan jobs, `None` for undecodable/other
 //! kinds) and nothing else. `idempotency_key` is likewise omitted (it
 //! restates the kind + target `summary` already carries).
+//! `initiator_user_id` is exposed as the raw id only (no username join):
+//! the schema stays flat, and the id is whatever the caller is already
+//! authorized to see (admins see all, non-admins only their own).
 use serde::Serialize;
 use utoipa::ToSchema;
 
-/// One job row as the admin jobs API serializes it. Mirrors `JobRow`
+/// One job row as the jobs API serializes it. Mirrors `JobRow`
 /// minus `payload_json`/`idempotency_key` (see module docs).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct JobDto {
@@ -27,6 +30,9 @@ pub struct JobDto {
     pub created: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// The user id of the HTTP caller who enqueued the job, or null
+    /// for CLI/system jobs (admin-only rows).
+    pub initiator_user_id: Option<i64>,
     /// Parsed payload summary: the collection name for
     /// `scan_collection` jobs, `None` otherwise.
     pub summary: Option<String>,

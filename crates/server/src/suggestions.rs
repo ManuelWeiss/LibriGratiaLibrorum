@@ -114,12 +114,15 @@ pub(crate) async fn refresh_suggestions(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    let (_ctx, db) = match authenticated_writer_db(&state, &headers).await {
+    let (ctx, db) = match authenticated_writer_db(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
     let key = lgl_jobs::idempotency_key(lgl_jobs::JobKind::SuggestMerges, "global");
-    match db.enqueue_job("suggest_merges", &key, "{}", 0, 3, 0).await {
+    match db
+        .enqueue_job("suggest_merges", &key, "{}", 0, 3, 0, Some(ctx.user_id))
+        .await
+    {
         Ok(job) => (
             StatusCode::ACCEPTED,
             Json(SuggestionRefreshResponse {

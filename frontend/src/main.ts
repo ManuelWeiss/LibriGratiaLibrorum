@@ -105,12 +105,14 @@ function renderShell(root: HTMLElement): HTMLElement {
 
   const nav = h("nav", { class: "main-nav" });
   const match = router.current();
-  // "Users" and "Jobs" are admin-only (me.role from /me); the server
-  // re-checks authorization on every admin route regardless of this
-  // nav link.
-  const navItems: Array<[string, string]> = user.role === "admin"
-    ? [...NAV, ["Users", "/users"], ["Jobs", "/jobs"]]
-    : NAV;
+  // "Users" is admin-only (me.role from /me); "Jobs" is shown to
+  // every logged-in user because the server scopes the list to the
+  // caller's own jobs (admins see all). The server re-checks
+  // authorization on every route regardless of these nav links.
+  const navItems: Array<[string, string]> =
+    user.role === "admin"
+      ? [...NAV, ["Users", "/users"], ["Jobs", "/jobs"]]
+      : [...NAV, ["Jobs", "/jobs"]];
   for (const [label, href] of navItems) {
     const current =
       href === "/" ? match.name === "library" : match.fullPath.startsWith(href);

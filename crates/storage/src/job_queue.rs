@@ -5,6 +5,18 @@ use crate::db_err;
 use crate::{JobRow, StorageError};
 
 impl Db {
+    /// Enqueue one job, idempotently by `idempotency_key`.
+    ///
+    /// `initiator_user_id` is the HTTP caller who enqueued the job
+    /// (`Some`) or NULL for CLI/system/watcher jobs (`None`, an
+    /// admin-only row). On a conflict the existing row is returned
+    /// unchanged — in particular its initiator is NEVER overwritten
+    /// by a later caller, so a stranger cannot steal visibility of
+    /// another user's job by re-enqueueing the same key.
+    // 8 args: the 6 enqueue fields + initiator are one call shape
+    // at every site; a params struct would churn every caller/test
+    // for no safety gain (same precedent as `books.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub async fn enqueue_job(
         &self,
         kind: &str,
@@ -13,10 +25,11 @@ impl Db {
         priority: i64,
         max_attempts: i64,
         delay_secs: i64,
+        initiator_user_id: Option<i64>,
     ) -> Result<JobRow, StorageError> {
         sqlx::query(
-            "INSERT INTO jobs (kind, idempotency_key, payload_json, priority, max_attempts, run_after)
-             VALUES (?, ?, ?, ?, ?, datetime('now', '+' || ? || ' seconds'))
+            "INSERT INTO jobs (kind, idempotency_key, payload_json, priority, max_attempts, run_after, initiator_user_id)
+             VALUES (?, ?, ?, ?, ?, datetime('now', '+' || ? || ' seconds'), ?)
              ON CONFLICT (idempotency_key) DO NOTHING",
         )
         .bind(kind)
@@ -25,6 +38,7 @@ impl Db {
         .bind(priority)
         .bind(max_attempts)
         .bind(delay_secs)
+        .bind(initiator_user_id)
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
@@ -177,11 +191,27 @@ impl Db {
     /// priority-first for claiming). The limit is applied in SQL, so
     /// callers get the newest window instead of paging a
     /// priority-ordered window and re-sorting it in the handler.
-    pub async fn list_jobs_newest(&self, limit: i64) -> Result<Vec<JobRow>, StorageError> {
-        sqlx::query_as::<_, JobRow>("SELECT * FROM jobs ORDER BY id DESC LIMIT ?")
+    pub async fn list_jobs_newest(
+        &self,
+        limit: i64,
+        initiator: Option<i64>,
+    ) -> Result<Vec<JobRow>, StorageError> {
+        // `None` = admin (all rows, including NULL-initiator);
+        // `Some(uid)` = only that initiator's rows (never NULL rows).
+        match initiator {
+            Some(uid) => sqlx::query_as::<_, JobRow>(
+                "SELECT * FROM jobs WHERE initiator_user_id = ? ORDER BY id DESC LIMIT ?",
+            )
+            .bind(uid)
             .bind(limit)
             .fetch_all(&self.pool)
             .await
-            .map_err(db_err)
+            .map_err(db_err),
+            None => sqlx::query_as::<_, JobRow>("SELECT * FROM jobs ORDER BY id DESC LIMIT ?")
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err),
+        }
     }
 }

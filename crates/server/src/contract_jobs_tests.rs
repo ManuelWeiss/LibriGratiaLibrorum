@@ -1,4 +1,5 @@
-//! Admin job-visibility + cancel contract tests.
+//! Job-visibility + cancel contract tests (initiator-scoped: admin
+//! sees all, non-admin only their own).
 
 use axum::http::StatusCode;
 
@@ -19,7 +20,10 @@ async fn admin_jobs_contract() {
     let admin_cookie = cookie_from(&admin_headers);
 
     // Ground truth from storage: two scan jobs (payload shaped exactly
-    // like the CLI `scan_enqueue` payload) + one reindex job ("{}").
+    // like the CLI `scan_enqueue` payload, one per initiator) + one
+    // NULL-initiator reindex job ("{}").
+    let alice = fx.db.get_user_by_name("alice").await.unwrap();
+    let bob = fx.db.get_user_by_name("bob").await.unwrap();
     let scan_first =
         |collection: &str| serde_json::json!({"collection": collection, "deep": false}).to_string();
     let job1 = fx
@@ -31,6 +35,7 @@ async fn admin_jobs_contract() {
             0,
             3,
             0,
+            Some(alice.id),
         )
         .await
         .unwrap();
@@ -43,15 +48,19 @@ async fn admin_jobs_contract() {
             0,
             3,
             0,
+            Some(bob.id),
         )
         .await
         .unwrap();
     let job3 = fx
         .db
-        .enqueue_job("reindex", "reindex:main", "{}", 0, 3, 0)
+        .enqueue_job("reindex", "reindex:main", "{}", 0, 3, 0, None)
         .await
         .unwrap();
     assert_eq!(job1.state, "queued");
+    assert_eq!(job1.initiator_user_id, Some(alice.id));
+    assert_eq!(job2.initiator_user_id, Some(bob.id));
+    assert_eq!(job3.initiator_user_id, None);
 
     // Logged-out is the identical 401 on every route.
     for (method, uri, declared) in [
@@ -70,13 +79,42 @@ async fn admin_jobs_contract() {
         assert_declared_status(&spec, &method.to_lowercase(), declared, s);
     }
 
-    // Authenticated non-admin is 403 forbidden on every route.
+    // Non-admins see only their own jobs: alice's list is exactly
+    // her job, bob's is exactly his (the NULL-initiator job is
+    // invisible to both).
+    for (cookie, expected) in [(&fx.alice_cookie, job1.id), (&fx.bob_cookie, job2.id)] {
+        let (status, _, body) = get_with_cookie(fx.app.clone(), LIST, Some(cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_valid_response_body(&spec, "get", LIST, status, &body);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let items = v.as_array().unwrap();
+        assert_eq!(items.len(), 1, "scoped list: {v}");
+        assert_eq!(items[0]["id"], expected);
+    }
+
+    // A foreign or NULL-initiator job for a non-admin is the
+    // identical 404 as a nonexistent id (byte-identical body).
+    let (nx_s, _nx_h, nx_b) = send(
+        fx.app.clone(),
+        "GET",
+        "/api/v1/admin/jobs/999999",
+        Some(&fx.alice_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(nx_s, StatusCode::NOT_FOUND);
     for (method, uri, declared) in [
-        ("GET", LIST.to_string(), LIST),
-        ("GET", format!("/api/v1/admin/jobs/{}", job1.id), DETAIL),
+        ("GET", format!("/api/v1/admin/jobs/{}", job2.id), DETAIL),
+        ("GET", format!("/api/v1/admin/jobs/{}", job3.id), DETAIL),
         (
             "POST",
-            format!("/api/v1/admin/jobs/{}/cancel", job1.id),
+            format!("/api/v1/admin/jobs/{}/cancel", job2.id),
+            CANCEL,
+        ),
+        (
+            "POST",
+            format!("/api/v1/admin/jobs/{}/cancel", job3.id),
             CANCEL,
         ),
     ] {
@@ -89,11 +127,18 @@ async fn admin_jobs_contract() {
             None,
         )
         .await;
-        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(s, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(
+            b, nx_b,
+            "{method} {uri} must be byte-identical to nonexistent"
+        );
         let v = assert_problem(&spec, &h, &b, s);
-        assert_eq!(v["title"], "forbidden", "{method} {uri}");
+        assert_eq!(v["title"], "not_found", "{method} {uri}");
         assert_declared_status(&spec, &method.to_lowercase(), declared, s);
     }
+    // The foreign cancel attempts changed nothing (zero state change).
+    assert_eq!(fx.db.get_job(job2.id).await.unwrap().state, "queued");
+    assert_eq!(fx.db.get_job(job3.id).await.unwrap().state, "queued");
 
     // List: 200 array, schema-valid, newest-first, never the raw
     // payload or idempotency key.
@@ -122,6 +167,11 @@ async fn admin_jobs_contract() {
     assert_eq!(items[1]["kind"], "scan_collection");
     assert_eq!(items[1]["summary"], "bob-priv");
     assert_eq!(items[2]["summary"], "alice-priv");
+    // The initiator field is present on every row: NULL for the
+    // CLI-style reindex job, the owner id otherwise.
+    assert_eq!(items[0]["initiator_user_id"], serde_json::Value::Null);
+    assert_eq!(items[1]["initiator_user_id"], bob.id);
+    assert_eq!(items[2]["initiator_user_id"], alice.id);
     for item in items {
         assert_eq!(item["state"], "queued");
         assert_eq!(item["attempts"], 0);
@@ -143,6 +193,7 @@ async fn admin_jobs_contract() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["id"], job1.id);
     assert_eq!(v["summary"], "alice-priv");
+    assert_eq!(v["initiator_user_id"], alice.id);
 
     // Unknown and non-numeric ids are the identical 404 on both
     // per-job routes (the download file_id precedent).
@@ -213,7 +264,7 @@ async fn admin_jobs_contract() {
     // finished state (never an error, never a state change).
     let job4 = fx
         .db
-        .enqueue_job("reindex", "reindex:done", "{}", 0, 3, 0)
+        .enqueue_job("reindex", "reindex:done", "{}", 0, 3, 0, None)
         .await
         .unwrap();
     fx.db.complete_job(job4.id).await.unwrap();
@@ -258,6 +309,7 @@ async fn admin_jobs_list_is_newest_first_by_id_past_the_limit() {
                 105 - i,
                 3,
                 0,
+                None,
             )
             .await
             .unwrap();
@@ -282,4 +334,137 @@ async fn admin_jobs_list_is_newest_first_by_id_past_the_limit() {
         Some(&seeded_ids[5]),
         "6th-newest job ends the page"
     );
+}
+
+/// Initiator cancel + bearer scope matrix + HTTP scan-enqueue
+/// stamping + disabled-owner tokens. Uses direct storage enqueue for
+/// the move-shaped row (alice's second job) and the HTTP scan path
+/// for the scan-shaped row, so both enqueue sites' initiator is
+/// pinned over the wire.
+#[tokio::test]
+async fn jobs_initiator_bearer_and_disabled_contract() {
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let alice = fx.db.get_user_by_name("alice").await.unwrap();
+    let bob = fx.db.get_user_by_name("bob").await.unwrap();
+
+    // HTTP scan enqueue by alice stamps her as initiator; a direct
+    // move-shaped row with bob as initiator stands in for the move
+    // site (whose HTTP path is pinned in `transfer_tests`).
+    let (s, _, b) = send(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/collections/alice-priv/scan?mode=enqueue",
+        Some(&fx.alice_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let scan_job_id = serde_json::from_slice::<serde_json::Value>(&b).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let move_job = fx
+        .db
+        .enqueue_job(
+            "move_files",
+            "move_files:initiator-test",
+            r#"{"mode":"transfer","dest_collection":"alice-priv","book_uuids":[]}"#,
+            0,
+            3,
+            0,
+            Some(bob.id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.db.get_job(scan_job_id).await.unwrap().initiator_user_id,
+        Some(alice.id)
+    );
+
+    // The initiator can read + cancel their own job over HTTP.
+    let (s, _, b) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/api/v1/admin/jobs/{scan_job_id}"),
+        Some(&fx.alice_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", DETAIL, s, &b);
+    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["initiator_user_id"], alice.id);
+    // ...but not bob's.
+    let (s, _, _) = get_with_cookie(
+        fx.app.clone(),
+        &format!("/api/v1/admin/jobs/{}", move_job.id),
+        Some(&fx.alice_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // Non-numeric id for a non-admin is the identical 404.
+    let (s, h, b) = get_with_cookie(
+        fx.app.clone(),
+        "/api/v1/admin/jobs/abc",
+        Some(&fx.alice_cookie),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "not_found");
+
+    // Bearer read-scope token: list/get scoped to alice, own cancel
+    // is 401 (write scope required) with zero state change.
+    let (_read_row, read_token) = seed_token(&fx.db, alice.id, r#"["read"]"#, None).await;
+    let (s, _, b) = send(fx.app.clone(), "GET", LIST, None, Some(&read_token), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    let items = v.as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], scan_job_id);
+    let (s, _, _) = send(
+        fx.app.clone(),
+        "POST",
+        &format!("/api/v1/admin/jobs/{scan_job_id}/cancel"),
+        None,
+        Some(&read_token),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "read-only token cannot cancel");
+    assert_eq!(fx.db.get_job(scan_job_id).await.unwrap().state, "queued");
+
+    // Bearer write-only token is out of scope for reads (401) but a
+    // read+write token can cancel the initiator's own job.
+    let (_write_row, write_only) = seed_token(&fx.db, alice.id, r#"["write"]"#, None).await;
+    let (s, _, _) = send(fx.app.clone(), "GET", LIST, None, Some(&write_only), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (_rw_row, rw_token) = seed_token(&fx.db, alice.id, r#"["read","write"]"#, None).await;
+    let (s, _, b) = send(
+        fx.app.clone(),
+        "POST",
+        &format!("/api/v1/admin/jobs/{scan_job_id}/cancel"),
+        None,
+        Some(&rw_token),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_valid_response_body(&spec, "post", CANCEL, s, &b);
+    let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["state"], "cancelled");
+    assert_eq!(fx.db.get_job(scan_job_id).await.unwrap().state, "cancelled");
+
+    // Disabled-owner: bob's read token dies with the account (401
+    // on list/get/cancel alike).
+    let (_bob_row, bob_token) = seed_token(&fx.db, bob.id, r#"["read","write"]"#, None).await;
+    fx.db.disable_user(bob.id, true).await.unwrap();
+    for (method, uri) in [
+        ("GET", LIST.to_string()),
+        ("GET", format!("/api/v1/admin/jobs/{}", move_job.id)),
+        ("POST", format!("/api/v1/admin/jobs/{}/cancel", move_job.id)),
+    ] {
+        let (s, _, _) = send(fx.app.clone(), method, &uri, None, Some(&bob_token), None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    assert_eq!(fx.db.get_job(move_job.id).await.unwrap().state, "queued");
 }

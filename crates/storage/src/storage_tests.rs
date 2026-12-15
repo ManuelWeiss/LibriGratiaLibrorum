@@ -327,17 +327,36 @@ async fn prune_never_touches_claimed_rows() {
 #[tokio::test]
 async fn job_lifecycle() {
     let (_d, db) = test_db().await;
-    let j1 = db.enqueue_job("scan", "k1", "{}", 0, 3, 0).await.unwrap();
-    // Idempotent: same key returns the same job.
-    let j1b = db.enqueue_job("scan", "k1", "{}", 0, 3, 0).await.unwrap();
+    let alice = db.create_user("alice", None, "hash", "user").await.unwrap();
+    let bob = db.create_user("bob", None, "hash", "user").await.unwrap();
+    let j1 = db
+        .enqueue_job("scan", "k1", "{}", 0, 3, 0, Some(alice.id))
+        .await
+        .unwrap();
+    assert_eq!(j1.initiator_user_id, Some(alice.id));
+    // Idempotent: same key returns the same job, initiator stays
+    // with the first enqueuer (never overwritten by a later caller).
+    let j1b = db
+        .enqueue_job("scan", "k1", "{}", 0, 3, 0, Some(bob.id))
+        .await
+        .unwrap();
     assert_eq!(j1.id, j1b.id);
+    assert_eq!(j1b.initiator_user_id, Some(alice.id));
+    assert_eq!(
+        db.get_job(j1.id).await.unwrap().initiator_user_id,
+        Some(alice.id)
+    );
     let c = db.claim_job(&["scan"], 60, "w1").await.unwrap();
     assert!(c.is_some());
     assert!(db.claim_job(&["scan"], 60, "w2").await.unwrap().is_none());
     db.complete_job(j1.id).await.unwrap();
     assert_eq!(db.get_job(j1.id).await.unwrap().state, "done");
     // Retryable failure requeues until the budget is spent.
-    let j2 = db.enqueue_job("hash", "k2", "{}", 0, 2, 0).await.unwrap();
+    let j2 = db
+        .enqueue_job("hash", "k2", "{}", 0, 2, 0, None)
+        .await
+        .unwrap();
+    assert_eq!(j2.initiator_user_id, None);
     let _ = db.claim_job(&["hash"], 60, "w1").await.unwrap().unwrap();
     db.fail_job(j2.id, "boom", true, 0).await.unwrap();
     assert_eq!(db.get_job(j2.id).await.unwrap().state, "queued");
@@ -345,7 +364,10 @@ async fn job_lifecycle() {
     db.fail_job(j2.id, "boom", true, 0).await.unwrap();
     assert_eq!(db.get_job(j2.id).await.unwrap().state, "dead");
     // Crashed worker recovery.
-    let j3 = db.enqueue_job("x", "k3", "{}", 0, 3, 0).await.unwrap();
+    let j3 = db
+        .enqueue_job("x", "k3", "{}", 0, 3, 0, None)
+        .await
+        .unwrap();
     let _ = db.claim_job(&["x"], 60, "w1").await.unwrap().unwrap();
     sqlx::query("UPDATE jobs SET lease_until = '2000-01-01' WHERE id = ?")
         .bind(j3.id)
@@ -354,6 +376,24 @@ async fn job_lifecycle() {
         .unwrap();
     assert_eq!(db.recover_crashed().await.unwrap(), 1);
     assert_eq!(db.get_job(j3.id).await.unwrap().state, "queued");
+    // Initiator-scoped newest-first listing: None = all (incl.
+    // NULL), Some(uid) = only that initiator's rows, never NULL.
+    let all = db.list_jobs_newest(10, None).await.unwrap();
+    assert_eq!(
+        all.iter().map(|j| j.id).collect::<Vec<_>>(),
+        vec![j3.id, j2.id, j1.id]
+    );
+    let alice_jobs = db.list_jobs_newest(10, Some(alice.id)).await.unwrap();
+    assert_eq!(
+        alice_jobs.iter().map(|j| j.id).collect::<Vec<_>>(),
+        vec![j1.id]
+    );
+    assert!(
+        db.list_jobs_newest(10, Some(bob.id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
