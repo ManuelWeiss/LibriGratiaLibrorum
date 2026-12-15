@@ -133,6 +133,19 @@ pub(crate) async fn filtered_payload(
                 .await
                 .ok()?
         }
+        "shelf.created" | "shelf.renamed" | "shelf.removed" | "shelf.book_added"
+        | "shelf.book_removed" => {
+            // Shelves are own-only (the stored `shared` flag grants
+            // nothing — no shelf-share table), so only the shelf owner
+            // receives these; even an admin, who is never widened into
+            // another user's shelves (same rule as the REST reads), is
+            // suppressed. Pure payload check (`owner_user_id`), so
+            // `shelf.removed` — where the row is already gone — still
+            // reaches the owner and no DB lookup is needed. Fail closed
+            // on a missing/malformed owner id.
+            let owner = value.get("owner_user_id")?.as_i64()?;
+            owner == user_id
+        }
         _ => {
             tracing::warn!(topic, "unknown outbox topic; event suppressed");
             return None;

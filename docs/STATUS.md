@@ -2091,3 +2091,136 @@ duplicates/library. Guards mirror every DTO (fail-closed
   adapters (only Open Library exists), outbox webhook delivery
   stays on ice (owner decision), subprocess parser isolation stays
   deferred. Phase 5 (WASM plugins / OIDC / Postgres) follows.
+
+## Phase 4 — Shelf SSE topics (landed, `opencode/shelf-sse-1`)
+
+SSE shelf topics (Phase 4 leftover 2). Shelf mutations now emit
+`shelf.*` outbox events in the same transaction as the change; the
+SSE filter delivers them only to the shelf owner; the shelves views
+resync live through the existing `sse_consume.ts`
+debounce/preservation path that was already wired speculatively for
+these prefixes.
+
+**Events.** Four are produced today, one is reserved:
+`shelf.created` (`POST /shelves`), `shelf.book_added` (single +
+batch — one event per newly inserted membership, so a 100-book batch
+fans out like a scan's per-file events), `shelf.book_removed`
+(`DELETE …/books/{book_uuid}` that actually removed a row),
+`shelf.removed` (`DELETE /shelves`). `shelf.renamed` is filtered but
+has no producer: no REST rename endpoint exists (create/get/delete
+only), so a rename slice emits it in one line — the filter arm and
+payload shape are already pinned and unit-tested. Payload is
+minimal: `{shelf_uuid, shelf_name, owner_user_id}` plus `book_uuid`
+on the membership events. No other user's private data exists in
+the payload: the only recipient is the owner, and `owner_user_id`
+is the subscriber's own id on every delivered frame.
+
+**Storage (transactional emission).** One new module
+`tx_shelf.rs` (the `Tx` single-connection facade, split-by-area like
+`tx_books`/`tx_files`): `Tx::create_shelf` (read-back on the same
+connection), `Tx::delete_shelf` (payload built from the pre-delete
+row — after the delete there is nothing to look up),
+`Tx::remove_shelf_book`, and `Tx::add_shelf_books` (moved from
+`tx.rs`, now emitting per inserted row, each gated on
+`rows_affected() == 1`). `Db` methods keep their signatures and
+become thin tx+commit facades; single-add routes through the batch
+path (`add_books_to_shelf` with a one-element slice — same
+`ShelfBookAdd` outcomes and the same visibility rule, so the
+handler's byte-identical-404 mapping is unchanged). Idempotent
+no-ops emit nothing: re-adding a present book and re-removing an
+absent one return 204 with no outbox row (no fake change fans out
+on retries). Merge-driven shelf unions emit no `shelf.*` events:
+the merge already emits `book.merged`, which the shelf detail view
+resyncs on via its `book.` prefix, and a `book_added` there would
+hand the owner a survivor uuid they may no longer read.
+
+**Filter (owner-only, pure payload).** `events_filter.rs` gains an
+arm for the five `shelf.*` topics: deliver iff
+`payload.owner_user_id == subscriber`. Shelves are own-only in the
+visibility model (`crates/storage/src/shelves.rs`: the stored
+`shared` flag grants nothing — there is no `shelf_shares` table),
+so the visibility basis is the owner alone. A non-owner —
+including an admin, who is never widened into another user's
+shelves (same rule as `GET /shelves`) — is suppressed, and a
+missing/malformed `owner_user_id` fails closed. No DB lookup, so
+`shelf.removed` still reaches the owner after the row is gone (the
+payload is the only place the owner id survives). Invisible shelf
+== no event, never an error.
+
+**Frontend.** No new plumbing: the shelves list
+(`prefixes: ["shelf."]`) and shelf detail (`["shelf.", "book.",
+"books.", "file."]`) views were already subscribed to these prefixes
+through `subscribeSseRefresh` (300 ms debounce, busy-deferred,
+selection preserved via `renderShelf(true)`) — they resync on the
+now-live topics with no logic change; only the two stale
+"emits none today" comments were replaced.
+
+### Verification
+
+- 403 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 42, jobs 4, scanner 35,
+  server 253 (250 existing + 3 new: lifecycle emit+delivery+
+  non-owner/admin suppression, batch-rejection atomicity, direct
+  filter owner-only + fail-closed), storage 25 — prior 400/0 + 3;
+  zero clippy warnings (`clippy --workspace --all-targets -D
+  warnings`), `cargo fmt --check` clean, `jscpd` green (106 clones /
+  2.60%, exit 0). `npm run typecheck` + `npm run build` green (main
+  81.96 kB — comment-only frontend change; reader 360.54 kB).
+  Playwright full suite 29/29 green (new `shelf-sse.spec.ts`:
+  create in tab A (alice) → shelf name + `shelf.created` frame in
+  tab B (alice) list live; add-book → book on tab B detail live +
+  `shelf.book_added` frame; tab C (bob) receives neither event in
+  2 s. One first-run fix: the event collector must be installed
+  after `goto` (navigation replaces the window it lives on)).
+- Live curl (CLI-seeded alice(admin)/bob, scanned single-EPUB
+  library, loopback): alice login → `POST /shelves` 201; `curl -N
+  --max-time 7 /api/v1/events` streams (alice + bob cookies) opened
+  1 s before; POST add-book 204, DELETE book 204, DELETE shelf
+  204. Alice's stream frames:
+```
+id: 5
+event: shelf.created
+data: {"owner_user_id":1,"shelf_name":"Curl Shelf","shelf_uuid":"01a2789f-9b08-752e-b9cd-ccba968760dc"}
+
+id: 6
+event: shelf.book_added
+data: {"book_uuid":"01a2789f-90d4-7561-af39-bb66b357d3c4","owner_user_id":1,"shelf_name":"Curl Shelf","shelf_uuid":"01a2789f-9b08-752e-b9cd-ccba968760dc"}
+
+id: 7
+event: shelf.book_removed
+data: {"book_uuid":"01a2789f-90d4-7561-af39-bb66b357d3c4","owner_user_id":1,"shelf_name":"Curl Shelf","shelf_uuid":"01a2789f-9b08-752e-b9cd-ccba968760dc"}
+
+id: 8
+event: shelf.removed
+data: {"owner_user_id":1,"shelf_name":"Curl Shelf","shelf_uuid":"01a2789f-9b08-752e-b9cd-ccba968760dc"}
+```
+Bob's stream: empty (no shelf frame). Checks: alice saw all four
+events / bob saw none — OK.
+- File-size notes: `storage/src/tx_shelf.rs` ~200 (the shelf tx
+  area — same split-by-area precedent as `tx_books.rs` /
+  `tx_files.rs`; avoids growing `tx.rs` further); `server/src/
+  shelf_sse_tests.rs` ~200 (3 two-user tests, one doubling as the
+  filter unit test). Storage `shelves.rs` shrank to list/get + the
+  tx facade, `shelf_books.rs` shrank (single-add delegates to the
+  batch transaction), `tx.rs` shrank by moving its shelf batch
+  shard out. No file over ~400 lines, so no cap exception.
+- Security decisions (stricter option where ambiguous): the
+  visibility basis is owner-ONLY (the placement text named "owner +
+  shared-with" but `shelves.rs` stores `shared` and grants nothing —
+  there is no share table, and a share-based rule would deliver
+  shelf membership to users with no REST read on the shelf); an
+  admin neither reads nor receives other users' shelf events
+  (ownership is never widened anywhere, including the filter);
+  `shelf.renamed` is pinned as filtered-but-unproduced rather than
+  inventing a rename endpoint inside an SSE-only slice; no-op
+  adds/removes emit nothing (a delivered event must be evidence of a
+  mutation, or every retry repaints every client); payload carries
+  the owner's own id only, no actor/book metadata beyond the
+  membership uuid the owner shelved.
+- No new routes: the OpenAPI/contract surface is unchanged (the
+  SSE description now names the owner-scoped `shelf.*` behaviour;
+  `CONTRACT_MAP` untouched).
+- Next slice: initiator-scoped jobs (slice 3). Outbox webhook
+  delivery stays on ice (owner decision); `shelf.renamed` emits
+  only when a shelf-rename endpoint lands (one `tx.outbox_emit`
+  line). Phase 5 (WASM plugins / OIDC / Postgres) follows.
