@@ -1860,3 +1860,74 @@ cross-user token sees exactly its owner's collections (its
 - Next slice (Phase 4 order per plan §12): managed uploads +
   watched import folder (quarantine flow §11). Webhooks stay on
   ice (owner decision).
+
+## Phase 4 — Managed uploads + watched import folder (landed, `opencode/upload-1`)
+
+Quarantine flow (plan §12 item 5 / §11): `POST /api/v1/uploads`
+(one multipart EPUB/MOBI file, writer-only) + optional
+`watched_dir` drop-folder poller share one validation + import
+path. Webhooks, merge suggestions, OPDS stay untouched.
+
+| Surface | Behaviour |
+|---|---|
+| `POST /api/v1/uploads` (201 `{book_uuid, file_id, deduplicated}`) | Writer-only auth (session or `read`+`write` bearer; read-only/unauth are the identical 401). Streams the single file part to `<data_dir>/quarantine/<uuid>.bin` (`O_EXCL`, fsync) under `max_upload_bytes` (default 500 MiB; over is 413 `payload_too_large`, streamed incrementally, never buffered in memory, route-scoped `DefaultBodyLimit::disable()` so the 500 MiB cap — not Axum's 2 MB — governs). Sniffs magic bytes only (EPUB `PK`+`infer` zip, MOBI `BOOK/MOBI` probe; never extension/MIME header) and parses metadata+cover under scanner `ParseLimits` (zip-bomb ratio/total/entry caps, zip-slip, XXE, image-bomb caps are the scanner's). Unknown/PDF/DRM/malformed is 400 `invalid_input`, quarantine deleted, never indexed. Client filename is discarded except as a sanitized display stem (last component, both `/` `\` stripped, controls/Windows-invalid chars replaced, NFC, 100 chars); stored name is server-chosen `<stem>.<sniffed-ext>` (MOBI bytes always `mobi`, never `azw3` — the extension is untrusted). No-clobber copy (`write_stream` temp+fsync+`NOREPLACE`), re-hash verify, one DB transaction (book + author/tag/identifier links + file + content-addressed cover cache + `book.created`/`file.added`; FTS via triggers). Dedupe by blake3 full hash in the destination collection (repeat returns existing ids with `deduplicated: true`, no disk write). Audit via a structured `tracing::info!` line (ids + hash + size, never secrets/paths/contents). Destination: `uploads_collection` collection NAME when set (invisible/nonexistent = identical 404, visible-but-not-writable = 400), else first writable managed (name order). Axum `multipart` feature enabled via the workspace dep. |
+| `watched_dir` poller (off by default) | Polls every `watched_poll_secs` (default 60, the plan's 1 min; 2 s in e2e) and imports stable files only (size+mtime identical across 2 polls — partial writes never import). Recursive, regular files only, symlinks never followed (`SecureCollectionFs` `follow_symlinks=false` + `symlink_metadata` gate), hidden/ignore-pattern names skipped, 32-deep cap like the scanner. Each stable file goes through the exact upload quarantine path into the uploads destination (configured name, else first managed by name; no caller). Imported/rejected/deduped versions are recorded by (path, size, mtime) so a restart never re-indexes the same bytes and a poison file never retries until rewritten. Source kept unless `watched_delete_on_import` (then only after success/dedupe, never after rejection). No `notify` watcher: polling is deterministic and NFS-safe (documented in the module). |
+| Config (`config.example.toml`, `docs/configuration.md`) | `max_upload_bytes` (500 MiB), `uploads_collection`, `watched_dir`, `watched_delete_on_import=false`, `watched_poll_secs=60` + `LGL_*` env overrides; startup validation rejects zero/over-2GB caps and zero poll intervals. `AppState` carries the cap + destination name (tests override via `with_upload_limits`). |
+
+### Verification
+
+- 389 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 42, jobs 4, scanner 35,
+  server 244 (227 existing + 17 new: 8 `uploads_tests` (happy→visible
+  + isolation, dedupe ids + single disk file, text/PDF 400 + MOBI
+  content-wins, oversize 413 + quarantine sweep, traversal flat
+  name + nothing outside, zip-bomb ratio 400, unauth/read-only-
+  scope byte-identical 401 + read+write 201, invisible-
+  nonexistent byte-identical 404 + readonly 400 + none-writable
+  400), 5 `watched_tests` (2-poll stability + once + copy-not-move,
+  symlink escape rejected, unknown rejected + source kept + MOBI
+  parity, delete-on-import removes source, startup-then-restart
+  hash idempotent), 1 `uploads_contract` (declared statuses,
+  schema-valid 201, 401/400 problems), 3 `config_tests` (defaults,
+  TOML round-trip, cap/poll validation)); storage 20 (unchanged).
+  Zero clippy warnings, `cargo fmt --check` clean, `jscpd` green
+  (97 clones / 2.52%, exit 0). `npm run typecheck` + `npm run build`
+  green (main 76 kB; reader 360 kB). Playwright full suite 27/27
+  green (`npm run test:e2e`, 1.2 min; boot now writes
+  `uploads_collection=e2e-main` + `watched_dir` @ 2 s poll).
+- Live curl (CLI-seeded alice(admin), `live-main` managed,
+  `watched_dir` @ 2 s): `/openapi.json` lists
+  `/api/v1/uploads`; upload real EPUB `201
+  {"book_uuid":"01a2771f-0b8a-70f4-9c9b-ef79cba509bd","file_id":1,
+  "deduplicated":false}`; re-upload same bytes `201` same ids
+  `"deduplicated":true`; text-as-`.epub` `400 invalid_input`
+  ("unsupported or unrecognized file format"); unauthenticated
+  `401 unauthenticated`; dropped `watched-live.epub` appears in
+  `GET /api/v1/search?q=Watched` (`total: 1`, `"Watched
+  Live"`) within ~7 s without any upload call.
+- File-size notes: `upload_import.rs` 508 + `watched.rs` 431
+  (one cohesive import path / one poll loop + single-file import;
+  splitting further would scatter the quarantine→place→verify→
+  commit chain and the stability state machine); `uploads.rs` 265,
+  `upload_validate.rs` 269 (validator: sniff/parse/hash/names);
+  `uploads_tests.rs` 513 (8 two-user fixture tests, same precedent
+  as `progress_tests.rs`); `watched_tests.rs` 189,
+  `contract_uploads_tests.rs` 84. Justified per AGENTS.md (split by
+  area, not count).
+- Security decisions (stricter option where ambiguous): sniff
+  wins over extension/MIME in both directions (MOBI bytes named
+  `.epub` import as `.mobi`); PDF is unknown (400, no handler —
+  never guessed); DRM is rejected (400, not a scanner stub — an
+  explicit upload of unreadable bytes is a caller error);
+  MOBI/AZW3 uploads store as `mobi` (extension fully distrusted);
+  dedupe is destination-scoped (a hash in another collection is a
+  different book there and must not leak); destination 404s are
+  byte-identical (config name is not echoed); the `uploads_collection`
+  name is a collections NAME (not uuid/path), first-managed is
+  name order; writes are flat at the collection root (no
+  client subdirectories); watched files are never moved under the
+  default (copy-only) and never deleted on rejection.
+- Next slice (Phase 4 order per plan §12): identifier/title-author
+  merge suggestions queue (suggest-only). Webhooks stay on ice
+  (owner decision); subprocess parser isolation stays deferred
+  until fuzzing/field experience warrants it.

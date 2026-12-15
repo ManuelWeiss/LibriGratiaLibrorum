@@ -40,6 +40,7 @@ unicode-normalization.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 webpki-roots.workspace = true
+infer.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -48,6 +49,7 @@ sqlx.workspace = true
 http-body-util.workspace = true
 jsonschema.workspace = true
 rcgen.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

@@ -50,6 +50,35 @@ pub struct AppConfig {
     pub sse_max_connections: u32,
     #[serde(default = "default_sse_max_connections_per_user")]
     pub sse_max_connections_per_user: u32,
+    /// Managed-upload size cap in bytes (plan §12 item 5 / §11
+    /// quarantine flow). A single file larger than this answers 413
+    /// `payload_too_large` before any indexing. Default 500 MiB.
+    /// Must be > 0 and ≤ the formats hard cap (2 GB compressed).
+    #[serde(default = "default_max_upload_bytes")]
+    pub max_upload_bytes: u64,
+    /// Managed collection NAME that receives uploads + watched
+    /// imports (`collections.name`, not a uuid or path). When `None`
+    /// (default) the first writable managed collection for the
+    /// caller is used (alphabetical by name — see `upload_import`);
+    /// watched imports (no caller) fall back to the first managed
+    /// collection by name overall.
+    #[serde(default)]
+    pub uploads_collection: Option<String>,
+    /// Watched import folder (optional, off by default). When set
+    /// and readable, the server polls it (`watched_poll_secs`) for
+    /// stable new files and imports them into the uploads
+    /// destination via the same quarantine flow as uploads.
+    #[serde(default)]
+    pub watched_dir: Option<PathBuf>,
+    /// When true, watched source files are deleted after a
+    /// successful import (or a deduplicated skip). Default false:
+    /// copy, never move, for safety.
+    #[serde(default)]
+    pub watched_delete_on_import: bool,
+    /// Watched-dir poll interval in seconds (default 60 = the
+    /// plan's 1-minute poll; lower it for tests).
+    #[serde(default = "default_watched_poll_secs")]
+    pub watched_poll_secs: u64,
 }
 
 fn default_bind() -> String {
@@ -70,6 +99,12 @@ pub(crate) fn default_sse_max_connections() -> u32 {
 pub(crate) fn default_sse_max_connections_per_user() -> u32 {
     8
 }
+pub(crate) fn default_max_upload_bytes() -> u64 {
+    500 * 1024 * 1024
+}
+pub(crate) fn default_watched_poll_secs() -> u64 {
+    60
+}
 
 impl Default for AppConfig {
     fn default() -> Self {
@@ -85,6 +120,11 @@ impl Default for AppConfig {
             outbox_retention_days: default_outbox_retention_days(),
             sse_max_connections: default_sse_max_connections(),
             sse_max_connections_per_user: default_sse_max_connections_per_user(),
+            max_upload_bytes: default_max_upload_bytes(),
+            uploads_collection: None,
+            watched_dir: None,
+            watched_delete_on_import: false,
+            watched_poll_secs: default_watched_poll_secs(),
         }
     }
 }
@@ -127,6 +167,30 @@ impl AppConfig {
                 .parse()
                 .map_err(|e| anyhow::anyhow!("LGL_SSE_MAX_CONNECTIONS_PER_USER: {e}"))?;
         }
+        if let Ok(v) = std::env::var("LGL_MAX_UPLOAD_BYTES") {
+            cfg.max_upload_bytes = v
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("LGL_MAX_UPLOAD_BYTES: {e}"))?;
+        }
+        if let Ok(v) = std::env::var("LGL_UPLOADS_COLLECTION") {
+            cfg.uploads_collection = Some(v);
+        }
+        if let Ok(v) = std::env::var("LGL_WATCHED_DIR") {
+            cfg.watched_dir = Some(PathBuf::from(v));
+        }
+        if let Ok(v) = std::env::var("LGL_WATCHED_DELETE_ON_IMPORT") {
+            cfg.watched_delete_on_import = matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Ok(v) = std::env::var("LGL_WATCHED_POLL_SECS") {
+            cfg.watched_poll_secs = v
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("LGL_WATCHED_POLL_SECS: {e}"))?;
+        }
         Ok(cfg)
     }
 
@@ -137,6 +201,16 @@ impl AppConfig {
         }
         if self.allow_basic_over_http_lan && self.https_enforced {
             anyhow::bail!("allow_basic_over_http_lan requires https_enforced=false (LAN dev only)");
+        }
+        if self.max_upload_bytes == 0 {
+            anyhow::bail!("max_upload_bytes must be > 0");
+        }
+        const FORMATS_HARD_CAP_BYTES: u64 = 2_000_000_000;
+        if self.max_upload_bytes > FORMATS_HARD_CAP_BYTES {
+            anyhow::bail!("max_upload_bytes exceeds the formats hard cap (2 GB compressed)");
+        }
+        if self.watched_poll_secs == 0 {
+            anyhow::bail!("watched_poll_secs must be > 0");
         }
         Ok(())
     }
