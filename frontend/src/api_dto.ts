@@ -184,6 +184,46 @@ export interface MergeResponse {
   merged_from: string[];
 }
 
+/**
+ * One visible member book of a suggestion. Mirrors the server
+ * `SuggestionBookDto` (`dto_suggestions.rs`): `file_name` follows
+ * the library-wide basename rule (`null` when no file is readable).
+ */
+export interface SuggestionBookDto {
+  book_uuid: string;
+  title: string;
+  authors: string | null;
+  file_name: string | null;
+}
+
+/**
+ * One suggestion group. Mirrors the server `SuggestionDto`:
+ * `reason` is `"identifier"` (score 1.0) or `"title_author"`
+ * (score 0.9); `detail` names the matched key. `books` holds only
+ * books the caller may see (a group with any invisible member is
+ * never returned).
+ */
+export interface SuggestionDto {
+  id: number;
+  reason: string;
+  score: number;
+  detail: string;
+  created_at: string;
+  books: SuggestionBookDto[];
+}
+
+export interface SuggestionsResponse {
+  items: SuggestionDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SuggestionRefreshResponse {
+  id: number;
+  state: string;
+}
+
 export interface ScanResponse {
   added: number;
   updated: number;

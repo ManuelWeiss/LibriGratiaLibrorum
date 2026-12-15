@@ -22,6 +22,10 @@ use crate::dto_search::{
 use crate::dto_shelves::{
     CreateShelfRequest, ShelfBookRequest, ShelfBooksBatchRequest, ShelfDetailDto, ShelfDto,
 };
+use crate::dto_suggestions::{
+    AcceptSuggestionRequest, SuggestionBookDto, SuggestionDto, SuggestionRefreshResponse,
+    SuggestionsResponse,
+};
 use crate::dto_tokens::{CreateTokenRequest, TokenCreatedDto, TokenDto};
 use crate::dto_uploads::UploadResponse;
 use crate::dto_users::{
@@ -54,6 +58,10 @@ use crate::dto_users::{
         crate::search::search_books,
         crate::listings::list_missing,
         crate::listings::list_duplicates,
+        crate::suggestions::list_suggestions,
+        crate::suggestions::refresh_suggestions,
+        crate::suggestions::accept_suggestion,
+        crate::suggestions::dismiss_suggestion,
         crate::shelves::list_shelves,
         crate::shelves::create_shelf,
         crate::shelves::get_shelf,
@@ -114,6 +122,11 @@ use crate::dto_users::{
         DuplicateFileDto,
         DuplicateGroupDto,
         DuplicatesResponse,
+        SuggestionBookDto,
+        SuggestionDto,
+        SuggestionsResponse,
+        AcceptSuggestionRequest,
+        SuggestionRefreshResponse,
         BookPatch,
         BulkEditRequest,
         BulkEditResponse,

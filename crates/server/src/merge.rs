@@ -1,22 +1,19 @@
 //! Book merge (`POST /api/v1/books/merge`).
+//!
+//! Thin handler: authenticate + parse + delegate to
+//! [`crate::merge_exec::run_merge`] (shared with the suggestion
+//! accept, so both validate and execute identically).
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_edit::{MergeRequest, MergeResponse};
-use crate::errors::{internal_error, json_body, problem};
-use crate::merge_load::load_candidates;
-use crate::merge_relations::resolve_relations;
-use crate::merge_resolve::resolve_scalars;
+use crate::errors::json_body;
 use crate::session::{authenticated_writer, db_ref};
 use crate::state::AppState;
-
-/// Hard cap for `POST /api/v1/books/merge` (plan section 11: at most 20
-/// books per merge; larger requests are 400 `invalid_input`).
-const MAX_MERGE_BOOKS: usize = 20;
 
 #[utoipa::path(
     post,
@@ -44,182 +41,20 @@ pub(crate) async fn merge_books(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if req.book_uuids.is_empty() || req.book_uuids.len() > MAX_MERGE_BOOKS {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "book_uuids must contain between 1 and 20 entries",
-        );
-    }
-    if req.book_uuids.iter().any(|u| u.trim().is_empty()) {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "book_uuids must all be non-empty",
-        );
-    }
-    if let Some(into) = &req.into
-        && into.trim().is_empty()
-    {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "into must be non-empty when given",
-        );
-    }
-    // De-duplicate, preserving first-seen order.
-    let mut seen = std::collections::HashSet::new();
-    let mut uuids: Vec<String> = Vec::new();
-    for u in &req.book_uuids {
-        if seen.insert(u.clone()) {
-            uuids.push(u.clone());
-        }
-    }
-    if uuids.len() < 2 {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "merging needs at least 2 distinct books",
-        );
-    }
-    let survivor_uuid = match &req.into {
-        Some(into) if !uuids.contains(into) => {
-            return problem(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "into must be one of book_uuids",
-            );
-        }
-        Some(into) => into.clone(),
-        None => uuids[0].clone(),
-    };
-    let survivor_idx = uuids
-        .iter()
-        .position(|u| u == &survivor_uuid)
-        .expect("survivor is listed");
     let db = match db_ref(&state) {
         Ok(db) => db,
         Err(resp) => return resp,
     };
-    // Phase 1-2: visibility, write check and locked sets (see `load_candidates`).
-    let cands = match load_candidates(db, ctx.user_id, ctx.is_admin(), &uuids).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
-    // Phase 3: per-field conflict resolution (locked-then-most-recent).
-    let scalars = resolve_scalars(&cands, survivor_idx);
-    let rel = resolve_relations(&cands, survivor_idx);
-    let authors = rel.authors;
-    let tags = rel.tags;
-    let identifiers = rel.identifiers;
-    let locked_json = rel.locked_json;
-    let title = scalars.title;
-    let title_sort = scalars.title_sort;
-    let series = scalars.series;
-    let series_index = scalars.series_index;
-    let publisher = scalars.publisher;
-    let pubdate = scalars.pubdate;
-    let language = scalars.language;
-    let description = scalars.description;
-    let source_rating = scalars.source_rating;
-    // Per-user state: most-recent row per user wins (ties: survivor).
-    let book_ids: Vec<i64> = cands.iter().map(|c| c.raw.id).collect();
-    let states = match db.list_user_book_states(&book_ids).await {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!(error = %e, "merge state read failed");
-            return internal_error();
-        }
-    };
-    let mut winners: Vec<(i64, i64)> = Vec::new();
+    match crate::merge_exec::run_merge(
+        db,
+        ctx.user_id,
+        ctx.is_admin(),
+        &req.book_uuids,
+        req.into.as_deref(),
+    )
+    .await
     {
-        let mut by_user: std::collections::HashMap<i64, lgl_storage::UserBookStateRow> =
-            std::collections::HashMap::new();
-        for state in states {
-            match by_user.get(&state.user_id) {
-                None => {
-                    by_user.insert(state.user_id, state);
-                }
-                Some(current) => {
-                    let better = state.updated_at > current.updated_at
-                        || (state.updated_at == current.updated_at
-                            && state.book_id == cands[survivor_idx].raw.id
-                            && current.book_id != cands[survivor_idx].raw.id);
-                    if better {
-                        by_user.insert(state.user_id, state);
-                    }
-                }
-            }
-        }
-        for (user_id, state) in by_user {
-            if state.book_id != cands[survivor_idx].raw.id {
-                winners.push((user_id, state.book_id));
-            }
-        }
+        Ok(result) => Json(result).into_response(),
+        Err(resp) => resp,
     }
-    let loser_ids: Vec<i64> = cands
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != survivor_idx)
-        .map(|(_, c)| c.raw.id)
-        .collect();
-    let loser_uuids: Vec<String> = uuids
-        .iter()
-        .filter(|u| *u != &survivor_uuid)
-        .cloned()
-        .collect();
-    let resolved = lgl_storage::MergeResolved {
-        title,
-        title_sort,
-        series,
-        series_index,
-        publisher,
-        pubdate,
-        language,
-        description,
-        source_rating,
-        authors,
-        tags,
-        identifiers,
-        locked_json,
-    };
-    let mut tx = match db.transaction().await {
-        Ok(tx) => tx,
-        Err(e) => {
-            tracing::warn!(error = %e, "merge transaction failed");
-            return internal_error();
-        }
-    };
-    if let Err(e) = tx
-        .merge_books(
-            cands[survivor_idx].raw.id,
-            &loser_ids,
-            &loser_uuids,
-            &resolved,
-            &winners,
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "merge failed");
-        return internal_error();
-    }
-    let payload = serde_json::json!({
-        "survivor_uuid": survivor_uuid,
-        "merged_from": loser_uuids,
-        "by_user_id": ctx.user_id,
-    })
-    .to_string();
-    if let Err(e) = tx.outbox_emit("book.merged", &payload).await {
-        tracing::warn!(error = %e, "merge audit failed");
-        return internal_error();
-    }
-    if let Err(e) = tx.commit().await {
-        tracing::warn!(error = %e, "merge commit failed");
-        return internal_error();
-    }
-    Json(MergeResponse {
-        survivor_uuid,
-        merged_from: loser_uuids,
-    })
-    .into_response()
 }

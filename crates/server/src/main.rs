@@ -22,6 +22,7 @@ mod dto_reader;
 mod dto_scan;
 mod dto_search;
 mod dto_shelves;
+mod dto_suggestions;
 mod dto_tokens;
 mod dto_uploads;
 mod dto_users;
@@ -37,6 +38,7 @@ mod health;
 mod jobs;
 mod listings;
 mod merge;
+mod merge_exec;
 mod merge_load;
 mod merge_relations;
 mod merge_resolve;
@@ -56,6 +58,7 @@ mod shelf_books;
 mod shelves;
 mod split;
 mod state;
+mod suggestions;
 mod tokens;
 mod transfer;
 mod upload_import;
@@ -161,6 +164,8 @@ mod contract_spec_tests;
 #[cfg(test)]
 mod contract_split_tests;
 #[cfg(test)]
+mod contract_suggestions_tests;
+#[cfg(test)]
 mod contract_tokens_tests;
 #[cfg(test)]
 mod contract_uploads_tests;
@@ -220,6 +225,8 @@ mod split_tests;
 mod sse_caps_tests;
 #[cfg(test)]
 mod sse_tests;
+#[cfg(test)]
+mod suggestions_tests;
 #[cfg(test)]
 mod tokens_tests;
 #[cfg(test)]

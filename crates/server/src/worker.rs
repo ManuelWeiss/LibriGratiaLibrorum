@@ -1,5 +1,5 @@
 //! Server background worker: `scan_collection` + `reindex` +
-//! `move_files`.
+//! `move_files` + `suggest_merges`.
 //!
 //! The scan + reindex handler mirrors
 //! `crates/cli/src/backend.rs` `CliHandler::handle` (same payload
@@ -93,6 +93,15 @@ impl JobHandler for ServerHandler {
                 Ok(JobOutcome::Done)
             }
             "move_files" => crate::physical::run_move_files_job(&self.db, &job.payload_json).await,
+            "suggest_merges" => {
+                let count = self
+                    .db
+                    .generate_merge_suggestions()
+                    .await
+                    .map_err(|e| HandlerError::retry(e.to_string()))?;
+                tracing::info!(groups = count, "suggestion generation");
+                Ok(JobOutcome::Done)
+            }
             other => Err(HandlerError::permanent(format!(
                 "unsupported kind: {other}"
             ))),
@@ -128,6 +137,7 @@ pub(crate) fn spawn_worker(
                 "scan_collection".to_string(),
                 "reindex".to_string(),
                 "move_files".to_string(),
+                "suggest_merges".to_string(),
             ],
             LEASE_SECS,
             handler,
