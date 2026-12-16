@@ -6,7 +6,7 @@ retention, SSE caps + visibility + live views, Playwright e2e suite, plus the
 first Phase 4 feature: EgressGuard + Open Library metadata provider with
 match-and-merge UI).
 All code is clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 425 workspace tests passing plus 31 Playwright e2e specs
+fmt-clean, with 425 workspace tests passing plus 33 Playwright e2e specs
 (verified 2026-12-16: `cargo test --workspace`, `cargo clippy --workspace
 --all-targets -- -D warnings`, `cargo fmt --check`, `npx playwright test`,
 `jscpd`, and a Schemathesis API-fuzz run of ~6.5k cases against the live
@@ -2513,3 +2513,46 @@ Next slice: stateful Schemathesis (links between
 create-then-use operations) and periodic nightly fuzz CI
 (workflow + corpus persistence). Phase 5 (WASM plugins / OIDC /
 Postgres) follows.
+
+## Phase 4 — Group-by-author grid view (landed, `opencode/group-by-author-1`)
+
+Library layout gains a third mode next to Grid/List ("By author"):
+one row per author (alphabetical; books by title within the row),
+each row a sticky author header button leading a horizontally
+scrollable strip (`scroll-snap` per card) of the unchanged `bookCard`
+components, so bulk checkboxes, title clicks, and SSE repaint keep
+working. Client-side grouping over the current page's retained
+items (≤ 50, documented page-scope v1); a multi-author book appears
+in EACH author's row; author-less books land in a trailing "Unknown
+author" group. Header click sets the library query to the author
+name (FTS approximate match, documented in `pickAuthor`) and shows
+the plain grid with a "Viewing books by X" banner whose
+"← All authors" button restores the grouped/unfiltered state. New
+CSS: `.author-groups`, `.author-group-row`, `.author-header`
+(focus-visible ring), `.author-strip`, `.author-banner` (class names
+avoid the edit-form authors widget's `.author-rows`/`.author-row`).
+
+### Verification
+
+- 425 workspace tests passing (api 2, auth 7, calibre 10, cli 8,
+  collfs 15, core 2, formats 42, jobs 4, scanner 35, server 275,
+  storage 25 — no Rust changes in this slice). `cargo
+  clippy --workspace --all-targets -D warnings` clean, `cargo
+  fmt --check` clean, `jscpd` green (110 clones / 2.63%, exit 0).
+  `npm run typecheck` + `npm run build` green (Node v22.24.0 on
+  this box, not v26 — same as the e2e README notes).
+- Playwright `library-grouped.spec.ts` 2/2 (rows ≥2, the seeded
+  same-author pair in one row of 2; header opens the filtered
+  plain grid of 2 with the banner; back restores the grouped view;
+  multi-author book in both rows; author-less book in Unknown);
+  full suite 33/33 green. Screenshot: `/tmp/group-by-author.png`.
+- File-size notes: `frontend/src/views/library.ts` 999 (holds
+  `renderLibrary` — mode state, bulk bar, both list/search branches;
+  the new pure grouping helpers `bookAuthors`/`groupByAuthor` went
+  module-level; extracting the grouped view would split the shared
+  selection/panel closures, so it stays whole); `style.css` 609
+  (one design system + one rule group per feature area).
+
+Next slice: grouped view over the full filtered set (not just the
+current page) and the reader/OPDS surfaces for
+multi-author display names.
