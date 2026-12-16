@@ -503,23 +503,35 @@ Decide and test each (defaults proposed — §13 gates):
 
 ## 12. Phase 4 — Reader & v1 features
 
-1. **Reader with isolated origin** `[Review §4.4]`: configure `reader_base_url`
+As-built (2026-12-16, subject to STATUS.md for detail and counts):
+1. **Reader with isolated origin** `[Review §4.4]` — LANDED
+   (`opencode/reader-1`, `reader-2`): configure `reader_base_url`
    (separate host, no app cookies, no privileged API). epub.js runs there; app origin
    embeds it in a sandboxed iframe with minimal flags. External resources in EPUBs:
    denied by default (CSP `img-src/media-src/font-src` self-only on reader origin);
    scripts in EPUB content: stripped/blocked — reader must work without them.
    Dev fallback (same-origin) prints a warning and is never the shipped default.
 2. OPDS 1.2 (token + Basic), same policy layer. Shelves/progress sync (KOReader/Kobo
-   later — API-compatible), per-user rating UI.
+   later — API-compatible), per-user rating UI. LANDED in stages: OPDS audit
+   (`opencode/opds-1`), progress/rating sync (`opencode/progress-1`),
+   live shelf topics (`opencode/shelf-sse-1`), KOReader/Kobo-compatible
+   progress + rating sync.
 3. Metadata providers via `EgressGuard` (SSRF-safe fetch, size/time caps), match-and-merge UI.
+   PARTIAL: EgressGuard + Open Library provider + match UI landed; remaining
+   providers (Hardcover, ISBNDB, Google) outstanding.
 4. Identifier/title-author merge suggestions queue (suggest-only, as Draft v2).
+   LANDED (`opencode/suggest-1`).
 5. Managed-collection uploads + watched import folder (quarantine flow §11).
+   LANDED (`opencode/upload-1`).
 6. SSE realtime (filtered per §7) fed from outbox; webhooks (HMAC-signed, retried
    via jobs, `EgressGuard` on every delivery incl. redirect re-validation).
+   SSE LANDED (caps, visibility, live views, shelf topics); webhooks ON ICE.
 7. MOBI/AZW3: download-only in reader; on-demand epub conversion = later plugin.
+   Still deferred (plugin).
 8. Optional subprocess parser isolation: promote `formats` behind the
    `parse-worker` process (rlimits: CPU/mem/time, no network, read-only input fd)
    if fuzzing/field experience warrants — interface already allows it.
+   Deferred (no fuzzing/field evidence yet).
 
 ## Phase 5 — Extensibility
 
@@ -544,6 +556,11 @@ Decide and test each (defaults proposed — §13 gates):
   survives moves, no phantom missing on incomplete scans.
 - Fuzz: OPF/XML, zip entries, EXTH, **path normalisation, archive entry handling,
   metadata normalisation, API deserialisation, search queries, plugin manifests**.
+  As built (2026-12-16): format/scanner proptest + hostile-input gate done;
+  HTTP-level API fuzzing via Schemathesis against the live server
+  (`fuzz/http/`, ~6.5k cases, seed 42) plus libFuzzer `epub`/`mobi` targets
+  (`fuzz/`) — both built and smoke-green; stateful (create-then-use) fuzz and
+  periodic nightly CI still outstanding (§14 gate 8).
 - Unicode normalisation/collision unit tests; sort-key tests.
 
 ### 13.2 Integration — authorisation matrix (systematic)
@@ -601,6 +618,15 @@ synthetic collection perf baseline (first scan, rescan, search latency) tracked 
    reverse proxies; bare-metal single-port installs get the degraded same-origin
    sandbox with an explicit warning (never `allow-scripts`+`allow-same-origin`
    unrestricted on app origin).
+8. **OpenAPI canonical spec + API fuzzing policy** — **Decided (2026-12-16):**
+   `docs/openapi.json` (auto-exported from utoipa annotations via
+   `LGL_WRITE_SPEC=1 cargo test -p lgl-server spec_export`) is the checked-in
+   source of truth for SDK generation and Schemathesis; CI fails on drift.
+   Schemathesis runs against the live server with fixed seed; triaged
+   allowances (400/422 plan boundaries) live in `fuzz/http/schemathesis.toml`
+   and replay corpus pins `contract_schemathesis_tests.rs`. libFuzzer targets
+   (`fuzz/`) are smoke-run locally; **nightly fuzz CI wiring is deferred** to a
+   later slice (workflow change + corpus persistence).
 
 ---
 
@@ -612,9 +638,14 @@ synthetic collection perf baseline (first scan, rescan, search latency) tracked 
 | 1 Secure foundation | `collfs`, EPUB limits/parser, scanner v1, CLI | Property + fuzz green; symlink/FIFO/unicode tests pass |
 | 2 Consistent backend | AuthZ service, sessions/tokens, jobs+leases, outbox, FTS reconcile, **Calibre importer**, **sharing service + move/copy jobs** | AuthZ matrix + fault-injection green |
 | 3 Usable app | REST/OpenAPI, UI (Share dialog, move-between-collections), Docker, backup/restore | HTTP-layer matrix green; client compiles; restore drill |
-| 4 Reader & v1 | Isolated-origin reader, OPDS, providers, webhooks, uploads | Reader-origin isolation tests; SSRF suite green |
+| 4 Reader & v1 | Isolated-origin reader, OPDS, providers, webhooks, uploads | Reader-origin isolation tests; SSRF suite green (as built 2026-12-16: reader/OPDS/uploads/suggestions/SSE landed; remaining providers + webhooks outstanding — see §12) |
 | 5 Extensibility | WASM plugins, OIDC, Postgres/S3 (each gated) | Capability tests; per-feature security review |
 
 *Merged from Draft v2 + Critical Design Review. The review's three non-negotiables —
 formal security model, formal consistency model, security-focused test plan — are
 Phases 0/6/12 of this plan, i.e. deliverables, not implementation details.*
+
+Aside on scope control: as of 2026-12-16, the feature queue is
+Phase-4 remaining (remaining metadata providers, webhooks, MOBI/AZW3 conversion,
+stateful Schemathesis + nightly fuzz CI) ahead of Phase 5; no competitor-format
+expansions (comics/PDF/audiobooks/send-to-device) are in this plan yet.

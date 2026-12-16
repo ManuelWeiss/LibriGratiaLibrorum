@@ -6,11 +6,11 @@ retention, SSE caps + visibility + live views, Playwright e2e suite, plus the
 first Phase 4 feature: EgressGuard + Open Library metadata provider with
 match-and-merge UI).
 All code is clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 337 workspace tests passing plus 15 Playwright e2e specs
-(verified 2026-12-14: `cargo test --workspace`, `cargo clippy --workspace
+fmt-clean, with 425 workspace tests passing plus 30 Playwright e2e specs
+(verified 2026-12-16: `cargo test --workspace`, `cargo clippy --workspace
 --all-targets -- -D warnings`, `cargo fmt --check`, `npx playwright test`,
-plus live browser verification of every UI slice and a live Open Library
-query — details below).
+`jscpd`, and a Schemathesis API-fuzz run of ~6.5k cases against the live
+server — details below).
 
 ## Phase 0 — Foundations (done)
 
@@ -1435,17 +1435,26 @@ collections management) per the reordered queue above.
   without reload). First live event delivery in app history.
 - 298/0 + 11 e2e at merge.
 
-## Next — consolidated (2026-12-14)
+## Next — consolidated (2026-12-16, supersedes 2026-12-14)
 
-Done since the P1 note: P2, rescan, MOBI fix, fuzz program, admin UI
-(users/sessions/jobs/collections), edit UI + null-clear, move/copy +
-UI, outbox retention, UI e2e, SSE caps/visibility/consume, EgressGuard,
-Open Library provider + match-and-merge UI.
-Outstanding: initiator-scoped job reads (`initiator_user_id`
-migration), server-emitted shelf topics (remote filing still needs
-manual refresh), Phase 4 remaining (isolated-origin reader, OPDS audit,
-uploads + watched folder, merge-suggestion queue, webhooks on ice,
-additional providers), Phase 5 plugins/OIDC/Postgres
+Done since the 2026-12-14 note: initiator-scoped job reads
+(`initiator_user_id` migration, `opencode/jobs-initiator-1`),
+server-emitted shelf topics (`opencode/shelf-sse-1`), isolated-origin
+reader (`reader-1`/`reader-2`), OPDS audit (`opencode/opds-1`),
+uploads + watched folder (`opencode/upload-1`), merge-suggestion queue
+(`opencode/suggest-1`), OpenAPI closed loop — checked-in canonical
+`docs/openapi.json`, full 3.1 validity, router→spec coverage, CI drift
+job (`opencode/openapi-spec-1` + the CI-drift job commit `27c3084`), Schemathesis API
+fuzzing + libFuzzer groundwork (`opencode/schemathesis-1`).
+Workspace total **425 tests, 0 failures** (server 275) + **30/30**
+Playwright green; main as of `adf72e1`.
+Outstanding: stateful Schemathesis (create-then-use links so the
+200-paths fuzz currently 404-heavy), periodic nightly fuzz CI (workflow
++ corpus persistence — smoke commands in `fuzz/README.md`),
+Phase 4 remaining (remaining metadata providers Hardcover/ISBNDB/Google,
+webhooks on ice, MOBI/AZW3 on-demand conversion as a later plugin,
+subprocess parser isolation deferred until fuzzing/field experience
+warrants), Phase 5 plugins/OIDC/Postgres
 (see implementation-plan §§12–15).
 
 ## EgressGuard (2026-12-14, `opencode/egress-1`)
