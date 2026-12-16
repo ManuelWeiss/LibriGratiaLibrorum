@@ -46,3 +46,11 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           log-level: warn
+
+  openapi-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - run: LGL_WRITE_SPEC=1 LGL_SPEC_OUT="$RUNNER_TEMP/openapi.json" cargo test -p lgl-server spec_export --locked
+      - run: diff -u docs/openapi.json "$RUNNER_TEMP/openapi.json"
