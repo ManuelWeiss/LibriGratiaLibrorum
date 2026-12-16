@@ -2513,3 +2513,69 @@ Next slice: stateful Schemathesis (links between
 create-then-use operations) and periodic nightly fuzz CI
 (workflow + corpus persistence). Phase 5 (WASM plugins / OIDC /
 Postgres) follows.
+
+## Phase 3 — MOBI/AZW3 (KF8) title/author soup fix (`opencode/mobi-azw3-fix`)
+
+User-reported AZW3 ("The Accomplice (Theodore Boone, n. 7) by John
+Grisham.azw3") imported with title/author `DH�n` — PalmDOC-header
+bytes (`44 48 00 00 00 06 6e 82`) read as the record title. The
+slice hypothesis was a +16 KF8 shift of title/language/EXTH-flag
+offsets vs classic MOBI. **The probe disproved that hypothesis
+(no offset change shipped):** on the real file
+(`MOBI` version 8, `header_len` 264 `0x108`, encoding 65001)
+the record-0-relative fields at `0x54/0x58/0x5C/0x80` already
+resolve to the real metadata — `(1476, 31)` = "Theodore Boone -
+The Accomplice", language 9, EXTH flags `0x50`; the
+MOBI-relative trap pair at `+0x10` is `(0, 8, 120, 0)`, which
+applied record-0-relative gives exactly `DH�n`. Spec ground
+truth agrees (MobileRead/KF8 readers: "Full Name Offset" at
+record-0 `0x54`, "Offset … inside record 0"; EXTH flags `0x80`).
+Shifting KF8 reads +16 would have *created* the reported
+symptom. What was real: any extracted soup field survived
+`clean_text_field` and was stored as truthy title/author, with
+no filename fallback unless the field was wholly `None`.
+
+| Surface | Behaviour |
+|---|---|
+| `formats` (`lib.rs`) | New `is_garbage_field` binary-decode soup detector (single shared rule, next to `clean_text_field`): any U+FFFD with ≥30% replacement ratio, or any U+FFFD in a ≤4-char field (`DH�n`: 1/4). Clean titles/authors incl. legitimately short ones ("It") never flagged; one stray � in a long title is not soup |
+| `formats` (`mobi/parse.rs`) | **No offset change** (probe-verified correct already); new KF8 regression test mirroring the real file's header (version 8, `0x108`, obfuscated PDB name, record-0-relative fields, EXTH 100/101/503/524) in `mobi_tests.rs` |
+| `scanner` (`books.rs`) | `book_title` shared by create + refresh: extracted title wins unless missing/soup, then filename fallback (`filename_title`: stem, `_`/`-` → space, whitespace collapsed, single `clean_text_field` rule). `link_metadata` drops soup creators, never stores them |
+| `scanner` classification | Unchanged (`detect_format`: magic wins, single `Format` per file — `.azw3` + MOBI magic → `azw3`, `.mobi` + MOBI magic → `mobi`; `scan_commit` EPUB > MOBI > AZW3 preference untouched), now pinned by a twin-file test |
+
+### Verification
+
+- 429 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 44 (42 + `is_garbage_field…`
+  + `kf8_record_relative_offsets_and_exth`), jobs 4, scanner 37
+  (35 + soup-fallback + classification tests), server 275, storage
+  25; zero clippy warnings, fmt clean. One existing test updated to
+  the specified fallback behaviour (`no-metadata` → `no metadata`).
+- `jscpd crates frontend/src --min-lines 10 --min-tokens 50
+  --threshold 5`: exit 0 (total ~2.7%, rust ~2.6%).
+- Live proof (CLI `collection-add`/`scan` against a temp
+  collection holding the user's file under its original name):
+  `scan live: Completed gen=1 added=1 …`; `books` row =
+  `Theodore Boone: The Accomplice: Theodore Boone 7 | en`
+  (the real EXTH 503 title; the record title
+  "Theodore Boone - The Accomplice" is what the header fields
+  resolve to when EXTH is absent); author row = `Grisham, John`;
+  `book_files` = `…/The Accomplice (Theodore Boone, n. 7) by John
+  Grisham.azw3 | azw3 | present` (one row, single format);
+  `SELECT title FROM books WHERE title LIKE '%�%'` → no rows;
+  rescan `added=0 updated=0 moved=0 missing=0` (no flip-flop).
+  No description was extracted because the file carries no EXTH
+  103 record (verified in the header dump) — nothing to invent.
+- PDB fallback keeps working: a no-EXTH KF8 file falls back to the
+  record-0-relative record title; the obfuscated PDB name is only
+  used when the record title is missing.
+- File-size notes: `scanner_hostile_tests.rs` grew past 400 lines
+  (test corpus for hostile filesystem + format behaviour, one
+  responsibility — kept whole per the guideline); no production
+  file over ~250 lines. The user's 1MB book was never committed;
+  fixtures are synthetic byte arrays only.
+
+Next slice: dual-format (KF7 + KF8 boundary at EXTH 121) metadata
+— record-0-only parsing is correct for standalone AZW3 but
+ignores the KF8 section's own header in dual-format files. Then
+stateful Schemathesis + nightly fuzz CI (workflow + corpus
+persistence). Phase 5 follows.
