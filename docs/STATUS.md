@@ -6,7 +6,7 @@ retention, SSE caps + visibility + live views, Playwright e2e suite, plus the
 first Phase 4 feature: EgressGuard + Open Library metadata provider with
 match-and-merge UI).
 All code is clippy-clean under `-D warnings` (zero warnings),
-fmt-clean, with 425 workspace tests passing plus 30 Playwright e2e specs
+fmt-clean, with 425 workspace tests passing plus 31 Playwright e2e specs
 (verified 2026-12-16: `cargo test --workspace`, `cargo clippy --workspace
 --all-targets -- -D warnings`, `cargo fmt --check`, `npx playwright test`,
 `jscpd`, and a Schemathesis API-fuzz run of ~6.5k cases against the live
