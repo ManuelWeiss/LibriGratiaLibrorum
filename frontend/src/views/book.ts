@@ -46,8 +46,18 @@ function textArea(value: string, rows: number, maxLength?: number): HTMLTextArea
   if (maxLength !== undefined) area.maxLength = maxLength;
   return area;
 }
-function labelled(text: string, control: HTMLElement): HTMLElement {
-  return h("div", {}, h("label", {}, `${text} `, control));
+/**
+ * One stacked form row: the label sits above its control in a
+ * `.field-row` cell of the form's `.field-grid` (see `style.css`).
+ */
+function fieldRow(label: string, controlId: string, control: HTMLElement): HTMLElement {
+  control.id = controlId;
+  return h(
+    "div",
+    { class: "field-row" },
+    h("label", { class: "field-label", for: controlId }, label),
+    control,
+  );
 }
 /**
  * One nullable-string patch slot: `undefined` = unchanged (key
@@ -342,10 +352,54 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     const titleInput = textInput("text", detail.title, EDIT_FIELD_MAX);
     titleInput.required = true;
     // Stored authors arrive as the legacy ", "-joined string, shown
-    // verbatim (it cannot be split back reliably); editing replaces
-    // the list with one author per line. Leaving it untouched omits
-    // `authors` from the patch.
-    const authorsInput = textArea(detail.authors ?? "", 3);
+    // verbatim in the first row (it cannot be split back reliably);
+    // each row is one author and "+ Add additional author(s)"
+    // reveals another. Leaving every row untouched omits `authors`
+    // from the patch; clearing every row sends [] (server: empty
+    // list clears).
+    const originalAuthors = detail.authors ?? "";
+    interface AuthorRow {
+      input: HTMLInputElement;
+      removeBtn: HTMLButtonElement | null;
+      el: HTMLElement;
+    }
+    const authorRows: AuthorRow[] = [];
+    const authorsBox = h("div", { class: "author-rows" });
+    const renumberAuthors = (): void => {
+      authorRows.forEach((row, index) => {
+        row.input.setAttribute("aria-label", `Author ${index + 1}`);
+        if (row.removeBtn) row.removeBtn.setAttribute("aria-label", `Remove author ${index + 1}`);
+      });
+    };
+    const addAuthorBtn = h("button", { type: "button", class: "btn" }, "+ Add additional author(s)");
+    const spawnAuthorRow = (value: string): void => {
+      const input = textInput("text", value, EDIT_FIELD_MAX);
+      const row: AuthorRow = { input, removeBtn: null, el: h("div", { class: "author-row" }) };
+      // Only extra rows get a Remove control: one row always remains.
+      if (authorRows.length > 0) {
+        const removeBtn = h("button", { type: "button", class: "btn btn-danger" }, "×");
+        removeBtn.setAttribute("aria-label", `Remove author ${authorRows.length + 1}`);
+        removeBtn.addEventListener("click", () => {
+          const at = authorRows.indexOf(row);
+          if (at < 0) return;
+          authorRows.splice(at, 1);
+          row.el.remove();
+          renumberAuthors();
+        });
+        row.removeBtn = removeBtn;
+        row.el.append(input, removeBtn);
+      } else {
+        row.el.append(input);
+      }
+      authorRows.push(row);
+      authorsBox.append(row.el);
+      renumberAuthors();
+    };
+    spawnAuthorRow(originalAuthors);
+    addAuthorBtn.addEventListener("click", () => {
+      spawnAuthorRow("");
+      authorRows[authorRows.length - 1].input.focus();
+    });
     const publisherInput = textInput("text", detail.publisher ?? "", EDIT_FIELD_MAX);
     const pubdateInput = textInput("text", detail.pubdate ?? "", EDIT_FIELD_MAX);
     const languageInput = textInput("text", detail.language ?? "", EDIT_FIELD_MAX);
@@ -363,27 +417,39 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     const tagsInput = textInput("text", detail.tags.join(", "));
     const saveBtn = h("button", { type: "submit", class: "btn btn-primary" }, "Save changes");
     const controls: Array<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement> = [
-      titleInput, authorsInput, publisherInput, pubdateInput, languageInput,
+      titleInput, publisherInput, pubdateInput, languageInput,
       ratingInput, seriesInput, seriesIndexInput, descriptionInput, tagsInput, saveBtn,
     ];
+    const authorsField = h(
+      "div",
+      { class: "field-row" },
+      h("span", { class: "field-label" }, "Authors"),
+      authorsBox,
+      h("div", { class: "field-actions" }, addAuthorBtn),
+    );
     const form = h(
       "form",
-      {},
-      labelled("Title", titleInput),
-      labelled("Authors (one per line)", authorsInput),
-      labelled("Publisher", publisherInput),
-      labelled("Published", pubdateInput),
-      labelled("Language", languageInput),
-      labelled(`Rating (${EDIT_RATING_MIN}–${EDIT_RATING_MAX})`, ratingInput),
-      labelled("Series", seriesInput),
-      labelled("Series index", seriesIndexInput),
-      labelled("Description", descriptionInput),
-      labelled("Tags (comma-separated)", tagsInput),
-      saveBtn,
+      { class: "field-grid" },
+      fieldRow("Title", "edit-title", titleInput),
+      authorsField,
+      fieldRow("Publisher", "edit-publisher", publisherInput),
+      fieldRow("Published", "edit-pubdate", pubdateInput),
+      fieldRow("Language", "edit-language", languageInput),
+      fieldRow(`Rating (${EDIT_RATING_MIN}–${EDIT_RATING_MAX})`, "edit-rating", ratingInput),
+      fieldRow("Series", "edit-series", seriesInput),
+      fieldRow("Series index", "edit-series-index", seriesIndexInput),
+      fieldRow("Description", "edit-description", descriptionInput),
+      fieldRow("Tags (comma-separated)", "edit-tags", tagsInput),
+      h("div", { class: "field-actions" }, saveBtn),
       editStatus,
     );
     const setSaving = (saving: boolean): void => {
       for (const control of controls) control.disabled = saving;
+      for (const row of authorRows) {
+        row.input.disabled = saving;
+        if (row.removeBtn) row.removeBtn.disabled = saving;
+      }
+      addAuthorBtn.disabled = saving;
     };
 
     form.addEventListener("submit", (event) => {
@@ -446,8 +512,13 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
           }
           patch.description = description;
         }
-        if (authorsInput.value !== (detail.authors ?? "")) {
-          const authors = splitList(authorsInput.value, "\n");
+        // Byte-compatible with the old textarea: the trimmed,
+        // non-empty rows joined by "\n" reproduce its string, so an
+        // untouched widget compares equal to the stored string and
+        // omits `authors`; a changed set sends the list and
+        // all-empty sends [] (clears).
+        const authors = authorRows.map((row) => row.input.value.trim()).filter((name) => name !== "");
+        if (authors.join("\n") !== originalAuthors) {
           if (relationTooLarge(authors)) {
             fail(`At most ${EDIT_RELATION_MAX_ENTRIES} authors, each at most ${EDIT_FIELD_MAX} characters.`);
             return;
