@@ -1,8 +1,33 @@
 use crate::classify::{ParsedFile, file_basename, stem_of};
 use crate::types::{ScanError, ScanOptions, ScanReport};
-use lgl_formats::{RawMetadata, clean_text_field, sort_key};
+use lgl_formats::{RawMetadata, clean_text_field, is_garbage_field, sort_key};
 use lgl_storage::Tx;
 use std::path::Path;
+
+/// Filename-derived title fallback: stem with `_`/`-` separators
+/// rendered as spaces, then the single `clean_text_field` rule
+/// (blank/whitespace/control-only stems become missing, embedded
+/// controls stripped, overlong stems truncated).
+pub(crate) fn filename_title(raw: &str, max_field_len: usize) -> String {
+    let stem = stem_of(file_basename(raw));
+    let spaced: String = stem
+        .chars()
+        .map(|c| if c == '_' || c == '-' { ' ' } else { c })
+        .collect();
+    let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    clean_text_field(&collapsed, max_field_len).unwrap_or_default()
+}
+
+/// Book title for storage: extracted metadata wins unless it is
+/// missing or binary-decode soup (see `is_garbage_field`); soup falls
+/// back to the filename so an import never stores replacement-char
+/// soup as a title.
+pub(crate) fn book_title(md_title: &Option<String>, raw: &str, max_field_len: usize) -> String {
+    match md_title {
+        Some(t) if !is_garbage_field(t) => t.clone(),
+        _ => filename_title(raw, max_field_len),
+    }
+}
 
 /// Minimal event payload: globally unique file id plus its book.
 /// Subscribers resolve collections through the file row.
@@ -17,6 +42,10 @@ pub(crate) async fn link_metadata(
 ) -> Result<(), ScanError> {
     for (pos, creator) in md.creators.iter().enumerate() {
         if creator.trim().is_empty() {
+            continue;
+        }
+        // Binary-decode soup authors are dropped, never stored.
+        if is_garbage_field(creator) {
             continue;
         }
         let aid = tx.ensure_author(creator.trim()).await?;
@@ -70,17 +99,13 @@ pub(crate) async fn create_book_with_files(
     rep: &mut ScanReport,
 ) -> Result<i64, ScanError> {
     let best = &files[0];
-    // Filename fallback reuses the single `clean_text_field` helper:
-    // blank/whitespace-only/control-only stems become missing (""),
-    // embedded controls are stripped, overlong stems truncated.
-    // Never store a hostile stem as truthy title text.
-    let title = best.metadata.title.clone().unwrap_or_else(|| {
-        clean_text_field(
-            stem_of(file_basename(&best.raw)),
-            opts.parse_limits.max_field_len,
-        )
-        .unwrap_or_default()
-    });
+    // Filename fallback (missing or soup title) is shared with
+    // `refresh_changed` via `book_title`.
+    let title = book_title(
+        &best.metadata.title,
+        &best.raw,
+        opts.parse_limits.max_field_len,
+    );
     let book = tx
         .insert_book(
             &title,

@@ -99,6 +99,87 @@ fn wimpy_like_record_relative_offsets_and_exth() {
     assert_eq!(md.language.as_deref(), Some("en"));
 }
 
+/// KF8 (AZW3) record-0 layout, mirrored from the real "Theodore Boone -
+/// The Accomplice" file: MOBI version 8, header_len 0x108 (not classic
+/// 0xE8), obfuscated PDB name, record title/language/EXTH-flag fields
+/// all record-0-relative at 0x54/0x58/0x5C/0x80, EXTH right after the
+/// MOBI header. KF8 does NOT shift these fields +16 — reading them at
+/// record-0+0x64 (the MOBI-relative trap pair (0,8)) yields PalmDOC
+/// header bytes ("DH�n"), not metadata.
+fn kf8_like_bytes() -> Vec<u8> {
+    let mut b = vec![0u8; 800];
+    let name = b"CR!Z0JCWDD9YX5B35T2C6T3G65KYAA0";
+    b[0..name.len()].copy_from_slice(name);
+    b[60..64].copy_from_slice(b"BOOK");
+    b[64..68].copy_from_slice(b"MOBI");
+    put_u16(&mut b, 76, 1);
+    put_u32(&mut b, 78, 100);
+    let r = 100;
+    put_u16(&mut b, r, 17480); // PalmDOC HUFF/CDIC compression
+    put_u16(&mut b, r + 12, 0);
+    b[r + 16..r + 20].copy_from_slice(b"MOBI");
+    let m = r + 16;
+    put_u32(&mut b, m + 4, 0x108); // KF8 header length
+    put_u32(&mut b, m + 8, 2);
+    put_u32(&mut b, m + 12, 65001);
+    put_u32(&mut b, m + 20, 8); // MOBI version 8 = KF8
+    let title = b"Theodore Boone - The Accomplice";
+    let recs: &[&[u8]] = &[
+        b"Grisham, John",
+        b"Hodder & Stoughton",
+        b"Theodore Boone: The Accomplice: Theodore Boone 7",
+        b"en",
+    ];
+    let types = [100u32, 101, 503, 524];
+    let hlen = 12 + recs.iter().map(|d| 8 + d.len()).sum::<usize>();
+    let e = m + 0x108;
+    let tpos = e + hlen;
+    b[tpos..tpos + title.len()].copy_from_slice(title);
+    // Record-0-relative title/language/EXTH-flag fields.
+    put_u32(&mut b, r + 0x54, (tpos - r) as u32);
+    put_u32(&mut b, r + 0x58, title.len() as u32);
+    put_u32(&mut b, r + 0x5C, 9); // English
+    put_u32(&mut b, r + 0x80, 0x50); // EXTH present (bit 0x40)
+    b[e..e + 4].copy_from_slice(b"EXTH");
+    put_u32(&mut b, e + 4, hlen as u32);
+    put_u32(&mut b, e + 8, recs.len() as u32);
+    let mut cur = e + 12;
+    for (t, d) in types.iter().zip(recs.iter()) {
+        put_u32(&mut b, cur, *t);
+        put_u32(&mut b, cur + 4, (8 + d.len()) as u32);
+        b[cur + 8..cur + 8 + d.len()].copy_from_slice(d);
+        cur += 8 + d.len();
+    }
+    b
+}
+
+#[test]
+fn kf8_record_relative_offsets_and_exth() {
+    let h = MobiHandler::new(ParseLimits::default());
+    let bytes = kf8_like_bytes();
+    let mut cur = Cursor::new(&bytes);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    // EXTH 503 wins over the record title; author/publisher from
+    // EXTH 100/101; language from EXTH 524 (header language 9 agrees).
+    assert_eq!(
+        md.title.as_deref(),
+        Some("Theodore Boone: The Accomplice: Theodore Boone 7")
+    );
+    assert_eq!(md.creators, vec!["Grisham, John".to_string()]);
+    assert_eq!(md.publisher.as_deref(), Some("Hodder & Stoughton"));
+    assert_eq!(md.language.as_deref(), Some("en"));
+    // Without EXTH, the record-0-relative record title is used and
+    // the PDB fallback ("CR!Z0JCW...") is only used when the record
+    // title is missing.
+    let mut no_exth = kf8_like_bytes();
+    put_u32(&mut no_exth, 100 + 0x80, 0);
+    let mut cur = Cursor::new(&no_exth);
+    let md = h.extract_metadata(&mut cur).unwrap();
+    assert_eq!(md.title.as_deref(), Some("Theodore Boone - The Accomplice"));
+    assert_eq!(md.language.as_deref(), Some("en"));
+    assert!(md.creators.is_empty());
+}
+
 #[test]
 fn blank_and_control_only_fields_normalize_to_missing() {
     let h = MobiHandler::new(ParseLimits::default());
