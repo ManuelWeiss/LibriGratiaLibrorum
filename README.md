@@ -65,6 +65,22 @@ Highlights of the design:
 - **Durable consistency** — transactional outbox, leased persistent jobs,
   scan generations; only a fully completed scan may mark files missing.
 
+## OpenAPI spec
+
+The canonical OpenAPI 3.1 export lives at [`docs/openapi.json`](docs/openapi.json)
+(the same document served live at `GET /openapi.json`, pretty-printed with
+sorted keys). It is the source of truth for SDK/client generation and for
+Schemathesis — never hand-edit it. After changing any `#[utoipa::path]`
+annotation, DTO, or route, regenerate it with:
+
+```sh
+LGL_WRITE_SPEC=1 cargo test -p lgl-server spec_export
+```
+
+CI fails on drift (`docs/openapi.json` must already equal the regenerated
+bytes), and the contract suite validates the document against the OpenAPI
+3.1 schema and asserts every router operation is documented.
+
 ## Status
 
 Planning / Phase 0. See [`docs/implementation-plan.md`](docs/implementation-plan.md)

@@ -122,6 +122,8 @@ mod contract_edit_tests;
 #[cfg(test)]
 mod contract_events_tests;
 #[cfg(test)]
+mod contract_export_tests;
+#[cfg(test)]
 mod contract_files_tests;
 #[cfg(test)]
 mod contract_fixtures;

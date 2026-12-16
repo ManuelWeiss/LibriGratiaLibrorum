@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 
+use crate::app::route_paths;
 use crate::contract_client::*;
 use crate::contract_fixtures::*;
 use crate::contract_map::{CONTRACT_MAP, NONEXISTENT_UUID};
@@ -62,12 +63,20 @@ async fn spec_coverage_every_path_has_a_contract_test() {
     );
 }
 
-/// Concretize a spec path for live probing.
+/// Concretize a spec path for live probing: every `{placeholder}`
+/// segment is replaced (uuid-like with a nonexistent UUID, others
+/// with `1`); any non-slash segment matches the router template, so
+/// the probed URI always hits the intended route.
 fn concrete(spec_path: &str) -> String {
     spec_path
-        .replace("{uuid}", NONEXISTENT_UUID)
-        .replace("{book_uuid}", NONEXISTENT_UUID)
-        .replace("{file_id}", "1")
+        .split('/')
+        .map(|seg| match seg {
+            "{uuid}" | "{book_uuid}" => NONEXISTENT_UUID,
+            s if s.starts_with('{') && s.ends_with('}') => "1",
+            s => s,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[tokio::test]
@@ -118,4 +127,83 @@ async fn served_routes_match_spec_wrong_method_is_405() {
         content_type(&headers)
     );
     assert!(!body.is_empty());
+}
+
+#[test]
+fn spec_validates_against_openapi31_schema() {
+    let doc = spec_value();
+    assert!(
+        doc["openapi"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("3.1")),
+        "spec is OpenAPI 3.1, got {:?}",
+        doc["openapi"]
+    );
+    let validator = openapi31_validator();
+    let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+    assert!(
+        errors.is_empty(),
+        "ApiDoc must validate against the OpenAPI 3.1 schema: {errors:?}"
+    );
+    // Negative canary: the validator is not vacuous.
+    let invalid = serde_json::json!({"openapi": "3.1.0"});
+    assert!(
+        !validator.is_valid(&invalid),
+        "validator must reject a document missing info"
+    );
+}
+
+#[tokio::test]
+async fn router_routes_are_documented_in_spec() {
+    let (_dir, app) = temp_app();
+    let spec = served_spec(app.clone()).await;
+    let mut spec_ops: Vec<(String, String)> = Vec::new();
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for method in item.as_object().unwrap().keys() {
+            if ["get", "post", "put", "patch", "delete"].contains(&method.as_str()) {
+                spec_ops.push((method.clone(), path.clone()));
+            }
+        }
+    }
+    assert!(!spec_ops.is_empty(), "spec must list its operations");
+    let templates = route_paths();
+    assert!(!templates.is_empty(), "router table must list its paths");
+    // Discover served methods by probing: a served (method, path)
+    // answers anything but 405; an unserved method answers 405 from
+    // `method_not_allowed`. HEAD is ignored (auto-derived from GET,
+    // never declared separately in the spec).
+    let mut served_ops: Vec<(String, String)> = Vec::new();
+    for template in &templates {
+        let uri = concrete(template);
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            let (status, _, _) = send(app.clone(), method, &uri, None, None, None).await;
+            if status != StatusCode::METHOD_NOT_ALLOWED {
+                served_ops.push((method.to_lowercase(), template.to_string()));
+            }
+        }
+    }
+    // `/openapi.json` serves GET but cannot declare itself in `paths`.
+    // (The SPA fallback serves HTML for unmatched non-API paths and is
+    // not a route-table entry at all.)
+    served_ops.retain(|(_, path)| path != "/openapi.json");
+    let undocumented: Vec<String> = served_ops
+        .iter()
+        .filter(|op| !spec_ops.contains(op))
+        .map(|(m, p)| format!("{m} {p}"))
+        .collect();
+    assert!(
+        undocumented.is_empty(),
+        "router serves operations missing from the spec (add a utoipa \
+         annotation + ApiDoc paths entry): {undocumented:?}"
+    );
+    let unserved: Vec<String> = spec_ops
+        .iter()
+        .filter(|op| !served_ops.contains(op))
+        .map(|(m, p)| format!("{m} {p}"))
+        .collect();
+    assert!(
+        unserved.is_empty(),
+        "spec declares operations the router does not serve: {unserved:?}"
+    );
+    assert_eq!(served_ops.len(), spec_ops.len());
 }

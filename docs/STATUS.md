@@ -2299,3 +2299,112 @@ jobs."
   jobs). Outbox webhook delivery stays on ice (owner decision);
   `shelf.renamed` emits only when a shelf-rename endpoint lands.
   Phase 5 (WASM plugins / OIDC / Postgres) follows.
+
+## OpenAPI spec export + CI drift check + full 3.1 validity (`opencode/openapi-spec-1`)
+
+Closes the loop on the auto-generated spec. `docs/openapi.json`
+(5,217 lines, 167 KB; 48 paths, 55 operations, 56 schemas) is the
+checked-in canonical export of `ApiDoc::openapi()` — the same document
+served live at `GET /openapi.json` — rendered deterministically by
+`contract_spec::canonical_spec_json`: the parsed value is rebuilt with
+object keys sorted at every depth (explicit sort, so byte-stability
+holds even if a future `preserve_order` feature unification flips the
+`serde_json` map), pretty-printed, newline-terminated. It is the spec
+source of truth for SDK/client generation and for the Schemathesis
+slice — never hand-edit it (`docs/openapi.json` is pure JSON, so its
+canonical status lives in the root README + `contract_export_tests`
+header, and the `spec_export` drift assertion is the enforcement).
+Regeneration is one command:
+`LGL_WRITE_SPEC=1 cargo test -p lgl-server spec_export` (with
+`LGL_SPEC_OUT` redirecting the write, e.g. to a temp file for CI;
+without the flag the same test is the drift check — `cargo test`
+fails byte-for-byte on a stale file with a regenerate hint, printing
+only lengths, not the 167 KB documents). `app.rs` gained the
+authoritative `route_table()` (one line per route path, in the former
+registration order, the single source `build_router` loops over;
+`route_paths()` derives from it under `#[cfg(test)]`); the new
+`router_routes_are_documented_in_spec` derives its path set from
+`route_paths()` and probes the served methods (served = anything but
+405 from `method_not_allowed`) against `spec["paths"]` both ways, so a
+new unannotated endpoint fails instead of shipping undocumented.
+`GET /openapi.json` is the sole allowlisted served-but-undeclared
+operation (it cannot declare itself); the SPA fallback is not a table
+entry at all, and `HEAD` is ignored (auto-derived from `GET`, never
+declared separately). Validity is `spec_validates_against_openapi31_schema`:
+`ApiDoc::openapi()` validated offline against the vendored official
+`https://spec.openapis.org/oas/3.1/schema/2022-10-07` document
+(`crates/server/src/openapi31.schema.json`, 1,440 lines, `$id`
+asserted, sha256 `da01ba28…`; built with
+`jsonschema::draft202012::options().offline()` — its only metaschema
+dependency is draft 2020-12, embedded in `jsonschema`, so the suite
+runs under `--offline`), with an in-test negative canary pinning
+non-vacuity. CI gained an `openapi-drift` job (existing jobs
+untouched): `LGL_WRITE_SPEC=1 LGL_SPEC_OUT="$RUNNER_TEMP/openapi.json"
+cargo test -p lgl-server spec_export --locked`, then
+`diff -u docs/openapi.json "$RUNNER_TEMP/openapi.json"` — any drift
+fails the job. No handler/DTO behaviour changed: the router refactor
+is a mechanical chain→table move (same 49 paths, same order, same
+fallback/layers incl. the uploads-scoped `DefaultBodyLimit::disable()`),
+and the checked-in file is byte-identical to the regenerated one.
+
+### Verification
+
+- 407 tests passing (suite's own lines): api 2, auth 7, calibre 10,
+  cli 8, collfs 15, core 2, formats 42, jobs 4, scanner 35,
+  server 257 (254 existing + **3 new**: `spec_export`
+  (drift check / write-under-`LGL_WRITE_SPEC`), `spec_validates_against_openapi31_schema`
+  (full 3.1), `router_routes_are_documented_in_spec` (router→spec
+  coverage)), storage 25; prior 404/0 + 3. Zero clippy warnings
+  (`clippy --workspace --all-targets -- -D warnings`),
+  `cargo fmt --check` clean, `jscpd crates frontend/src
+  --min-lines 10 --min-tokens 50 --threshold 5`: **109 clones /
+  1,628 lines (2.63%)**, exit 0 (was 106/2.59% — the 3 new JSON
+  clones are *inside* the vendored schema file itself, repetitive
+  OpenAPI subschema patterns; total stays well under 5%).
+- Mutation proof (temporary breakage, red, then reverted): appending
+  one byte to `docs/openapi.json` fails `spec_export` with
+  `docs/openapi.json is stale (… bytes on disk vs … canonical)` (then
+  green again after restore); adding
+  `("/api/v1/undocumented-probe", get(healthz)…)` to `route_table()`
+  fails `router_routes_are_documented_in_spec` with
+  `router serves operations missing from the spec …:
+  ["get /api/v1/undocumented-probe"]` (then green); requiring a
+  nonexistent field in the vendored schema fails
+  `spec_validates_against_openapi31_schema` with
+  `"nonexistent-required-field-for-mutation" is a required property`
+  (then green, schema sha re-verified `da01ba28…`). The validity
+  in-test canary (`{"openapi":"3.1.0"}` missing `info` must be
+  rejected) is the standing non-vacuity pin.
+- Live run (debug `lgl-server`, `LGL_BIND_ADDR=127.0.0.1:18099`,
+  temp `LGL_DATA_DIR`): `GET /healthz` 200; `GET /openapi.json`
+  102,643 bytes compact, `openapi: 3.1.0`, 48 paths, semantically
+  identical to `docs/openapi.json` (parsed equality `True`); CI-style
+  drift check green —
+  `LGL_WRITE_SPEC=1 LGL_SPEC_OUT=/tmp/opencode/openapi-regen.json
+  cargo test -p lgl-server spec_export` then
+  `diff -u docs/openapi.json /tmp/opencode/openapi-regen.json`
+  empty (`DRIFT-OK`). Transcript pasted in the slice report.
+- File-size notes: `server/src/app.rs` 385 (chain→table move, no
+  logic change); `server/src/contract_spec.rs` 242 (canonical +
+  validator helpers); `server/src/contract_spec_tests.rs` 209
+  (validity + coverage appended); `server/src/contract_export_tests.rs`
+  75 (single cohesive export/drift test + canonical-status header).
+  No source file over 400 lines; `docs/openapi.json` (5,217 lines) and
+  the vendored schema (1,440 lines) are generated/third-party data,
+  not hand-written source.
+- Security decisions (stricter option where ambiguous): the exported
+  spec carries only public API shapes (DTOs already exclude hashes/
+  secrets/`root_path`; `info.version` is the package version, no
+  host/path disclosure); sorted-key normalization is chosen over
+  `to_pretty_json()` (byte-stability across `utoipa`/derive
+  reordering and any `preserve_order` unification — the cost is a
+  key order that differs from the live compact bytes, with semantic
+  equality locked by `openapi_spec_contract`); `/openapi.json` is
+  the *only* served-but-undeclared operation (no ambient allowance
+  for future routes — each new path must earn its utoipa annotation);
+  the vendored schema is pinned by `$id` + sha256 and built
+  `.offline()` (a tampered schema fails closed on build, never
+  silently skips validation).
+- Next slice: Schemathesis (fuzz/contract generation over the
+  canonical `docs/openapi.json`). Phase 5 (WASM plugins / OIDC /
+  Postgres) follows.
