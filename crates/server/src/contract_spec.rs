@@ -4,6 +4,66 @@ use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 
 use crate::contract_client::{content_type, get};
+use crate::doc::ApiDoc;
+use utoipa::OpenApi;
+
+/// `ApiDoc::openapi()` parsed as a JSON value (the same document served
+/// live at `GET /openapi.json`).
+pub(crate) fn spec_value() -> serde_json::Value {
+    serde_json::from_str(&ApiDoc::openapi().to_json().expect("ApiDoc must serialize"))
+        .expect("ApiDoc must serialize to valid JSON")
+}
+
+/// Deterministic canonical rendering of the spec for the checked-in
+/// `docs/openapi.json`: sorted keys at every depth, pretty-printed,
+/// newline-terminated. Semantic equality with the live document is
+/// asserted separately (`spec_value()` equality); key order is
+/// normalized here so diffs are reviewable and byte-stable across
+/// `utoipa`/derived-field reordering and any future `preserve_order`
+/// feature unification (the Map is rebuilt in sorted insertion order).
+pub(crate) fn canonical_spec_json() -> String {
+    let sorted = sort_value(spec_value());
+    let mut pretty = serde_json::to_string_pretty(&sorted).expect("spec must pretty-print");
+    pretty.push('\n');
+    pretty
+}
+
+fn sort_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut pairs: Vec<(String, serde_json::Value)> = map.into_iter().collect();
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut out = serde_json::Map::new();
+            for (key, sub) in pairs {
+                out.insert(key, sort_value(sub));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(sort_value).collect())
+        }
+        other => other,
+    }
+}
+
+/// Validator for the full OpenAPI 3.1 meta-schema (offline). The schema
+/// is the official `spec.openapis.org/oas/3.1/schema/2022-10-07`
+/// document vendored at `crates/server/src/openapi31.schema.json`
+/// (`$id` asserted by the test); no network is needed because its only
+/// metaschema dependency is draft 2020-12, embedded in `jsonschema`.
+pub(crate) fn openapi31_validator() -> jsonschema::Validator {
+    let schema: serde_json::Value = serde_json::from_str(include_str!("openapi31.schema.json"))
+        .expect("vendored OpenAPI 3.1 schema must be valid JSON");
+    assert_eq!(
+        schema["$id"].as_str(),
+        Some("https://spec.openapis.org/oas/3.1/schema/2022-10-07"),
+        "vendored schema must be the official OpenAPI 3.1 schema"
+    );
+    jsonschema::draft202012::options()
+        .offline()
+        .build(&schema)
+        .expect("OpenAPI 3.1 schema must build offline as a draft 2020-12 validator")
+}
 pub(crate) async fn served_spec(app: Router) -> serde_json::Value {
     let (status, headers, body) = get(app, "/openapi.json").await;
     assert_eq!(status, StatusCode::OK, "served spec must be 200");

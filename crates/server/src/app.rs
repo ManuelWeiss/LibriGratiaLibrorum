@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{MethodRouter, delete, get, patch, post};
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa::OpenApi;
 
@@ -77,6 +77,232 @@ async fn method_not_allowed() -> Response {
     )
 }
 
+/// Authoritative route table: one line per route path.
+/// [`build_router`] registers exactly these paths (in this order, so
+/// static-vs-dynamic matching is unchanged); the spec-coverage test
+/// (`contract_spec_tests`) derives its expected path set from
+/// [`route_paths`] (which derives from this table) and probes the
+/// served methods, so adding a route here without a utoipa annotation
+/// fails the test instead of shipping undocumented. New routes must
+/// add one line here (plus the utoipa `paths(...)` entry in `doc.rs`).
+pub(crate) fn route_table() -> Vec<(&'static str, MethodRouter<AppState>)> {
+    vec![
+        ("/healthz", get(healthz).fallback(method_not_allowed)),
+        ("/readyz", get(readyz).fallback(method_not_allowed)),
+        (
+            "/openapi.json",
+            get(openapi_json).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/auth/login",
+            post(login).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/auth/logout",
+            post(logout).fallback(method_not_allowed),
+        ),
+        ("/api/v1/auth/me", get(me).fallback(method_not_allowed)),
+        (
+            "/api/v1/auth/tokens",
+            get(list_tokens)
+                .post(issue_token)
+                .fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/auth/tokens/{id}",
+            delete(revoke_token).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/auth/tokens/{id}/regenerate",
+            post(regenerate_token).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/collections",
+            get(list_collections)
+                .post(create_collection)
+                .fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/collections/{name}",
+            delete(delete_collection).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/collections/{name}/scan",
+            post(trigger_scan).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books",
+            get(list_books).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/{uuid}",
+            get(book_detail)
+                .patch(patch_book)
+                .fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/{uuid}/provider-candidates",
+            get(provider_candidates).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/{uuid}/progress",
+            get(get_progress)
+                .put(put_progress)
+                .fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/bulk-edit",
+            post(bulk_edit_book).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/merge",
+            post(merge_books).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/move",
+            post(move_books).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/{uuid}/split",
+            post(split_book).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/missing",
+            get(list_missing).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/duplicates",
+            get(list_duplicates).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/suggestions",
+            get(list_suggestions).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/suggestions/refresh",
+            post(refresh_suggestions).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/suggestions/{id}/accept",
+            post(accept_suggestion).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/suggestions/{id}/dismiss",
+            post(dismiss_suggestion).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/search",
+            get(search_books).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/shelves",
+            get(list_shelves)
+                .post(create_shelf)
+                .fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/shelves/{uuid}",
+            get(get_shelf)
+                .delete(delete_shelf)
+                .fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/shelves/{uuid}/books",
+            post(add_shelf_book).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/shelves/{uuid}/books/batch",
+            post(add_shelf_books_batch).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/shelves/{uuid}/books/{book_uuid}",
+            delete(remove_shelf_book).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/{uuid}/files/{file_id}/download",
+            get(download_book_file).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/{uuid}/files/{file_id}/content",
+            get(book_file_content).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/reader-config",
+            get(reader_config).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/books/{uuid}/cover",
+            get(book_cover).fallback(method_not_allowed),
+        ),
+        ("/opds", get(opds_navigation).fallback(method_not_allowed)),
+        (
+            "/opds/opensearch.xml",
+            get(opds_opensearch_description).fallback(method_not_allowed),
+        ),
+        (
+            "/opds/collections/{uuid}",
+            get(opds_collection_acquisition).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/events",
+            get(events_stream).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/users",
+            get(list_admin_users)
+                .post(create_admin_user)
+                .fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/users/{username}",
+            patch(patch_admin_user).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/users/{username}/password",
+            post(reset_admin_user_password).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/users/{username}/sessions",
+            get(list_admin_user_sessions).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/users/{username}/sessions/{prefix}",
+            delete(revoke_admin_user_session).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/jobs",
+            get(list_jobs).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/jobs/{id}",
+            get(get_job).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/jobs/{id}/cancel",
+            post(cancel_job).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/uploads",
+            // Uploads enforce their own `max_upload_bytes` cap while
+            // streaming to quarantine, so Axum's 2 MB default body
+            // limit must not clip them. Scoped to this route only —
+            // every other route keeps the default (the login
+            // oversize contract depends on it).
+            post(upload_book)
+                .layer(axum::extract::DefaultBodyLimit::disable())
+                .fallback(method_not_allowed),
+        ),
+    ]
+}
+
+/// Route path templates registered by [`build_router`], derived from
+/// [`route_table`] (the single source the router is built from).
+/// Test-only: the production binary has no use for the path list.
+#[cfg(test)]
+pub(crate) fn route_paths() -> Vec<&'static str> {
+    route_table().into_iter().map(|(path, _)| path).collect()
+}
+
 pub fn build_router(state: AppState) -> Router {
     let https_enforced = state.https_enforced;
     let reader_base_for_guard = state.reader_base_url.clone();
@@ -90,212 +316,11 @@ pub fn build_router(state: AppState) -> Router {
         reader_base_for_guard.as_deref(),
     ))
     .unwrap_or_else(|_| HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"));
-    let mut router = Router::new()
-        .route("/healthz", get(healthz).fallback(method_not_allowed))
-        .route("/readyz", get(readyz).fallback(method_not_allowed))
-        .route(
-            "/openapi.json",
-            get(openapi_json).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/auth/login",
-            post(login).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/auth/logout",
-            post(logout).fallback(method_not_allowed),
-        )
-        .route("/api/v1/auth/me", get(me).fallback(method_not_allowed))
-        .route(
-            "/api/v1/auth/tokens",
-            get(list_tokens)
-                .post(issue_token)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/auth/tokens/{id}",
-            delete(revoke_token).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/auth/tokens/{id}/regenerate",
-            post(regenerate_token).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/collections",
-            get(list_collections)
-                .post(create_collection)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/collections/{name}",
-            delete(delete_collection).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/collections/{name}/scan",
-            post(trigger_scan).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books",
-            get(list_books).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/{uuid}",
-            get(book_detail)
-                .patch(patch_book)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/{uuid}/provider-candidates",
-            get(provider_candidates).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/{uuid}/progress",
-            get(get_progress)
-                .put(put_progress)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/bulk-edit",
-            post(bulk_edit_book).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/merge",
-            post(merge_books).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/move",
-            post(move_books).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/{uuid}/split",
-            post(split_book).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/missing",
-            get(list_missing).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/duplicates",
-            get(list_duplicates).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/suggestions",
-            get(list_suggestions).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/suggestions/refresh",
-            post(refresh_suggestions).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/suggestions/{id}/accept",
-            post(accept_suggestion).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/suggestions/{id}/dismiss",
-            post(dismiss_suggestion).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/search",
-            get(search_books).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/shelves",
-            get(list_shelves)
-                .post(create_shelf)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/shelves/{uuid}",
-            get(get_shelf)
-                .delete(delete_shelf)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/shelves/{uuid}/books",
-            post(add_shelf_book).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/shelves/{uuid}/books/batch",
-            post(add_shelf_books_batch).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/shelves/{uuid}/books/{book_uuid}",
-            delete(remove_shelf_book).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/{uuid}/files/{file_id}/download",
-            get(download_book_file).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/{uuid}/files/{file_id}/content",
-            get(book_file_content).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/reader-config",
-            get(reader_config).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/books/{uuid}/cover",
-            get(book_cover).fallback(method_not_allowed),
-        )
-        .route("/opds", get(opds_navigation).fallback(method_not_allowed))
-        .route(
-            "/opds/opensearch.xml",
-            get(opds_opensearch_description).fallback(method_not_allowed),
-        )
-        .route(
-            "/opds/collections/{uuid}",
-            get(opds_collection_acquisition).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/events",
-            get(events_stream).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/admin/users",
-            get(list_admin_users)
-                .post(create_admin_user)
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/admin/users/{username}",
-            patch(patch_admin_user).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/admin/users/{username}/password",
-            post(reset_admin_user_password).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/admin/users/{username}/sessions",
-            get(list_admin_user_sessions).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/admin/users/{username}/sessions/{prefix}",
-            delete(revoke_admin_user_session).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/admin/jobs",
-            get(list_jobs).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/admin/jobs/{id}",
-            get(get_job).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/admin/jobs/{id}/cancel",
-            post(cancel_job).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/v1/uploads",
-            // Uploads enforce their own `max_upload_bytes` cap while
-            // streaming to quarantine, so Axum's 2 MB default body
-            // limit must not clip them. Scoped to this route only —
-            // every other route keeps the default (the login
-            // oversize contract depends on it).
-            post(upload_book)
-                .layer(axum::extract::DefaultBodyLimit::disable())
-                .fallback(method_not_allowed),
-        )
+    let mut inner: Router<AppState> = Router::new();
+    for (path, method_router) in route_table() {
+        inner = inner.route(path, method_router);
+    }
+    let mut router = inner
         .fallback(crate::frontend::fallback)
         .with_state(state)
         // Isolated reader origin (Host-header routing, plan §12):
