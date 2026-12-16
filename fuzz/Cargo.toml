@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "libris-fuzz"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lgl-formats = { path = "../crates/formats" }
+
+[[bin]]
+name = "epub"
+path = "fuzz_targets/epub.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mobi"
+path = "fuzz_targets/mobi.rs"
+test = false
+doc = false

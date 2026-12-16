@@ -33,3 +33,13 @@ frontend/playwright-report/
 
 # Python (drill helpers)
 __pycache__/
+.pytest_cache/
+
+# Schemathesis harness (`fuzz/http/`) + libFuzzer groundwork (`fuzz/`)
+.schemathesis/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/http/__pycache__/
+fuzz/http/*.ndjson
+fuzz/http/*.har
