@@ -1,0 +1,78 @@
+# Schemathesis configuration for the live-server fuzz harness.
+#
+# Per-operation allowances for `positive_data_acceptance`
+# (ST202 Schema-valid request rejected). The OpenAPI schema
+# under-specifies several server-side boundary rules (empty
+# strings/arrays, empty patch, out-of-range progress, short
+# passwords) and the business-rule rejections (invisible ids,
+# unknown provider/mode) cannot be expressed as schema
+# constraints. The server is right in every case (400/422
+# `application/problem+json`, never 500); these entries just
+# teach the check that 400/422 are acceptable for
+# schema-valid data on those operations. Each allowance is
+# pinned by a Rust replay in
+# `crates/server/src/contract_schemathesis_tests.rs`.
+#
+# All other checks stay at the Schemathesis defaults:
+# `status_code_conformance`, `response_schema_conformance`
+# (plus `not_a_server_error` and the rest of the default set).
+
+[[operations]]
+include-name = "GET /api/v1/books/{uuid}/provider-candidates"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "422", "502"]
+
+[[operations]]
+include-name = "PATCH /api/v1/books/{uuid}"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400"]
+
+[[operations]]
+include-name = "POST /api/v1/books/bulk-edit"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400", "422"]
+
+[[operations]]
+include-name = "POST /api/v1/books/merge"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400", "422"]
+
+[[operations]]
+include-name = "POST /api/v1/books/move"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400", "422"]
+
+[[operations]]
+include-name = "POST /api/v1/books/{uuid}/split"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400", "422"]
+
+[[operations]]
+include-name = "POST /api/v1/collections"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400"]
+
+[[operations]]
+include-name = "POST /api/v1/collections/{name}/scan"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400", "422"]
+
+[[operations]]
+include-name = "POST /api/v1/shelves"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400"]
+
+[[operations]]
+include-name = "POST /api/v1/shelves/{uuid}/books"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400"]
+
+[[operations]]
+include-name = "POST /api/v1/shelves/{uuid}/books/batch"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400", "422"]
+
+[[operations]]
+include-name = "PUT /api/v1/books/{uuid}/progress"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400"]
+
+[[operations]]
+include-name = "POST /api/v1/admin/users"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400", "409"]
+
+[[operations]]
+include-name = "POST /api/v1/admin/users/{username}/password"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400"]
+
+[[operations]]
+include-name = "GET /api/v1/search"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "429", "5xx", "400"]
