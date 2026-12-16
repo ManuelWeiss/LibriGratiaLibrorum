@@ -1,7 +1,9 @@
 // Library: browse (/api/v1/books) or search (/api/v1/search) with
 // facets. Facets come from the search response; clicking one re-runs
 // the search with that value (the API has no separate facet-filter
-// parameter).
+// parameter). Layouts: grid, list, and by-author (one row per author,
+// see `groupByAuthor`). Clicking an author row header filters the
+// normal grid to that author (FTS text search; see `pickAuthor`).
 //
 // Multi-select: checkboxes on cards/rows feed a page-scoped selection
 // (cleared on every user-triggered re-render — no cross-page memory;
@@ -169,7 +171,70 @@ function createBulkEditRow(def: BulkFieldDef): BulkEditRow {
   return row;
 }
 
-type ViewMode = "grid" | "list";
+type ViewMode = "grid" | "list" | "authors";
+
+/** Pseudo-author for books with no author (never dropped from grouping). */
+const UNKNOWN_AUTHOR = "Unknown author";
+
+/** One author row of the by-author layout (see `groupByAuthor`). */
+interface AuthorGroup {
+  name: string;
+  books: BookDto[];
+}
+
+/**
+ * Authors of one book, split from the legacy ", "-joined DTO string:
+ * the server joins with exactly ", " (`GROUP_CONCAT(a.name, ', ')`
+ * in storage, `authors.join(", ")` in detail), so split on exactly
+ * ", " and trim. A name itself containing ", " cannot be told apart
+ * from the join — the same ambiguity the edit form in `views/book.ts`
+ * accepts for its authors widget.
+ */
+function bookAuthors(book: BookDto): string[] {
+  if (!book.authors) return [];
+  return book.authors
+    .split(", ")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+}
+
+/**
+ * Group one page's books by author: authors alphabetical, books by
+ * title within the row. A multi-author book appears in EACH of its
+ * authors' rows; a book with no author lands in the trailing
+ * "Unknown author" group (last, not alphabetical — it is not a name).
+ *
+ * Page-scope v1: grouping covers only the current page's retained
+ * items (≤ PAGE_SIZE from the list/search call that already ran) —
+ * no extra per-row fetches. A library larger than one page therefore
+ * groups page-by-page; widening to a full-set fetch is a follow-up.
+ */
+function groupByAuthor(items: BookDto[]): AuthorGroup[] {
+  const byAuthor = new Map<string, BookDto[]>();
+  const unknown: BookDto[] = [];
+  for (const book of items) {
+    const authors = bookAuthors(book);
+    if (authors.length === 0) {
+      unknown.push(book);
+      continue;
+    }
+    for (const name of authors) {
+      const books = byAuthor.get(name);
+      if (books) books.push(book);
+      else byAuthor.set(name, [book]);
+    }
+  }
+  const groups: AuthorGroup[] = [...byAuthor.entries()].map(([name, books]) => ({ name, books }));
+  groups.sort((a, b) => a.name.localeCompare(b.name));
+  for (const group of groups) {
+    group.books.sort((a, b) => displayTitle(a).localeCompare(displayTitle(b)));
+  }
+  if (unknown.length > 0) {
+    unknown.sort((a, b) => displayTitle(a).localeCompare(displayTitle(b)));
+    groups.push({ name: UNKNOWN_AUTHOR, books: unknown });
+  }
+  return groups;
+}
 
 /** One page's checkbox for a book; `onChange` resyncs the bulk bar. */
 function selectionCheckbox(
@@ -296,6 +361,11 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   let query = ctx.match.query["q"] ?? "";
   let offset = 0;
   let mode: ViewMode = "grid";
+  // Author filter (by-author header click, see pickAuthor): set while
+  // the full grid shows one author's books; the banner in `render`
+  // offers the way back. Mode toggles keep it (grid/list of the same
+  // filtered set); a fresh search submit or facet pick clears it.
+  let authorFilter: string | null = null;
   // Page-scoped selection: cleared at the top of every render, so it
   // never leaks across pages, queries, or layouts.
   const selected = new Set<string>();
@@ -733,6 +803,67 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     return bookRow(book, box);
   }
 
+  /**
+   * Author-header click: show the normal full grid filtered to this
+   * author. Approximate on purpose — the author name becomes the
+   * search query (FTS AND-over-tokens, no exact-author API), so the
+   * grid may carry near matches; the "Viewing books by …" banner in
+   * `render` carries the way back. "Unknown author" filters with the
+   * literal string too (uniform behavior; typically an empty grid).
+   */
+  function pickAuthor(author: string): void {
+    query = author;
+    searchInput.value = author;
+    authorFilter = author;
+    offset = 0;
+    mode = "grid";
+    syncToggle();
+    void render();
+  }
+
+  /**
+   * By-author layout for the current page (see `groupByAuthor` for
+   * the page-scope v1 note): one row per author, a sticky header
+   * button leading a horizontally scrolling strip of the SAME
+   * `bookCard` components the grid uses — bulk checkboxes, title
+   * clicks, and SSE repaint keep working unchanged. A multi-author
+   * book renders one card per author row, all wired to the same page
+   * selection (select-all updates every instance). Empty strips are
+   * impossible: groups are only built from books, so every row has
+   * at least one card.
+   */
+  function groupedGrid(items: BookDto[], bulk: BulkBar, onPick: (author: string) => void): HTMLElement {
+    const root = h("div", { class: "author-groups" });
+    for (const group of groupByAuthor(items)) {
+      const header = h("button", { type: "button", class: "author-header" }, `${group.name} (${group.books.length})`);
+      header.setAttribute("aria-label", `View books by ${group.name}`);
+      header.addEventListener("click", () => onPick(group.name));
+      const strip = h("div", { class: "author-strip", tabindex: "0", role: "region" });
+      strip.setAttribute("aria-label", `Books by ${group.name}; horizontally scrollable`);
+      for (const book of group.books) strip.append(cardFor(book, bulk));
+      root.append(h("div", { class: "author-group-row" }, header, strip));
+    }
+    return root;
+  }
+
+  /** Items node for the current mode over one page's results. */
+  function itemsElement(items: BookDto[], bulk: BulkBar): HTMLElement {
+    if (mode === "authors") return groupedGrid(items, bulk, pickAuthor);
+    if (mode === "grid") {
+      const grid = h("div", { class: "book-grid" });
+      for (const book of items) grid.append(cardFor(book, bulk));
+      return grid;
+    }
+    const table = h("table", { class: "table" });
+    const tbody = h("tbody", {});
+    for (const book of items) tbody.append(rowFor(book, bulk));
+    table.append(
+      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"), h("th", {}, "Progress"))),
+      tbody,
+    );
+    return table;
+  }
+
   const body = h("div", { class: "library-body" });
   const render = async (options?: { preserveSelection?: boolean; keepInfoBanner?: boolean }): Promise<void> => {
     // Live repaint (`keepInfoBanner`): carry a visible one-shot info
@@ -757,27 +888,14 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         const container = h("div", { class: "library-main" });
         const bulk = buildBulkBar(search.items);
         currentPanel = bulk.panel;
-        const items = h("div", { class: mode === "grid" ? "book-grid" : "book-list" });
-        if (search.items.length === 0) {
-          items.append(emptyState("No books match your search."));
-        } else if (mode === "grid") {
-          for (const hit of search.items) items.append(cardFor(hit, bulk));
-        } else {
-          const table = h("table", { class: "table" });
-          const tbody = h("tbody", {});
-          for (const hit of search.items) tbody.append(rowFor(hit, bulk));
-          table.append(
-            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"), h("th", {}, "Progress"))),
-            tbody,
-          );
-          items.append(table);
-        }
+        const items =
+          search.items.length === 0 ? emptyState("No books match your search.") : itemsElement(search.items, bulk);
         if (search.items.length > 0) container.append(bulk.bar, bulk.panel);
         container.append(items, pagination(search.total, search.limit, search.offset, (o) => { offset = o; void render(); }));
         bulk.sync();
         loadingEl.remove();
         body.append(
-          facetsColumn(search, (value) => { query = value; offset = 0; searchInput.value = value; void render(); }),
+          facetsColumn(search, (value) => { query = value; authorFilter = null; offset = 0; searchInput.value = value; void render(); }),
           container,
         );
       } else {
@@ -787,21 +905,9 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         currentPanel = bulk.panel;
         if (page.items.length === 0) {
           container.append(emptyState("Your library is empty. Scan a collection to add books."));
-        }
-        if (page.items.length > 0) container.append(bulk.bar, bulk.panel);
-        if (mode === "grid" && page.items.length > 0) {
-          const grid = h("div", { class: "book-grid" });
-          for (const book of page.items) grid.append(cardFor(book, bulk));
-          container.append(grid);
-        } else if (page.items.length > 0) {
-          const table = h("table", { class: "table" });
-          const tbody = h("tbody", {});
-          for (const book of page.items) tbody.append(rowFor(book, bulk));
-          table.append(
-            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"), h("th", {}, "Progress"))),
-            tbody,
-          );
-          container.append(table);
+        } else {
+          container.append(bulk.bar, bulk.panel);
+          container.append(itemsElement(page.items, bulk));
         }
         container.append(pagination(page.total, page.limit, page.offset, (o) => { offset = o; void render(); }));
         bulk.sync();
@@ -818,11 +924,30 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     } else if (carriedFlash !== null && carriedFlash !== "") {
       body.prepend(infoBanner(carriedFlash));
     }
+    // Author-filter banner (set by pickAuthor): names the author and
+    // offers the way back to the grouped, unfiltered view. The live
+    // repaint carries it through because it prepends afresh on every
+    // render while `authorFilter` is set.
+    if (authorFilter !== null) {
+      const back = h("button", { type: "button", class: "btn" }, "← All authors");
+      back.setAttribute("aria-label", "Back to all authors");
+      back.addEventListener("click", () => {
+        authorFilter = null;
+        query = "";
+        searchInput.value = "";
+        offset = 0;
+        mode = "authors";
+        syncToggle();
+        void render();
+      });
+      body.prepend(h("div", { class: "author-banner banner banner-info" }, `Viewing books by ${authorFilter}`, back));
+    }
   };
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     query = searchInput.value.trim();
+    authorFilter = null;
     offset = 0;
     void render();
   });
@@ -833,14 +958,17 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   );
   const gridBtn = h("button", { type: "button", class: "btn" }, "Grid");
   const listBtn = h("button", { type: "button", class: "btn" }, "List");
+  const authorsBtn = h("button", { type: "button", class: "btn" }, "By author");
   gridBtn.addEventListener("click", () => { mode = "grid"; syncToggle(); void render(); });
   listBtn.addEventListener("click", () => { mode = "list"; syncToggle(); void render(); });
+  authorsBtn.addEventListener("click", () => { mode = "authors"; syncToggle(); void render(); });
   function syncToggle(): void {
     gridBtn.setAttribute("aria-pressed", mode === "grid" ? "true" : "false");
     listBtn.setAttribute("aria-pressed", mode === "list" ? "true" : "false");
+    authorsBtn.setAttribute("aria-pressed", mode === "authors" ? "true" : "false");
   }
   syncToggle();
-  modeButtons.append(gridBtn, listBtn);
+  modeButtons.append(gridBtn, listBtn, authorsBtn);
 
   clear(host);
   host.append(
