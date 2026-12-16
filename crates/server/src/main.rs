@@ -156,6 +156,8 @@ mod contract_reader_tests;
 #[cfg(test)]
 mod contract_scan_tests;
 #[cfg(test)]
+mod contract_schemathesis_tests;
+#[cfg(test)]
 mod contract_search_tests;
 #[cfg(test)]
 mod contract_shelves_tests;

@@ -4278,7 +4278,7 @@
             "description": "Full-text query (required, non-empty)",
             "in": "query",
             "name": "q",
-            "required": false,
+            "required": true,
             "schema": {
               "type": "string"
             }

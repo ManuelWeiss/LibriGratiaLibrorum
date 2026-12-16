@@ -2408,3 +2408,99 @@ and the checked-in file is byte-identical to the regenerated one.
 - Next slice: Schemathesis (fuzz/contract generation over the
   canonical `docs/openapi.json`). Phase 5 (WASM plugins / OIDC /
   Postgres) follows.
+
+## Schemathesis + libFuzzer groundwork (`opencode/schemathesis-1`)
+
+Continuous HTTP fuzzing against the live server with the
+canonical `docs/openapi.json` (seed 42) plus coverage-guided
+parser groundwork. Harness `fuzz/http/` (pytest, not a crate):
+boots the real `lgl-server` per test against an isolated temp
+DB + throwaway collections (admin/alice/bob, `fuzz-lib`
+readonly with 3 scanned EPUBs + `fuzz-managed` managed for
+uploads, alice `write` / bob `read`), runs `schemathesis run`
+(`--seed 42 --max-examples 50 --workers 4 --phases
+examples,fuzzing`, SSE excluded — it never terminates, covered by
+Rust `sse_*` tests) over five fresh-server phases: alice bearer
+(read+write token), bob bearer (read), alice session cookie
+(session-only `/auth/tokens`), admin bearer (admin validation
+past the 403), unauthenticated. Checks stay default
+(`status_code_conformance`, `response_schema_conformance`,
+`not_a_server_error`, …); per-operation ST202 400/422
+allowances live in `fuzz/http/schemathesis.toml` (each pinned
+by a Rust replay). Replay corpus is Rust:
+`crates/server/src/contract_schemathesis_tests.rs` (18 tests,
+one per ST202 input). libFuzzer: `fuzz/Cargo.toml` +
+`fuzz/fuzz_targets/{epub,mobi}.rs` (probe/metadata/cover/TOC
+at `ParseLimits::default()`, `#![no_main]`, own `[workspace]`
+so the main workspace ignores it), `fuzz/README.md` smoke
+(`cargo +nightly fuzz run epub/mobi -- -max_total_time=5`).
+
+### Verification
+
+- 425 tests passing (suite's own lines): api 2, auth 7,
+  calibre 10, cli 8, collfs 15, core 2, formats 42, jobs 4,
+  scanner 35, server 275 (257 existing + **18 new**
+  `contract_schemathesis_tests::*`), storage 25; prior 407/0
+  + 18. Zero clippy warnings
+  (`cargo clippy --workspace --all-targets -- -D warnings`),
+  `cargo fmt --check` clean, `jscpd crates frontend/src
+  --min-lines 10 --min-tokens 50 --threshold 5`: **110 clones /
+  1,640 lines (2.63%)**, exit 0 (was 109/2.63% — one new replay
+  clone, well under 5%).
+- Schemathesis baseline (seed 42, `--max-examples 50`, alice
+  bearer, pre-fix spec + no allowances): **1,167–1,183 cases
+  per phase, 54/55 operations, 16 (alice) / 18 (admin) unique
+  ST202 failures, zero 500/panic, zero
+  response_schema_conformance**; unauthenticated 225 cases
+  clean. Every ST202 triaged plan-intended (400 boundary the
+  spec under-constrains, or 422 business rule for invisible
+  ids / unknown provider/mode, all `application/problem+json`,
+  never 500/403-instead-of-404). Post-fix suite green:
+  alice bearer manual run **1,407 generated, 1,407 passed,
+  0 failures** (`Test cases: 1407 generated, 1407 passed, Seed:
+  42`); pytest suite (`python3 -m pytest fuzz/http/
+  test_schemathesis.py -v`) **5 passed in ~115s** (five phases,
+  ~1.3–1.4k cases each, ~6.5k total).
+- One real spec fix: `GET /api/v1/search?q` `required: false →
+  true` (`crates/server/src/search.rs:83`; the annotation
+  disagreed with its own description + the handler's
+  missing-`q` 400). Regenerated with
+  `LGL_WRITE_SPEC=1 cargo test -p lgl-server spec_export`
+  (drift check then green; byte delta −1, `q` now
+  `required: true`). No response-schema drift was found, so no
+  response annotation changed — all other ST202 400/422s are
+  documented as allowances in `fuzz/http/schemathesis.toml`
+  (server stricter than the unconstrained schema, never a leak).
+- Live verification transcripts pasted in the slice report:
+  schemathesis summary lines above + `python3 -m pytest
+  fuzz/http/test_schemathesis.py -v` 5/5 green; libFuzzer
+  `cargo +nightly fuzz build` green (epub/mobi binaries) and
+  5s smokes green (epub ~69–72k runs, mobi ~182k runs, no
+  crash); `cargo test --workspace` / clippy / fmt / jscpd all
+  green.
+- File-size notes: `server/src/contract_schemathesis_tests.rs`
+  325 (18 replays, one responsibility — the replay corpus;
+  splitting would fragment the triage mapping, so it stays
+  whole per the guideline); `fuzz/http/conftest.py` ~225
+  (seed + boot), `test_schemathesis.py` 73 (five phases),
+  `fuzz/fuzz_targets/*.rs` ~25 each. No source file over ~400
+  lines.
+- Security decisions (stricter option where ambiguous, pre-declared
+  plan limits): machine-owned data normalized (strip controls +
+  truncate), human-typed input rejected 400, `username`/
+  `password` 64 chars (identical 401 either way, oversized before
+  limiter/dummy-verify — fuzzing proved no leak, no new limit
+  added); read-only scan is the generic 422 (no oracle);
+  `/api/v1/events` excluded from request/response fuzzing (never
+  terminates) rather than weakened into a bounded replay.
+- libFuzzer status: **built** (`cargo-fuzz 0.13.2`,
+  `cargo +nightly fuzz build` green after `[workspace]` +
+  `#![no_main]` fixes, 3 attempts), smokes green; CI wiring
+  deliberately absent (workflow-file change, out of scope) —
+  the smoke commands in `fuzz/README.md` are the CI-ready
+  one-shot.
+
+Next slice: stateful Schemathesis (links between
+create-then-use operations) and periodic nightly fuzz CI
+(workflow + corpus persistence). Phase 5 (WASM plugins / OIDC /
+Postgres) follows.
