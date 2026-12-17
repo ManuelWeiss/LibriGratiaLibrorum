@@ -106,6 +106,80 @@ pub(crate) fn sample_file(name: &str, title: &str, creator: &str, marker: &str) 
     }
 }
 
+fn put_u16(buf: &mut [u8], off: usize, v: u16) {
+    buf[off..off + 2].copy_from_slice(&v.to_be_bytes());
+}
+
+fn put_u32(buf: &mut [u8], off: usize, v: u32) {
+    buf[off..off + 4].copy_from_slice(&v.to_be_bytes());
+}
+
+/// KF8 (AZW3) record-0 layout mirroring the real "Theodore Boone -
+/// The Accomplice" file: MOBI version 8, header_len 0x108,
+/// record-0-relative title/language/EXTH-flag fields, EXTH right
+/// after the MOBI header. `soup` plants PalmDOC-header-style binary
+/// bytes as the record title and EXTH 100/503 so the parsed metadata
+/// is replacement-char soup (the user's "DH�n" import symptom).
+pub(crate) fn sample_kf8(marker: &str, soup: bool) -> Vec<u8> {
+    let mut b = vec![0u8; 900];
+    let name = format!("KF8 {marker}");
+    let nb = name.as_bytes();
+    let n = nb.len().min(31);
+    b[0..n].copy_from_slice(&nb[..n]);
+    b[60..64].copy_from_slice(b"BOOK");
+    b[64..68].copy_from_slice(b"MOBI");
+    put_u16(&mut b, 76, 1);
+    put_u32(&mut b, 78, 100);
+    let r = 100;
+    put_u16(&mut b, r, 17480); // PalmDOC HUFF/CDIC compression ("DH")
+    put_u16(&mut b, r + 12, 0);
+    b[r + 16..r + 20].copy_from_slice(b"MOBI");
+    let m = r + 16;
+    put_u32(&mut b, m + 4, 0x108);
+    put_u32(&mut b, m + 8, 2);
+    put_u32(&mut b, m + 12, 65001);
+    put_u32(&mut b, m + 20, 8); // MOBI version 8 = KF8
+    let (title, recs, types): (Vec<u8>, Vec<Vec<u8>>, Vec<u32>) = if soup {
+        (
+            vec![0x44, 0x48, 0x00, 0x00, 0x00, 0x06, 0x6e, 0x82], // "DH�n" class
+            vec![
+                vec![0x44, 0x48, 0xFE, 0x41], // author soup
+                vec![0x44, 0x48, 0x00, 0x00, 0x00, 0x06, 0x6e, 0x82],
+            ],
+            vec![100, 503],
+        )
+    } else {
+        (
+            b"Theodore Boone - The Accomplice".to_vec(),
+            vec![
+                b"Grisham, John".to_vec(),
+                b"Theodore Boone: The Accomplice: Theodore Boone 7".to_vec(),
+                b"en".to_vec(),
+            ],
+            vec![100, 503, 524],
+        )
+    };
+    let hlen = 12 + recs.iter().map(|d| 8 + d.len()).sum::<usize>();
+    let e = m + 0x108;
+    let tpos = e + hlen;
+    b[tpos..tpos + title.len()].copy_from_slice(&title);
+    put_u32(&mut b, r + 0x54, (tpos - r) as u32);
+    put_u32(&mut b, r + 0x58, title.len() as u32);
+    put_u32(&mut b, r + 0x5C, 9); // English
+    put_u32(&mut b, r + 0x80, 0x50); // EXTH present (bit 0x40)
+    b[e..e + 4].copy_from_slice(b"EXTH");
+    put_u32(&mut b, e + 4, hlen as u32);
+    put_u32(&mut b, e + 8, recs.len() as u32);
+    let mut cur = e + 12;
+    for (t, d) in types.iter().zip(recs.iter()) {
+        put_u32(&mut b, cur, *t);
+        put_u32(&mut b, cur + 4, (8 + d.len()) as u32);
+        b[cur + 8..cur + 8 + d.len()].copy_from_slice(d);
+        cur += 8 + d.len();
+    }
+    b
+}
+
 pub(crate) fn write(root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
     if let Some(parent) = p.parent() {
@@ -174,7 +248,8 @@ async fn metadata_less_file_in_subdirectory_stores_bare_stem_title() {
     let rows = db.list_files_by_collection(1).await.unwrap();
     assert_eq!(rows.len(), 1);
     let book = db.get_book(rows[0].book_id).await.unwrap();
-    assert_eq!(book.title, "no-metadata");
+    // Filename fallback renders `-`/`_` separators as spaces.
+    assert_eq!(book.title, "no metadata");
 }
 
 #[tokio::test]

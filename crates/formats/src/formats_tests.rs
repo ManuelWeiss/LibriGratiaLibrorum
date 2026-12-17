@@ -51,4 +51,27 @@ fn clean_text_field_normalizes_blank_and_controls() {
     assert_eq!(clean_text_field("héllo", 3), Some("hé".to_string()));
 }
 
+#[test]
+fn is_garbage_field_flags_decode_soup_only() {
+    use crate::is_garbage_field;
+    // PalmDOC header bytes read as title: binary soup.
+    assert!(is_garbage_field("DH\u{FFFD}n"));
+    assert!(is_garbage_field("\u{FFFD}"));
+    assert!(is_garbage_field(""));
+    // >=30% replacement chars in a longer field.
+    assert!(is_garbage_field("ab\u{FFFD}d\u{FFFD}f\u{FFFD}g"));
+    assert!(is_garbage_field("abc\u{FFFD}\u{FFFD}\u{FFFD}def"));
+    // Clean titles/authors, incl. legitimately short ones, are fine.
+    assert!(!is_garbage_field("It"));
+    assert!(!is_garbage_field("Dune"));
+    assert!(!is_garbage_field("Grisham, John"));
+    assert!(!is_garbage_field("Theodore Boone - The Accomplice"));
+    // A single stray replacement char in a long title is not soup.
+    assert!(!is_garbage_field(
+        "A very long title with one \u{FFFD} inside"
+    ));
+    // ...but any replacement char in a short field is soup.
+    assert!(is_garbage_field("ab\u{FFFD}c"));
+}
+
 // ---- MOBI ----
