@@ -8,6 +8,13 @@
   box-sizing: border-box;
 }
 
+/* Author display:flex overrides the UA `[hidden]{display:none}`
+ * rule, so panels/forms toggled via the hidden attribute need
+ * this guard (reset-password disclosure, Phase 4). */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   font-family: var(--font-family);
@@ -49,8 +56,9 @@ a {
 }
 
 /* Grouped nav (DESIGN.md Layout): Browse / Organize / Admin.
- * Never scrolls horizontally — below 700px it collapses into
- * the "Menu" panel instead (see the 700px query at the end). */
+ * Never scrolls horizontally — below the breakpoint (1120px) it
+ * collapses into the "Menu" panel instead (see the query at the
+ * end of this file). */
 .main-nav {
   display: flex;
   gap: var(--spacing-lg);
@@ -555,6 +563,13 @@ a {
   white-space: nowrap;
 }
 
+/* A .check as a direct grid cell (field-grid forms) stretches to
+ * the cell width, separating its control from its label — pin it
+ * to the start (Phase 4 Admin checkbox regression). */
+.field-grid > .check {
+  justify-self: start;
+}
+
 .shelf-list,
 .book-list {
   display: flex;
@@ -636,7 +651,11 @@ a {
   background: var(--color-surface);
 }
 
-@media (max-width: 700px) {
+/* Below the measured fit point the grouped nav collapses into
+ * the "Menu" button (Phase 4; the inline topbar needs 1067px —
+ * measured in the Phase 4 topbar e2e at 780/1000/1100px. 1120px
+ * keeps slack for scrollbars and font variance). */
+@media (max-width: 1120px) {
   .topbar {
     gap: var(--spacing-sm);
     padding: var(--spacing-sm);
@@ -955,4 +974,71 @@ a {
 /* Files table: size never wraps (13.8 / MiB bug). */
 .file-size {
   white-space: nowrap;
+}
+
+/* --- Phase 4: Admin & health --- */
+
+/* State badges (DESIGN.md badge-*): never plain text in a table. */
+.badge {
+  display: inline-block;
+  white-space: nowrap;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  font-size: var(--font-size-body-sm);
+  border-radius: var(--rounded-sm);
+}
+.badge-done {
+  background: var(--color-success);
+  color: var(--color-on-primary);
+}
+.badge-running {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.badge-failed {
+  background: var(--color-danger);
+  color: var(--color-on-primary);
+}
+.badge-queued {
+  background: var(--color-border);
+  color: var(--color-ink);
+}
+
+/* Wide tables scroll inside their own container (DESIGN.md
+ * Layout): never the page. */
+.table-scroll {
+  overflow-x: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--rounded-lg);
+  max-width: 100%;
+}
+
+/* The last column stays reachable while scrolling sideways. */
+.table .col-actions {
+  position: sticky;
+  right: 0;
+  background: var(--color-surface);
+  box-shadow: calc(-1 * var(--border-width-thick)) 0 0 var(--color-border);
+  min-width: var(--layout-wide-min);
+}
+
+/* Duplicate group hash detail (DESIGN.md): implementation
+ * identifiers are small and muted, never the heading. */
+.hash-detail {
+  font-size: var(--font-size-body-sm);
+}
+
+/* Expandable per-user session list (Users). */
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+.session-item {
+  display: flex;
+  gap: var(--spacing-md);
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--color-muted);
+  font-size: var(--font-size-body-sm);
 }

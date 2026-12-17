@@ -20,6 +20,17 @@ export function h<K extends keyof HTMLElementTagNameMap>(
         el.className = value;
       } else if (name.startsWith("data-") && name.length > 5) {
         el.dataset[name.slice(5)] = value;
+      } else if (name === "disabled") {
+        // Boolean attribute: presence disables. The pagination
+        // builders pass `disabled: cond ? "disabled" : ""`; setting
+        // the attribute unconditionally made them *always* disabled
+        // (a present `disabled` attribute disables regardless of its
+        // value). Use the IDL property with explicit empty→false.
+        if ("disabled" in el) el.disabled = value !== "";
+      } else if (name === "hidden") {
+        // Boolean attribute: presence hides, any value (incl. "")
+        // means hidden. Panels are created with `hidden: ""`.
+        el.hidden = true;
       } else {
         el.setAttribute(name, value);
       }
@@ -56,6 +67,37 @@ export function errorBanner(message: string): HTMLElement {
 
 export function infoBanner(message: string): HTMLElement {
   return h("div", { class: "banner banner-info", role: "status" }, message);
+}
+
+/**
+ * State/status badge (DESIGN.md Components badge-*): a small labeled
+ * chip so state is never plain text in a table. `kind` selects the
+ * color; the label is the human text (e.g. "Failed"), never the raw
+ * state string.
+ */
+export function badge(kind: "done" | "running" | "failed" | "queued", label: string): HTMLElement {
+  return h("span", { class: `badge badge-${kind}` }, label);
+}
+
+/**
+ * Relative time ("3m ago") with the absolute time as the title
+ * attribute. Job/session timestamps are RFC 3339 strings; an
+ * unparsable value falls back to the raw string with no title.
+ */
+export function relativeTime(iso: string): HTMLElement {
+  const span = h("span", {});
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) {
+    span.textContent = iso;
+    return span;
+  }
+  span.title = iso;
+  const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  if (seconds < 60) span.textContent = "just now";
+  else if (seconds < 3600) span.textContent = `${Math.floor(seconds / 60)}m ago`;
+  else if (seconds < 86400) span.textContent = `${Math.floor(seconds / 3600)}h ago`;
+  else span.textContent = `${Math.floor(seconds / 86400)}d ago`;
+  return span;
 }
 
 export function formatSize(bytes: number): string {

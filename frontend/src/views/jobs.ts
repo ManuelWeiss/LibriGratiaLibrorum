@@ -17,7 +17,7 @@
 import { describeError, type JobDto } from "../api.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
+import { badge, clear, emptyState, errorBanner, h, infoBanner, loading, relativeTime } from "../ui.js";
 
 const POLL_MS = 5000;
 
@@ -30,6 +30,26 @@ const POLL_MS = 5000;
  * state, so this is purely cosmetic. */
 function cancellable(job: JobDto): boolean {
   return job.state === "queued" || job.state === "running";
+}
+
+/** State → (badge kind, human label). DESIGN.md: state is never
+ * plain text in a table; the raw state string is not rendered. */
+function stateBadge(job: JobDto): HTMLElement {
+  switch (job.state) {
+    case "done":
+      return badge("done", "Done");
+    case "running":
+      return badge("running", "Running");
+    case "queued":
+      return badge("queued", "Queued");
+    case "failed":
+    case "dead":
+      return badge("failed", "Failed");
+    case "cancelled":
+      return badge("failed", "Cancelled");
+    default:
+      return badge("queued", job.state);
+  }
 }
 
 export async function renderJobs(host: HTMLElement, ctx: ViewCtx): Promise<void> {
@@ -76,11 +96,14 @@ export async function renderJobs(host: HTMLElement, ctx: ViewCtx): Promise<void>
         h("th", {}, "Started"),
         h("th", {}, "Finished"),
         h("th", {}, "Error"),
-        h("th", {}, "Actions"),
+        h("th", { class: "col-actions" }, "Actions"),
       ),
     ),
     tbody,
   );
+  // Wide tables scroll inside their own container (DESIGN.md
+  // Layout): never the page. The Actions column is sticky-right so
+  // Cancel stays reachable on narrow viewports.
 
   const paint = (rows: JobDto[]): void => {
     clear(tbody);
@@ -122,14 +145,14 @@ export async function renderJobs(host: HTMLElement, ctx: ViewCtx): Promise<void>
           {},
           h("td", {}, String(job.id)),
           h("td", {}, job.kind),
-          h("td", {}, job.state),
+          h("td", {}, stateBadge(job)),
           h("td", {}, `${job.attempts}/${job.max_attempts}`),
           h("td", {}, job.summary ?? "—"),
-          h("td", {}, job.created),
-          h("td", {}, job.started_at ?? "—"),
-          h("td", {}, job.finished_at ?? "—"),
+          h("td", {}, relativeTime(job.created)),
+          h("td", {}, job.started_at === null ? "—" : relativeTime(job.started_at)),
+          h("td", {}, job.finished_at === null ? "—" : relativeTime(job.finished_at)),
           h("td", {}, job.error ?? "—"),
-          h("td", {}, cancel),
+          h("td", { class: "col-actions" }, cancel),
         ),
       );
     }
@@ -153,7 +176,7 @@ export async function renderJobs(host: HTMLElement, ctx: ViewCtx): Promise<void>
     { class: "muted" },
     "You see only your own jobs here; admins see all jobs, including CLI/system jobs.",
   );
-  host.append(head(), scopeNote, status, table);
+  host.append(head(), scopeNote, status, h("div", { class: "table-scroll" }, table));
 
   const timer = window.setInterval(() => {
     if (!host.isConnected) {

@@ -20,8 +20,29 @@ import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js
 
 const POLL_MS = 2000;
 
+/** One stacked form row: the label sits above its control in a
+ * `.field-row` cell of the form's `.field-grid` (book.ts / users.ts
+ * pattern; labels are real, placeholders are hints). */
+function fieldRow(label: string, controlId: string, control: HTMLElement): HTMLElement {
+  control.id = controlId;
+  return h(
+    "div",
+    { class: "field-row" },
+    h("label", { class: "field-label", for: controlId }, label),
+    control,
+  );
+}
+
 function scanMessage(name: string, result: ScanResponse): string {
   return `Scan of "${name}" complete: ${result.added} added, ${result.updated} updated, ${result.moved} moved, ${result.restored} restored, ${result.missing} missing (${result.outcome}, generation ${result.generation}).`;
+}
+
+/** Display form of the mode token ("readonly" → "Read-only") — the
+ * select labels are the fuller sentences; the table gets the short form. */
+function modeLabel(mode: string): string {
+  if (mode === "readonly") return "Read-only";
+  if (mode === "managed") return "Managed";
+  return mode;
 }
 
 // The job row carries no per-file scan counts, so the async banner
@@ -57,31 +78,40 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
   nameInput.required = true;
   nameInput.maxLength = 200;
   nameInput.placeholder = "Collection name";
-  nameInput.setAttribute("aria-label", "New collection name");
+  nameInput.setAttribute("aria-label", "Name");
 
   const pathInput = document.createElement("input");
   pathInput.type = "text";
   pathInput.required = true;
   pathInput.placeholder = "/absolute/dir";
-  pathInput.setAttribute("aria-label", "New collection path");
+  pathInput.setAttribute("aria-label", "Path on the server");
 
   const modeSelect = document.createElement("select");
-  modeSelect.setAttribute("aria-label", "New collection mode");
-  for (const mode of ["readonly", "managed"]) {
+  modeSelect.setAttribute("aria-label", "Mode");
+  // Descriptive option labels (Phase 4): the values stay the API's
+  // readonly/managed; the labels explain what they mean in plain
+  // language instead of the bare tokens.
+  for (const [mode, label] of [
+    ["readonly", "Read-only — files never modified"],
+    ["managed", "Managed — LGL may move/copy files"],
+  ] as const) {
     const option = document.createElement("option");
     option.value = mode;
-    option.textContent = mode;
+    option.textContent = label;
     modeSelect.append(option);
   }
 
+  // Labeled stacked form (label typography; placeholders are hints).
+  // The form sits BELOW the table (Phase 4): existing collections
+  // outrank creation in steady state; see the append order below.
   const createForm = h(
     "form",
-    { class: "inline-form card", method: "post" },
+    { class: "field-grid card", method: "post" },
     h("h2", {}, "New collection"),
-    nameInput,
-    pathInput,
-    modeSelect,
-    h("button", { type: "submit", class: "btn btn-primary" }, "Create collection"),
+    fieldRow("Name", "new-collection-name", nameInput),
+    fieldRow("Path on the server", "new-collection-path", pathInput),
+    fieldRow("Mode", "new-collection-mode", modeSelect),
+    h("div", { class: "field-actions" }, h("button", { type: "submit", class: "btn btn-primary" }, "Create collection")),
   );
 
   const listHost = h("div", {});
@@ -95,7 +125,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
     for (const collection of rows) {
       const cells = [
         h("td", {}, collection.name),
-        h("td", {}, collection.mode),
+        h("td", {}, modeLabel(collection.mode)),
         h("td", {}, collection.level),
         h("td", {}, String(collection.book_count)),
       ];
@@ -266,7 +296,9 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
   });
 
   paint(collections);
-  host.append(h("div", { class: "page-head" }, h("h1", {}, "Collections")), createForm, status, listHost);
+  // Table first (Phase 4): the list is the page's primary content;
+  // the create form follows it.
+  host.append(h("div", { class: "page-head" }, h("h1", {}, "Collections")), status, listHost, createForm);
 
   // Live resync (see `sse_consume.ts`): `scan.*` (+ `calibre.`)
   // change the book counts this table shows; collection
