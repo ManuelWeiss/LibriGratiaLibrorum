@@ -30,12 +30,12 @@ function distinctBooks(group: DuplicateGroupDto): Array<{ uuid: string; title: s
 /**
  * One duplicate group card: file table + merge bar.
  *
- * Survivor UX (the simpler option, documented): the survivor is
- * the first selected book in listed order (group order, not
- * click order). It is sent explicitly as `into` with the uuids
- * in listed order, so the server default (first listed) agrees.
- * A book with several files in the group shares one checkbox
- * state across all its rows.
+ * Survivor UX (unified in Phase 4): a radio picker in the confirm
+ * step, first listed book as the default — the same control as the
+ * Library merge. The survivor is sent explicitly as `into` with the
+ * uuids in listed order, so the server default (first listed)
+ * agrees. A book with several files in the group shares one
+ * checkbox state across all its rows.
  */
 function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
   const books = distinctBooks(group);
@@ -58,7 +58,7 @@ function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
     count.textContent = `${chosen.length} selected`;
     const survivor = chosen[0];
     survivorLabel.textContent =
-      chosen.length >= 2 && survivor ? `Survivor: ${survivor.title} (first selected)` : "";
+      chosen.length >= 2 && survivor ? `Survivor defaults to ${survivor.title}` : "";
     mergeBtn.disabled = chosen.length < 2;
     // A checkbox change invalidates any open confirm snapshot.
     clear(confirmSlot);
@@ -116,11 +116,15 @@ function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
     tbody,
   );
 
+  // Group heading (Phase 4): the first book's title leads — the hash
+  // is an implementation detail demoted to small muted detail.
+  const lead = books[0];
   const section = h(
     "section",
     { class: "card dup-group" },
-    h("h2", {}, `Hash ${shortHash(group.content_hash)}`),
+    h("h2", {}, lead ? lead.title : "Duplicate group"),
     h("p", { class: "muted" }, `${group.book_count} books · ${group.file_count} files`),
+    h("p", { class: "muted hash-detail" }, `Content hash ${shortHash(group.content_hash)}`),
     table,
   );
 
@@ -132,11 +136,34 @@ function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
   mergeBtn.addEventListener("click", () => {
     const chosen = selectedInOrder();
     if (chosen.length < 2) return;
-    const survivor = chosen[0];
-    if (!survivor) return;
+    const first = chosen[0];
+    if (!first) return;
     clear(status);
     clear(confirmSlot);
-    const text = `Merge ${chosen.length} books into "${survivor.title}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
+    let survivorUuid = first.uuid;
+    const text = h("p", {});
+    function setText(): void {
+      const survivorTitle = chosen.find((book) => book.uuid === survivorUuid)?.title ?? first.title;
+      text.textContent = `Merge ${chosen.length} books into "${survivorTitle}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
+    }
+    // Radio survivor picker — the same control as the Library
+    // merge (Phase 4 unification); the first listed book is the
+    // default, matching the server's first-listed default.
+    const picker = h("div", {});
+    chosen.forEach((book, index) => {
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "merge-survivor";
+      radio.value = book.uuid;
+      radio.checked = index === 0;
+      radio.setAttribute("aria-label", `Keep ${book.title}`);
+      radio.addEventListener("change", () => {
+        survivorUuid = radio.value;
+        setText();
+      });
+      picker.append(h("label", { class: "check" }, radio, ` ${book.title}`));
+    });
+    setText();
     const cancelBtn = h("button", { type: "button", class: "btn" }, "Cancel");
     const confirmBtn = h("button", { type: "button", class: "btn btn-danger" }, "Confirm merge");
     cancelBtn.addEventListener("click", () => {
@@ -150,7 +177,7 @@ function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
         clear(status);
         try {
           const uuids = chosen.map((book) => book.uuid);
-          const result = await ctx.api.mergeBooks(uuids, survivor.uuid);
+          const result = await ctx.api.mergeBooks(uuids, survivorUuid);
           ctx.router.navigate(`/books/${encodeURIComponent(result.survivor_uuid)}`);
         } catch (error) {
           clear(confirmSlot);
@@ -160,7 +187,7 @@ function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
       })();
     });
     confirmSlot.append(
-      h("div", { class: "bulk-bar" }, h("p", {}, text), h("div", { class: "inline-form" }, cancelBtn, confirmBtn)),
+      h("div", { class: "bulk-bar" }, text, picker, h("div", { class: "inline-form" }, cancelBtn, confirmBtn)),
     );
   });
 
@@ -175,7 +202,10 @@ function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
 export async function renderDuplicates(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   let offset = 0;
   clear(host);
-  host.append(h("h1", {}, "Duplicates"), h("div", { id: "duplicates-body" }));
+  host.append(
+    h("div", { class: "page-head" }, h("h1", {}, "Duplicates")),
+    h("div", { id: "duplicates-body" }),
+  );
   const body = host.querySelector("#duplicates-body") as HTMLElement;
 
   const render = async (): Promise<void> => {
