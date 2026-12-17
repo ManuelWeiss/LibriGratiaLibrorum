@@ -222,7 +222,7 @@ test("reader reports position back and restores it on reopen", async ({ page }) 
   await searchLibrary(page, BULK_ALPHA_TITLE);
   await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
-  await page.getByRole("link", { name: /^Read / }).click();
+  await page.locator(".book-detail-header").getByRole("link", { name: "Read", exact: true }).click();
   await expect(page.frameLocator("iframe").getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
   await expect.poll(() => captured.length, { timeout: 10_000 }).toBeGreaterThan(0);
   const reported = captured.find((b) => typeof b["cfi"] === "string" && (b["cfi"] as string) !== "");
@@ -235,7 +235,7 @@ test("reader reports position back and restores it on reopen", async ({ page }) 
   // restores the reported position.
   await page.frameLocator("iframe").getByRole("button", { name: "Close reader" }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
-  await page.getByRole("link", { name: /^Read / }).click();
+  await page.locator(".book-detail-header").getByRole("link", { name: "Read", exact: true }).click();
   await expect(page.frameLocator("iframe").locator("#reader-status")).toContainText(/restored/);
   await page.unroute("**/books/*/progress");
 });
