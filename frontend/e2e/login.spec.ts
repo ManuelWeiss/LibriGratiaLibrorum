@@ -13,8 +13,15 @@ test("login happy path lands on library", async ({ page }) => {
 
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+  // Log out lives inside the user dropdown now: open it first.
+  await page.getByRole("button", { name: /^alice/ }).click();
   await expect(page.getByRole("button", { name: "Log out" })).toBeVisible();
-  await expect(page.getByText(ALICE_USERNAME)).toBeVisible();
+  await expect(page.getByText("alice · Admin")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Log out" })).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "alice (Admin)", exact: true }),
+  ).toBeVisible();
 });
 
 test("wrong password stays on login", async ({ page }) => {

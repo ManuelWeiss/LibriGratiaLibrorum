@@ -2621,3 +2621,68 @@ avoid the edit-form authors widget's `.author-rows`/`.author-row`).
 Next slice: grouped view over the full filtered set (not just the
 current page) and the reader/OPDS surfaces for
 multi-author display names.
+
+
+## UI Phase 1 — Shell: grouped nav + user menu (landed, opencode/ui-phase-1)
+
+The flat 8-item topbar became Browse / Organize / Admin groups
+(DESIGN.md Layout) plus a user dropdown; the nav never scrolls
+horizontally (`overflow-x: auto` deleted from `.main-nav`) and the
+topbar is sticky at 56px (`--layout-topbar` shim). Group labels are
+plain body-sm muted text (`role="group"` + `aria-label`, so the
+groups are named for assistive tech and tests). The Admin group
+(Users, Jobs) renders only when `me.role === "admin"`; the server
+re-checks authorization on every route regardless of nav links.
+Below 700px a single "Menu" button toggles the full grouped nav
+as a dropdown panel (brand and user menu stay visible). The user
+area is a dropdown button (display name, plus "(Admin)" hint for
+admins) whose menu carries username, role (Admin/User), and Log
+out; Escape closes with focus returned to the button and
+click-outside closes, via one shared disclosure helper whose
+document listeners are abort-scoped to each shell render.
+`aria-current` + underline active state is unchanged. No routes,
+views, or behavior beyond the shell changed; no new dependencies.
+
+Two deliberate behavior changes, both mandated by DESIGN.md
+Layout + the Phase 1 spec: (1) Jobs is now hidden from non-admin
+users (jobs.spec.ts updated — bob's /jobs view still serves his
+own scoped list; only the nav link is gone), (2) Log out moved
+from a bare topbar button into the user dropdown (helpers.ts /
+login.spec.ts updated to open the menu first). Token gaps
+(currently hand-maintained shims in tokens.css): topbar height
+56px (--layout-topbar), sticky + overlay shadows (--shadow-sticky,
+--shadow-overlay), overlay layering (--z-overlay).
+
+### Verification
+
+- 429 workspace tests passing (api 2, auth 7, calibre 10, cli 8,
+  collfs 15, core 2, formats 44, jobs 4, scanner 37, server 275,
+  storage 25 — no Rust changes in this slice). `cargo
+  clippy --workspace --all-targets -D warnings` clean, `cargo
+  fmt --check` clean, `jscpd` green (112 clones / 2.65%, exit 0).
+  `npm run build` (tsc + vite) green (Node v22.24.0 on the box,
+  not v26 — same as the e2e README notes).
+- Playwright 38/38 green, including the new nav-shell.spec.ts
+  (5 tests: group labels + aria-current at 1280px with a
+  no-horizontal-scroll assertion; Users hidden for non-admin,
+  visible for admin; user menu open / Log out / Escape + focus
+  return / click-outside; 390px Menu button + full panel + no
+  horizontal scroll). Screenshots:
+  frontend/test-results/phase1-library-1280.png (three labeled
+  groups in one row, Library underlined active, user button right)
+  and phase1-library-390.png (Menu button + open panel; the
+  panel initially painted under the library bulk bar — fixed by
+  giving the sticky topbar itself z-index: var(--z-overlay),
+  since the panel's own z-index stays inside the header's
+  stacking context).
+- File-size notes: frontend/src/main.ts 378 (holds the router,
+  the new grouped-nav construction, the shared disclosure helper,
+  and the shell render; views stay in views/ per the module
+  layout); style.css 678 (one design system + one rule group
+  per feature area).
+- e2e total is now 38 specs (was 33).
+
+Next slice: Phase 2 — Library per DESIGN.md (page-head component,
+facet rail + chips, bulk bar with Add-to-shelf primary + overflow,
+view-toggle segmented control with a real active state, card
+metadata hierarchy).
