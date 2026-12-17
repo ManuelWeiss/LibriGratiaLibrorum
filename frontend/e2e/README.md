@@ -69,6 +69,7 @@ execution only avoids shared-server contention.
 | `sse-visibility.spec.ts` | Hidden tab closes the SSE stream; visible reconnect resends `Last-Event-ID` and the server replays the gap event (plus a mocked-fetch pass for close-before-open / single-stream / rapid toggles) |
 | `sse-consume.spec.ts` | Two contexts: admin edits a book title in context B (API); context A repaints with the new title without a reload, preserving a bulk selection; an open bulk-edit panel (draft intact) defers the repaint until Cancel flushes it |
 | `reader-view.spec.ts` | Book detail "Read" link → reader placeholder (title/MIME/byte count) in a `sandbox="allow-scripts"`-only iframe, plus the 404 "Book not found" path (content GET browser-stubbed; server legs proven Rust-side) |
+| `nav-shell.spec.ts` | Grouped nav labels (Browse / Organize / Admin) on Library; Users/Jobs hidden for non-admin bob, visible for admin alice; user dropdown opens, Log out reachable, Escape + click-outside close it; at 390px the "Menu" button opens the full grouped nav panel with no horizontal scroll (screenshots to `test-results/phase1-library-*.png`) |
 
 Selectors are `getByRole`/`getByLabel`/`getByText` against the
 existing markup (every input already carries an `aria-label` or a
