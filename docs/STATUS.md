@@ -2768,3 +2768,92 @@ Next slice: Phase 3 — Book detail per DESIGN.md (sticky header
 with Read/Download primary actions, compact progress strip, Files,
 secondary sections in a right rail; language display names already
 landed here).
+
+## UI Phase 3 — Book detail: sticky Read header, rail layout (landed, opencode/ui-phase-3)
+
+The seven-section single-column scroll is retired. Book detail is
+now a main column (sticky header / compact progress strip / Files)
+plus a right rail at >=900px holding Edit metadata, Match
+metadata, Move / Copy in that order; the rail stacks below the
+main column on narrow viewports. The sticky header (cover at
+112px, h1, meta dl, primary actions) sticks under the topbar
+(`top: var(--layout-topbar)`, `z-index: var(--z-bar)`, below the
+topbar overlay layer). Primary actions: Read (btn-primary;
+single readable file links straight to /reader/:uuid?file=<id>,
+multiple files open a small picker panel with one Read per file
+via the shell/library disclosure shape), Download (first file),
+and Add to shelf (the existing picker, relocated inline into the
+header actions - no standalone section). The duplicated Title row
+is dropped from the meta dl (the h1 carries it). Progress is a
+compact strip (percent + last read) with ONE labeled ratings
+group: Source rating (imported value, still editable in the Edit
+metadata form) vs Your rating (per-user, same putProgress
+save/clear behavior and 0-10 validation). The Files table gains
+an Actions header, short Read/Download buttons (the filename is
+already the File cell), and a nowrap Size cell (the 13.8 / MiB
+wrap is gone); the split bar and its at-least-one-file hint are
+unchanged. Edit/Match/Move internals are untouched.
+
+Drive-by (Phase 2 review finding, scope-growth vs server caps):
+the session selection can exceed the server 100-uuid batch cap
+(shelf-batch / bulk-edit / move are each 100, 400 above). The
+library bulk bar now disables Add/Edit/Move past 100 with the
+muted note "Selection is capped at 100 books for batch actions
+(server limit)". Merge is deliberately NOT capped client-side;
+the server <=20 rule and its 422 stay the feedback. That guard
+is the only library.ts change this phase.
+
+Token gaps (hand-maintained shims in tokens.css): sticky-header
+cover `--layout-cover-detail: 112px`; right-rail width
+`--layout-rail-width: 320px`. No new dependencies, no Tailwind,
+no API/backend changes.
+
+### Verification
+
+- 429 workspace tests passing (api 2, auth 7, calibre 10, cli 8,
+  collfs 15, core 2, formats 44, jobs 4, scanner 37, server 275,
+  storage 25 - no Rust changes in this slice). `cargo
+  clippy --workspace --all-targets -D warnings` clean, `cargo
+  fmt --check` clean, `jscpd` green (111 clones / 2.60%, exit 0).
+  `npm run build` (tsc + vite) green (Node v22.24.0 on the box).
+- Playwright 48/48 green, including the new
+  book-detail-phase3.spec.ts (5 tests: single-file header Read
+  navigates to the reader with the file id in the URL; multi-file
+  Read opens the picker and the chosen file navigates; sticky
+  header computed position/top + no Title row + ratings group +
+  short actions + nowrap size + rail order; >100 selection
+  disables Add/Edit/Move with the cap note while Merge stays
+  enabled; screenshots at 1280/780 asserting Read above the fold
+  plus rail-vs-stacked geometry). Existing specs updated for the
+  short Read buttons (reader-view, progress-sync scope the header
+  primary to .book-detail-header). Screenshots:
+  frontend/test-results/phase3-book-detail-1280.png and
+  phase3-book-detail-780.png; page heights 1599px at 1280 and
+  2260px at 780 (DESIGN.md pre-Phase-3 height was ~2,400px).
+- Honest stub notes: the multi-file leg stub-widens the real
+  detail GET to two files (seeds are single-file; a real
+  two-file book needs a merge that would destroy shared
+  fixtures), and the >100 leg stubs the list GET to 101 books
+  returned on one page. What runs for real in both legs is the
+  component path under test (picker disclosure + navigation;
+  bulk-bar sync() disable logic + cap note), only the payload
+  shape is widened.
+- Pre-existing bug found, NOT fixed (out of scope - the only
+  library.ts change allowed this phase was the cap guard): the
+  pagination Next/Previous buttons always render disabled. The
+  `h()` helper sets `disabled: ""` as an attribute, and a
+  present boolean attribute disables the button regardless of
+  value, so offset pagination past page 1 is unreachable in the
+  UI (Phase 2 e2e only ever asserted the disabled state at 5
+  books). Follow-up slice should fix the helper or the call site
+  and add a two-page e2e.
+- File-size notes: `frontend/src/views/book.ts` 756 (one view:
+  header + progress/ratings + files + shelf picker + edit/match/
+  move sections; section closures share detail state, so it stays
+  whole); `style.css` 958 (one design system + one rule group per
+  feature area, Phase 3 group appended); `library.ts` 1227
+  (Phase 2 file + the 100-cap guard in sync()).
+
+Next slice: Phase 4 — Admin / health per DESIGN.md (Users, Jobs;
+tables with >6 columns must not overflow the page), plus the
+pagination disabled-attribute fix noted above.

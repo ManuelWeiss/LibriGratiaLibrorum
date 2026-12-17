@@ -79,6 +79,48 @@ function relationTooLarge(list: string[]): boolean {
   return list.length > EDIT_RELATION_MAX_ENTRIES || list.some((entry) => entry.length > EDIT_FIELD_MAX);
 }
 
+/**
+ * Toggle wiring for the multi-file Read picker, in the shape of the
+ * shell/library disclosures (main.ts / library.ts): the button
+ * toggles, click-outside closes, Escape closes with focus returned
+ * to the button. Document listeners self-remove once the button
+ * unmounts (the isConnected pattern from library.ts), since this
+ * view has no unmount hook.
+ */
+function wireFilePicker(button: HTMLButtonElement, panel: HTMLElement): void {
+  let open = false;
+  const setOpen = (next: boolean): void => {
+    open = next;
+    button.setAttribute("aria-expanded", String(next));
+    if (next) panel.removeAttribute("hidden");
+    else panel.setAttribute("hidden", "");
+  };
+  const onDocClick = (event: MouseEvent): void => {
+    if (!button.isConnected) {
+      document.removeEventListener("click", onDocClick);
+      return;
+    }
+    if (!open) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && (button.contains(target) || panel.contains(target))) return;
+    setOpen(false);
+  };
+  const onKey = (event: KeyboardEvent): void => {
+    if (!button.isConnected) {
+      document.removeEventListener("keydown", onKey);
+      return;
+    }
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      setOpen(false);
+      button.focus();
+    }
+  };
+  button.addEventListener("click", () => setOpen(!open));
+  document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onKey);
+}
+
 export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string): Promise<void> {
   const uuid = ctx.match.params["uuid"] ?? "";
   clear(host);
@@ -106,7 +148,6 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   };
   const title = displayTitle(detail);
   const meta: Array<[string, string | HTMLElement]> = [];
-  meta.push(["Title", title]);
   // Authors arrive as one joined string ("Last, First" form), which
   // cannot be split reliably — link the whole value as one search,
   // exactly like clicking the author facet in the library view.
@@ -117,7 +158,8 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   if (detail.publisher) meta.push(["Publisher", detail.publisher]);
   if (detail.pubdate) meta.push(["Published", detail.pubdate]);
   if (detail.language) meta.push(["Language", languageName(detail.language) ?? detail.language]);
-  if (detail.source_rating !== null) meta.push(["Rating", String(detail.source_rating)]);
+  // No Title row (the h1 carries it) and no Rating row: the source
+  // rating lives in the merged ratings group below (Phase 3).
   const dl = h("dl", { class: "meta-list" });
   for (const [term, value] of meta) {
     dl.append(h("dt", {}, term), h("dd", {}, value));
@@ -182,23 +224,38 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
       await renderBook(host, ctx, "Rating cleared.");
     })();
   });
-  const progressSection = h(
-    "section",
-    { class: "progress card" },
-    h("h2", {}, "Your progress"),
-    progressInfo,
+  // ONE labeled ratings group (Phase 3): "Source rating" is the
+  // imported value (editable via the Edit metadata form below,
+  // unchanged); "Your rating" is the per-user value saved through
+  // putProgress with the same save/clear behavior + validation.
+  const ratingsGroup = h(
+    "div",
+    { class: "ratings-group" },
     h(
-      "p",
-      { class: "help-block" },
-      `Your rating (${USER_RATING_MIN}–${USER_RATING_MAX}) is separate from the imported rating above.`,
+      "div",
+      { class: "rating-row" },
+      h("span", { class: "rating-label" }, "Source rating"),
+      h(
+        "span",
+        { class: "rating-value" },
+        detail.source_rating === null ? "Not set" : String(detail.source_rating),
+      ),
+      h("span", { class: "muted" }, "Imported \u2014 edit in Edit metadata"),
     ),
     h(
       "div",
-      { class: "inline-form" },
+      { class: "rating-row" },
       h("label", { class: "shelf-picker" }, `Your rating (${USER_RATING_MIN}–${USER_RATING_MAX})`, ratingInput),
       saveRatingBtn,
       clearRatingBtn,
     ),
+  );
+  const progressSection = h(
+    "section",
+    { class: "progress-strip card" },
+    h("h2", {}, "Your progress"),
+    progressInfo,
+    ratingsGroup,
     progressStatus,
   );
 
@@ -240,13 +297,17 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
         }
         syncSplit();
       });
+      // Short action buttons (Phase 3): the filename already sits
+      // in the File cell, so the full-filename links were noise.
       const download = document.createElement("a");
       download.href = `/api/v1/books/${encodeURIComponent(detail.uuid)}/files/${file.id}/download`;
-      download.textContent = `Download ${file.filename}`;
+      download.textContent = "Download";
+      download.className = "btn";
       download.setAttribute("download", file.filename);
       const read = document.createElement("a");
       read.href = `/reader/${encodeURIComponent(detail.uuid)}?file=${encodeURIComponent(String(file.id))}`;
-      read.textContent = `Read ${file.filename}`;
+      read.textContent = "Read";
+      read.className = "btn";
       read.dataset.route = "";
       tbody.append(
         h(
@@ -255,13 +316,13 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
           h("td", {}, box),
           h("td", {}, file.filename),
           h("td", {}, file.format),
-          h("td", {}, formatSize(file.size)),
+          h("td", { class: "file-size" }, formatSize(file.size)),
           h("td", {}, download, " ", read),
         ),
       );
     }
     table.append(
-      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "File"), h("th", {}, "Format"), h("th", {}, "Size"), h("th", {}, ""))),
+      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "File"), h("th", {}, "Format"), h("th", {}, "Size"), h("th", {}, "Actions"))),
       tbody,
     );
     splitBtn.addEventListener("click", () => {
@@ -290,7 +351,9 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     );
   }
 
-  const shelfSection = h("section", { class: "add-shelf" }, h("h2", {}, "Add to shelf"));
+  // Add to shelf: the existing picker, relocated into the sticky
+  // header actions (Phase 3) - no longer a standalone section.
+  const shelfSection = h("section", { class: "book-detail-shelf" }, h("h2", {}, "Add to shelf"));
   const shelfStatus = h("div", {});
   shelfSection.append(shelfStatus);
   try {
@@ -616,14 +679,78 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     );
   }
 
+  // Sticky header primary actions (Phase 3, DESIGN.md Layout
+  // book-detail): Read above the fold. A single readable file
+  // links straight to the reader; multiple files open a small
+  // picker panel (one Read per file). Download takes the first
+  // file. The full Files section below stays for management.
+  const headerActions = h("div", { class: "book-detail-actions" });
+  if (detail.files.length === 1) {
+    const only = detail.files[0];
+    if (only) {
+      const readLink = document.createElement("a");
+      readLink.href = `/reader/${encodeURIComponent(detail.uuid)}?file=${encodeURIComponent(String(only.id))}`;
+      readLink.textContent = "Read";
+      readLink.className = "btn btn-primary";
+      readLink.dataset.route = "";
+      headerActions.append(readLink);
+    }
+  } else if (detail.files.length > 1) {
+    const pickerPanel = h("div", { class: "file-picker", id: "read-file-picker", hidden: "" });
+    for (const file of detail.files) {
+      const readLink = document.createElement("a");
+      readLink.href = `/reader/${encodeURIComponent(detail.uuid)}?file=${encodeURIComponent(String(file.id))}`;
+      readLink.textContent = "Read";
+      readLink.className = "btn";
+      readLink.dataset.route = "";
+      pickerPanel.append(h("div", { class: "file-picker-row" }, h("span", {}, file.filename), readLink));
+    }
+    const readBtn = h(
+      "button",
+      { type: "button", class: "btn btn-primary", "aria-expanded": "false", "aria-controls": "read-file-picker" },
+      "Read",
+    );
+    wireFilePicker(readBtn, pickerPanel);
+    headerActions.append(readBtn, pickerPanel);
+  }
+  if (detail.files.length > 0) {
+    const first = detail.files[0];
+    if (first) {
+      const downloadLink = document.createElement("a");
+      downloadLink.href = `/api/v1/books/${encodeURIComponent(detail.uuid)}/files/${first.id}/download`;
+      downloadLink.textContent = "Download";
+      downloadLink.className = "btn";
+      downloadLink.setAttribute("download", first.filename);
+      headerActions.append(downloadLink);
+    }
+  }
+  headerActions.append(shelfSection);
+
+  const bookHeader = h(
+    "div",
+    { class: "book-detail-header" },
+    coverImg(detail.uuid, `Cover of ${title}`, [title, detail.authors ?? ""]),
+    h("div", { class: "book-detail-title" }, h("h1", {}, title), dl),
+    headerActions,
+  );
+
+  // Main column (header / progress / files) plus right rail on
+  // wide viewports (Edit, Match, Move/Copy - curator frequency
+  // order); the rail stacks below the main column on narrow
+  // ones. Internal section content/behavior is unchanged.
   host.append(
-    h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`, [title, detail.authors ?? ""]), h("div", {}, h("h1", {}, title), dl)),
     ...(flash === undefined ? [] : [infoBanner(flash)]),
-    progressSection,
-    filesSection,
-    shelfSection,
-    moveSection,
-    ...(matchSection === null ? [] : [matchSection]),
-    ...(editSection === null ? [] : [editSection]),
+    h(
+      "div",
+      { class: "book-detail-layout" },
+      h("div", { class: "book-detail-main" }, bookHeader, progressSection, filesSection),
+      h(
+        "div",
+        { class: "book-detail-rail" },
+        ...(editSection === null ? [] : [editSection]),
+        ...(matchSection === null ? [] : [matchSection]),
+        moveSection,
+      ),
+    ),
   );
 }
