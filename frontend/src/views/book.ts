@@ -8,7 +8,7 @@
 import { ApiProblemError, describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, languageName, link, loading, seriesLabel } from "../ui.js";
 import { mountMatchPanel } from "./match.js";
 import { mountMovePanel } from "./move.js";
 
@@ -116,7 +116,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   if (series && detail.series) meta.push(["Series", searchLink(series, detail.series)]);
   if (detail.publisher) meta.push(["Publisher", detail.publisher]);
   if (detail.pubdate) meta.push(["Published", detail.pubdate]);
-  if (detail.language) meta.push(["Language", detail.language]);
+  if (detail.language) meta.push(["Language", languageName(detail.language) ?? detail.language]);
   if (detail.source_rating !== null) meta.push(["Rating", String(detail.source_rating)]);
   const dl = h("dl", { class: "meta-list" });
   for (const [term, value] of meta) {
@@ -617,7 +617,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   }
 
   host.append(
-    h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`), h("div", {}, h("h1", {}, title), dl)),
+    h("div", { class: "book-head" }, coverImg(detail.uuid, `Cover of ${title}`, [title, detail.authors ?? ""]), h("div", {}, h("h1", {}, title), dl)),
     ...(flash === undefined ? [] : [infoBanner(flash)]),
     progressSection,
     filesSection,

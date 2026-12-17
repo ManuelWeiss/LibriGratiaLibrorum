@@ -1,38 +1,57 @@
 // Library: browse (/api/v1/books) or search (/api/v1/search) with
-// facets. Facets come from the search response; clicking one re-runs
-// the search with that value (the API has no separate facet-filter
-// parameter). Layouts: grid, list, and by-author (one row per author,
-// see `groupByAuthor`). Clicking an author row header filters the
-// normal grid to that author (FTS text search; see `pickAuthor`).
+// facets. Facets come from the search response; clicking one toggles
+// it as a removable chip above the results (it never replaces the
+// text query). The text query and the active facet chips combine with
+// AND semantics: the effective query is `text + facet values` sent as
+// one FTS query (`fts_escape` ANDs every term server-side). Author
+// and series chips are precise (those columns are indexed); language
+// and format chips are best-effort terms, because the FTS index has
+// no language/format columns — searching the code ("en") matches
+// books whose indexed text carries that token.
 //
-// Multi-select: checkboxes on cards/rows feed a page-scoped selection
-// (cleared on every user-triggered re-render — no cross-page memory;
-// live SSE repaints preserve it instead, see the subscription at the
-// bottom of `renderLibrary`). The bulk bar
-// (count + shelf picker + Add + Merge + Edit + Move) calls the batch
-// endpoint exactly once for Add (all-or-nothing, so the UI reports a
-// single 204 success or the problem detail — partial states cannot
-// happen); Merge (≥2 selected) opens a survivor picker and calls
-// mergeBooks(uuids, survivor) once — success clears the selection
-// with an info banner, errors banner the problem detail and keep
-// the selection (no navigation). Edit (≥1 selected) opens a field
-// picker and calls bulkEditBook(uuids, patch) once for the whole
-// selection — success ("Updated N books.") clears the selection and
-// re-renders the page, errors banner the problem detail and keep
-// the selection (no navigation). Move (≥1 selected) opens the shared
-// move panel (see `views/move.ts`): admin success clears + re-renders,
-// failures / non-admin queued keep the selection.
+// Browse-mode facets: API GAP. `listBooks` returns no facet data and
+// the search endpoint rejects an empty `q` (400), so no match-all
+// facet fetch exists; the facet rail renders in search mode only.
+// Facets in browse need a server change (facet support on /books or
+// an empty-q match-all) — deliberately out of slice.
+// Layouts: grid, list, and by-author (one row per author, see
+// `groupByAuthor`). Clicking an author row header filters the normal
+// grid to that author (FTS text search; see `pickAuthor`).
+//
+// Multi-select: checkboxes on cards/rows feed a session-scoped
+// selection (a Set that lives for the view session). It survives
+// pagination, layout toggles, facet toggles, and live SSE repaints;
+// it clears on a new text search, an author pick, the bar's Clear
+// button, and successful bulk actions. The sticky bulk bar
+// (count + shelf picker + Add + Actions overflow) is hidden at zero
+// selection. With selection > 0 it pins to the viewport bottom and
+// holds Add-to-shelf (primary) plus an Actions menu
+// (Merge / Edit / Move) in the shell's disclosure pattern; the
+// Merge/Edit/Move forms render as inline panels just above the bar.
+// The batch endpoint is called exactly once for Add (all-or-nothing,
+// so the UI reports a single 204 success or the problem detail —
+// partial states cannot happen); Merge (≥2 selected) opens a survivor
+// picker and calls mergeBooks(uuids, survivor) once — success clears
+// the selection with an info banner, errors banner the problem
+// detail and keep the selection (no navigation); Edit (≥1 selected)
+// opens a field picker and calls bulkEditBook(uuids, patch) once for
+// the whole selection — success ("Updated N books.") clears the
+// selection and re-renders the page, errors banner the problem
+// detail and keep the selection (no navigation); Move (≥1 selected)
+// opens the shared move panel (see `views/move.ts`): admin success
+// clears + re-renders, failures / non-admin queued keep the selection.
 
 import type { BookDto, SearchResponse } from "../api.js";
 import { describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, link, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, seriesLabel } from "../ui.js";
 import { formatPercent } from "./book.js";
 import { mountMovePanel } from "./move.js";
 
-const PAGE_SIZE = 50;
+const DEFAULT_PAGE_SIZE = 50;
+const PAGE_SIZES = [25, 50, 100];
 
 // Frontend mirrors of the server validation caps (same caps as the
 // single-book form in `views/book.ts`): plain fields 8192,
@@ -205,7 +224,7 @@ function bookAuthors(book: BookDto): string[] {
  * "Unknown author" group (last, not alphabetical — it is not a name).
  *
  * Page-scope v1: grouping covers only the current page's retained
- * items (≤ PAGE_SIZE from the list/search call that already ran) —
+ * items (≤ the page-size from the list/search call that already ran) —
  * no extra per-row fetches. A library larger than one page therefore
  * groups page-by-page; widening to a full-set fetch is a follow-up.
  */
@@ -257,19 +276,41 @@ function selectionCheckbox(
   return input;
 }
 
+/**
+ * Thin reading-progress bar (DESIGN.md book-card: progress as a bar,
+ * not text). The percent is exposed to assistive tech via
+ * role="progressbar" + aria-valuenow (+ aria-label "42% read").
+ */
+function progressBar(percent: number): HTMLElement {
+  const bar = h("div", { class: "progress-bar", role: "progressbar" });
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  bar.setAttribute("aria-valuenow", String(Math.round(percent)));
+  bar.setAttribute("aria-label", formatPercent(percent));
+  const fill = h("div", { class: "progress-fill" });
+  fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+  bar.append(fill);
+  return bar;
+}
+
 function bookCard(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
-  const sub: string[] = [];
-  if (book.authors) sub.push(book.authors);
+  // Metadata hierarchy, capped at three facts (DESIGN.md book-card):
+  // authors (ink); series · year · language display name (muted);
+  // progress as a thin bar. Source rating and your rating are
+  // separate labeled components, never one string.
+  const meta: string[] = [];
   const series = seriesLabel(book.series, book.series_index);
-  if (series) sub.push(series);
-  if (book.pubdate) sub.push(book.pubdate);
-  if (book.language) sub.push(book.language);
-  if (book.source_rating !== null) sub.push(`★ ${book.source_rating}`);
-  // Per-user progress (Phase 4 progress sync): "42% read" on the
-  // card; the user's rating is labelled "Your" so it cannot be
-  // confused with the imported source rating's star.
-  if (book.progress_percent !== null) sub.push(formatPercent(book.progress_percent));
-  if (book.user_rating !== null) sub.push(`Your rating ${book.user_rating}`);
+  if (series) meta.push(series);
+  if (book.pubdate) meta.push(book.pubdate);
+  if (book.language) meta.push(languageName(book.language) ?? book.language);
+
+  const ratings: HTMLElement[] = [];
+  if (book.source_rating !== null) {
+    ratings.push(h("span", {}, h("span", { class: "rating-label" }, "Source "), `★ ${book.source_rating}`));
+  }
+  if (book.user_rating !== null) {
+    ratings.push(h("span", {}, h("span", { class: "rating-label" }, "Yours "), `${book.user_rating}`));
+  }
 
   const title = displayTitle(book);
   const titleLink = document.createElement("a");
@@ -277,14 +318,16 @@ function bookCard(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
   titleLink.textContent = title;
   titleLink.dataset.route = "";
 
-  return h(
-    "article",
-    { class: "book-card card" },
+  const facts: HTMLElement[] = [
     h("label", { class: "check" }, checkbox, " Select"),
-    coverImg(book.uuid, `Cover of ${title}`),
+    coverImg(book.uuid, `Cover of ${title}`, [title, book.authors ?? ""]),
     h("h3", {}, titleLink),
-    h("p", { class: "muted" }, sub.join(" · ") || "No metadata"),
-  );
+  ];
+  if (book.authors) facts.push(h("p", { class: "card-authors" }, book.authors));
+  if (meta.length > 0) facts.push(h("p", { class: "muted card-meta" }, meta.join(" · ")));
+  if (ratings.length > 0) facts.push(h("p", { class: "card-ratings" }, ...ratings));
+  if (book.progress_percent !== null) facts.push(progressBar(book.progress_percent));
+  return h("article", { class: "book-card card" }, ...facts);
 }
 
 function bookRow(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
@@ -302,30 +345,47 @@ function bookRow(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
     h("td", {}, book.authors ?? "—"),
     h("td", {}, series ?? "—"),
     h("td", {}, book.pubdate ?? "—"),
-    h("td", {}, book.language ?? "—"),
+    h("td", {}, languageName(book.language) ?? "—"),
     h("td", {}, progress),
   );
 }
 
-/** Facet column; clicking a value searches for it. */
-function facetsColumn(search: SearchResponse, onPick: (value: string) => void): HTMLElement {
-  const groups: Array<[string, Array<{ name: string; count: number }>]> = [
-    ["Authors", search.facets.authors],
-    ["Series", search.facets.series],
-    ["Languages", search.facets.languages],
-    ["Formats", search.facets.formats],
+/** One active facet chip: the FTS term plus its display label. */
+interface ActiveFacet {
+  value: string;
+  label: string;
+}
+
+/**
+ * Facet column; clicking a value toggles its chip (never replaces
+ * the text query — see the module comment for the AND semantics).
+ * Language facet values render as display names; the query keeps the
+ * raw code. Active facets carry aria-pressed + the chip accent.
+ */
+function facetsColumn(
+  search: SearchResponse,
+  active: Set<string>,
+  onToggle: (value: string, label: string) => void,
+): HTMLElement {
+  const groups: Array<[string, Array<{ name: string; count: number }>, (name: string) => string]> = [
+    ["Authors", search.facets.authors, (name) => name],
+    ["Series", search.facets.series, (name) => name],
+    ["Languages", search.facets.languages, (name) => languageName(name) ?? name],
+    ["Formats", search.facets.formats, (name) => name],
   ];
   const col = h("aside", { class: "facets" });
-  for (const [label, values] of groups) {
+  for (const [label, values, display] of groups) {
     if (values.length === 0) continue;
     const list = h("ul", { class: "facet-list" });
     for (const facet of values.slice(0, 20)) {
+      const facetLabel = display(facet.name);
       const button = h(
         "button",
         { type: "button", class: "facet-btn" },
-        `${facet.name} (${facet.count})`,
+        `${facetLabel} (${facet.count})`,
       );
-      button.addEventListener("click", () => onPick(facet.name));
+      button.setAttribute("aria-pressed", active.has(facet.name) ? "true" : "false");
+      button.addEventListener("click", () => onToggle(facet.name, facetLabel));
       list.append(h("li", {}, button));
     }
     col.append(h("h3", {}, label), list);
@@ -333,20 +393,94 @@ function facetsColumn(search: SearchResponse, onPick: (value: string) => void): 
   return col;
 }
 
-function pagination(total: number, limit: number, offset: number, onPage: (offset: number) => void): HTMLElement {
+/** Removable facet chips above the results (DESIGN.md chip). */
+function chipsRow(facets: ActiveFacet[], onRemove: (facet: ActiveFacet) => void): HTMLElement | null {
+  if (facets.length === 0) return null;
+  const row = h("div", { class: "active-chips" });
+  for (const facet of facets) {
+    const chip = h("button", { type: "button", class: "chip" }, `${facet.label} ×`);
+    chip.setAttribute("aria-label", `Remove filter ${facet.label}`);
+    chip.addEventListener("click", () => onRemove(facet));
+    row.append(chip);
+  }
+  return row;
+}
+
+function pagination(
+  total: number,
+  limit: number,
+  offset: number,
+  pageSize: number,
+  onPage: (offset: number) => void,
+  onPageSize: (size: number) => void,
+): HTMLElement {
   const from = total === 0 ? 0 : offset + 1;
   const to = Math.min(offset + limit, total);
   const prev = h("button", { type: "button", class: "btn", disabled: offset === 0 ? "disabled" : "" }, "← Previous");
   const next = h("button", { type: "button", class: "btn", disabled: to >= total ? "disabled" : "" }, "Next →");
   prev.addEventListener("click", () => onPage(Math.max(0, offset - limit)));
   next.addEventListener("click", () => onPage(offset + limit));
+  const sizeSelect = document.createElement("select");
+  sizeSelect.setAttribute("aria-label", "Page size");
+  for (const size of PAGE_SIZES) {
+    const option = document.createElement("option");
+    option.value = String(size);
+    option.textContent = String(size);
+    option.selected = size === pageSize;
+    sizeSelect.append(option);
+  }
+  sizeSelect.addEventListener("change", () => onPageSize(Number(sizeSelect.value)));
   return h(
     "div",
     { class: "pagination" },
     prev,
     h("span", { class: "muted" }, `Showing ${from}–${to} of ${total}`),
+    sizeSelect,
     next,
   );
+}
+
+/**
+ * Disclosure wiring for the bulk-bar Actions menu, in the shape of
+ * the shell's user-menu disclosure (main.ts): the button toggles,
+ * click-outside closes, Escape closes with focus returned to the
+ * button. Document listeners self-remove once the button unmounts
+ * (the isAlive pattern from sse_consume.ts), since this view has no
+ * unmount hook. Returns the close used by menu-item click handlers.
+ */
+function wireActionsMenu(host: HTMLElement, button: HTMLButtonElement, panel: HTMLElement): () => void {
+  let open = false;
+  const setOpen = (next: boolean): void => {
+    open = next;
+    button.setAttribute("aria-expanded", String(next));
+    if (next) panel.removeAttribute("hidden");
+    else panel.setAttribute("hidden", "");
+  };
+  const onDocClick = (event: MouseEvent): void => {
+    if (!host.isConnected || !button.isConnected) {
+      document.removeEventListener("click", onDocClick);
+      return;
+    }
+    if (!open) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && (button.contains(target) || panel.contains(target))) return;
+    setOpen(false);
+  };
+  const onKey = (event: KeyboardEvent): void => {
+    if (!host.isConnected || !button.isConnected) {
+      document.removeEventListener("keydown", onKey);
+      return;
+    }
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      setOpen(false);
+      button.focus();
+    }
+  };
+  button.addEventListener("click", () => setOpen(!open));
+  document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onKey);
+  return () => setOpen(false);
 }
 
 interface BulkBar {
@@ -360,14 +494,18 @@ interface BulkBar {
 export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   let query = ctx.match.query["q"] ?? "";
   let offset = 0;
+  let pageSize = DEFAULT_PAGE_SIZE;
   let mode: ViewMode = "grid";
+  // Active facet chips (see module comment): each chip ANDs its raw
+  // value into the FTS query alongside the text query.
+  const activeFacets: ActiveFacet[] = [];
   // Author filter (by-author header click, see pickAuthor): set while
   // the full grid shows one author's books; the banner in `render`
   // offers the way back. Mode toggles keep it (grid/list of the same
   // filtered set); a fresh search submit or facet pick clears it.
   let authorFilter: string | null = null;
-  // Page-scoped selection: cleared at the top of every render, so it
-  // never leaks across pages, queries, or layouts.
+  // Session-scoped selection (see module comment): survives
+  // pagination, layout, facet toggles, and live repaints.
   const selected = new Set<string>();
   // One-shot info banner shown by the next render (bulk-edit success
   // re-renders the page, so the banner must survive that re-render).
@@ -406,7 +544,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     const boxes: HTMLInputElement[] = [];
     const status = h("div", {});
     const panel = h("div", {});
-    const count = h("span", { class: "muted" }, "0 selected");
+    const count = h("span", { class: "bulk-count" }, "0 selected");
     const selectAll = document.createElement("input");
     selectAll.type = "checkbox";
     selectAll.setAttribute("aria-label", "Select all on this page");
@@ -420,22 +558,46 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     const picker = h("label", { class: "shelf-picker" }, "Shelf", select);
     const addBtn = h("button", { type: "button", class: "btn btn-primary" }, "Add to shelf");
     addBtn.disabled = true;
-    const mergeBtn = h("button", { type: "button", class: "btn" }, "Merge");
-    mergeBtn.disabled = true;
-    const editBtn = h("button", { type: "button", class: "btn" }, "Edit");
-    editBtn.disabled = true;
-    const moveBtn = h("button", { type: "button", class: "btn" }, "Move");
-    moveBtn.disabled = true;
+    const clearBtn = h("button", { type: "button", class: "btn" }, "Clear");
+    const actionsBtn = h(
+      "button",
+      { type: "button", class: "btn", "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "actions-menu" },
+      "Actions",
+    );
+    actionsBtn.disabled = true;
+    const mergeItem = h("button", { type: "button", class: "btn actions-item", role: "menuitem" }, "Merge");
+    mergeItem.disabled = true;
+    const editItem = h("button", { type: "button", class: "btn actions-item", role: "menuitem" }, "Edit");
+    editItem.disabled = true;
+    const moveItem = h("button", { type: "button", class: "btn actions-item", role: "menuitem" }, "Move");
+    moveItem.disabled = true;
+    const actionsMenu = h(
+      "div",
+      { class: "actions-menu", role: "menu", id: "actions-menu", hidden: "" },
+      mergeItem,
+      editItem,
+      moveItem,
+    );
+    const actionsWrap = h("div", { class: "actions-wrap" }, actionsBtn, actionsMenu);
+    const closeMenu = wireActionsMenu(host, actionsBtn, actionsMenu);
 
     function sync(): void {
       count.textContent = `${selected.size} selected`;
+      // Hidden at zero selection (DESIGN.md bulk-bar): the bar shows
+      // only while a selection exists; result totals live in the
+      // pagination row, which is always visible. Exception: a status
+      // banner (add-to-shelf / merge success) renders inside the bar
+      // right after clearing the selection, so the bar stays visible
+      // while it has content.
+      bar.hidden = selected.size === 0 && status.childNodes.length === 0;
       const pageSelected = items.filter((book) => selected.has(book.uuid)).length;
       selectAll.checked = items.length > 0 && pageSelected === items.length;
       selectAll.indeterminate = pageSelected > 0 && pageSelected < items.length;
       addBtn.disabled = selected.size === 0 || select.value === "";
-      mergeBtn.disabled = selected.size < 2;
-      editBtn.disabled = selected.size < 1;
-      moveBtn.disabled = selected.size < 1;
+      actionsBtn.disabled = selected.size === 0;
+      mergeItem.disabled = selected.size < 2;
+      editItem.disabled = selected.size < 1;
+      moveItem.disabled = selected.size < 1;
     }
 
     // A checkbox change invalidates any open merge/bulk-edit snapshot.
@@ -458,12 +620,17 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       for (const box of boxes) box.checked = selectAll.checked;
       selectionChanged();
     });
+    clearBtn.addEventListener("click", () => {
+      selected.clear();
+      for (const box of boxes) box.checked = false;
+      selectionChanged();
+    });
     select.addEventListener("change", sync);
     addBtn.addEventListener("click", () => {
       void (async () => {
         clear(status);
-        // Page order (not click order) keeps shelf order deterministic.
-        const uuids = items.filter((book) => selected.has(book.uuid)).map((book) => book.uuid);
+        // Whole (possibly cross-page) selection, in click order.
+        const uuids = [...selected];
         if (uuids.length === 0 || select.value === "") return;
         addBtn.disabled = true;
         try {
@@ -478,33 +645,40 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         sync();
       })();
     });
-    mergeBtn.addEventListener("click", () => {
-      // Page order (not click order) keeps the default survivor stable.
-      const chosen = items.filter((book) => selected.has(book.uuid));
+    mergeItem.addEventListener("click", () => {
+      closeMenu();
+      // Whole (possibly cross-page) selection, in click order. Titles
+      // resolve from the current page; off-page books have no client
+      // metadata, so they read "Another selected book" (never a raw id).
+      const chosen = [...selected];
       if (chosen.length < 2) return;
       const first = chosen[0];
       if (!first) return;
       clear(status);
       clear(panel);
-      let survivorUuid = first.uuid;
+      let survivorUuid = first;
+      function titleFor(uuid: string): string {
+        const found = items.find((book) => book.uuid === uuid);
+        return found ? displayTitle(found) : "Another selected book";
+      }
       const text = h("p", {});
       function setText(): void {
-        const title = displayTitle(chosen.find((book) => book.uuid === survivorUuid) ?? first);
+        const title = titleFor(survivorUuid);
         text.textContent = `Merge ${chosen.length} books into "${title}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
       }
       const picker = h("div", {});
-      chosen.forEach((book, index) => {
+      chosen.forEach((uuid, index) => {
         const radio = document.createElement("input");
         radio.type = "radio";
         radio.name = "merge-survivor";
-        radio.value = book.uuid;
+        radio.value = uuid;
         radio.checked = index === 0;
-        radio.setAttribute("aria-label", `Keep ${displayTitle(book)}`);
+        radio.setAttribute("aria-label", `Keep ${titleFor(uuid)}`);
         radio.addEventListener("change", () => {
           survivorUuid = radio.value;
           setText();
         });
-        picker.append(h("label", { class: "check" }, radio, ` ${displayTitle(book)}`));
+        picker.append(h("label", { class: "check" }, radio, ` ${titleFor(uuid)}`));
       });
       setText();
       const cancelBtn = h("button", { type: "button", class: "btn" }, "Cancel");
@@ -517,12 +691,12 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       });
       confirmBtn.addEventListener("click", () => {
         void (async () => {
-          const uuids = chosen.map((book) => book.uuid);
+          const uuids = chosen;
           const survivor = survivorUuid;
-          const survivorTitle = displayTitle(chosen.find((book) => book.uuid === survivor) ?? first);
+          const survivorTitle = titleFor(survivor);
           confirmBtn.disabled = true;
           cancelBtn.disabled = true;
-          mergeBtn.disabled = true;
+          mergeItem.disabled = true;
           clear(status);
           try {
             await ctx.api.mergeBooks(uuids, survivor);
@@ -537,7 +711,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
             status.append(errorBanner(describeError(error)));
             confirmBtn.disabled = false;
             cancelBtn.disabled = false;
-            mergeBtn.disabled = selected.size < 2;
+            mergeItem.disabled = selected.size < 2;
           }
         })();
       });
@@ -546,16 +720,17 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       );
     });
 
-    editBtn.addEventListener("click", () => {
-      // Page order (not click order) keeps the batch deterministic.
-      const chosen = items.filter((book) => selected.has(book.uuid));
-      if (chosen.length < 1) return;
+    editItem.addEventListener("click", () => {
+      closeMenu();
+      // Whole (possibly cross-page) selection, in click order.
+      const uuids = [...selected];
+      if (uuids.length < 1) return;
       clear(status);
       clear(panel);
       const text = h(
         "p",
         {},
-        `Edit ${chosen.length} selected book${chosen.length === 1 ? "" : "s"}: the same patch applies to every selected book. Check a field to set it on all of them, or Clear it; unchecked fields are left unchanged. The batch is all-or-nothing — one bad book rejects the whole batch and nothing is written.`,
+        `Edit ${uuids.length} selected book${uuids.length === 1 ? "" : "s"}: the same patch applies to every selected book. Check a field to set it on all of them, or Clear it; unchecked fields are left unchanged. The batch is all-or-nothing — one bad book rejects the whole batch and nothing is written.`,
       );
       const rowsEl = h("div", {});
       const rows: BulkEditRow[] = [];
@@ -679,10 +854,9 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
             fail("No fields selected to edit.");
             return;
           }
-          const uuids = chosen.map((book) => book.uuid);
           applyBtn.disabled = true;
           cancelBtn.disabled = true;
-          editBtn.disabled = true;
+          editItem.disabled = true;
           // No per-book partial reporting: bulk-edit is all-or-nothing
           // by API design (one bad book rejects the whole batch with
           // zero writes), so the UI can only report one success or
@@ -702,7 +876,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
             status.append(errorBanner(describeError(error)));
             applyBtn.disabled = false;
             cancelBtn.disabled = false;
-            editBtn.disabled = selected.size < 1;
+            editItem.disabled = selected.size < 1;
           }
         })();
       });
@@ -711,17 +885,18 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       );
     });
 
-    moveBtn.addEventListener("click", () => {
-      // Page order (not click order) keeps the batch deterministic.
-      const chosen = items.filter((book) => selected.has(book.uuid));
-      if (chosen.length < 1) return;
+    moveItem.addEventListener("click", () => {
+      closeMenu();
+      // Whole (possibly cross-page) selection, in click order.
+      const uuids = [...selected];
+      if (uuids.length < 1) return;
       clear(status);
-      moveBtn.disabled = true;
+      moveItem.disabled = true;
       mountMovePanel(
         ctx,
         panel,
         status,
-        chosen.map((book) => book.uuid),
+        uuids,
         {
           // Admin success: clear + re-render; the banner survives
           // through `bulkFlash` (shown by `render`). Failures and
@@ -742,14 +917,13 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
 
     const bar = h(
       "div",
-      { class: "bulk-bar inline-form" },
+      { class: "bulk-bar bulk-bar-sticky inline-form", hidden: "" },
       h("label", { class: "check" }, selectAll, " Select all on page"),
       count,
       picker,
       addBtn,
-      mergeBtn,
-      editBtn,
-      moveBtn,
+      actionsWrap,
+      clearBtn,
       status,
     );
 
@@ -814,6 +988,9 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   function pickAuthor(author: string): void {
     query = author;
     searchInput.value = author;
+    // A fresh filter context: chips and selection do not carry over.
+    activeFacets.splice(0);
+    selected.clear();
     authorFilter = author;
     offset = 0;
     mode = "grid";
@@ -858,14 +1035,14 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     const tbody = h("tbody", {});
     for (const book of items) tbody.append(rowFor(book, bulk));
     table.append(
-      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"), h("th", {}, "Progress"))),
+      h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Language"), h("th", {}, "Progress"))),
       tbody,
     );
     return table;
   }
 
   const body = h("div", { class: "library-body" });
-  const render = async (options?: { preserveSelection?: boolean; keepInfoBanner?: boolean }): Promise<void> => {
+  const render = async (options?: { keepInfoBanner?: boolean }): Promise<void> => {
     // Live repaint (`keepInfoBanner`): carry a visible one-shot info
     // banner through the repaint. The actor receives its own event
     // too, and the server's 250ms outbox poll puts that event well
@@ -875,41 +1052,73 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     const carriedFlash = options?.keepInfoBanner
       ? (body.querySelector(".banner-info")?.textContent ?? null)
       : null;
-    // Live repaint (`preserveSelection`): the bulk selection is the
-    // user's in-progress state, so only user-triggered renders
-    // (search / page / layout / own success) clear it.
-    if (!options?.preserveSelection) selected.clear();
+    // Session selection (see module comment): renders never clear
+    // it — only a new text search, an author pick, Clear, and
+    // successful bulk actions do.
     clear(body);
     const loadingEl = loading(query ? "Searching…" : "Loading books…");
     body.append(loadingEl);
     try {
-      if (query) {
-        const search = await ctx.api.search(query, PAGE_SIZE, offset);
+      // Effective query: text + facet chips, ANDed (module comment).
+      // An empty effective query is browse mode (listBooks); facets
+      // render in search mode only (browse-facet API gap).
+      const effectiveQuery = [query, ...activeFacets.map((facet) => facet.value)]
+        .filter((part) => part !== "")
+        .join(" ");
+      const pageEl = (total: number, limit: number, off: number): HTMLElement =>
+        pagination(
+          total,
+          limit,
+          off,
+          pageSize,
+          (o) => { offset = o; void render(); },
+          (size) => { pageSize = size; offset = 0; void render(); },
+        );
+      if (effectiveQuery !== "") {
+        const search = await ctx.api.search(effectiveQuery, pageSize, offset);
         const container = h("div", { class: "library-main" });
         const bulk = buildBulkBar(search.items);
         currentPanel = bulk.panel;
         const items =
           search.items.length === 0 ? emptyState("No books match your search.") : itemsElement(search.items, bulk);
-        if (search.items.length > 0) container.append(bulk.bar, bulk.panel);
-        container.append(items, pagination(search.total, search.limit, search.offset, (o) => { offset = o; void render(); }));
+        const chips = chipsRow(activeFacets, (facet) => {
+          const index = activeFacets.indexOf(facet);
+          if (index >= 0) activeFacets.splice(index, 1);
+          offset = 0;
+          void render();
+        });
+        if (chips) container.append(chips);
+        container.append(items, pageEl(search.total, search.limit, search.offset));
+        // Merge/Edit/Move panels render inline above the sticky bar.
+        if (search.items.length > 0) container.append(bulk.panel, bulk.bar);
         bulk.sync();
         loadingEl.remove();
         body.append(
-          facetsColumn(search, (value) => { query = value; authorFilter = null; offset = 0; searchInput.value = value; void render(); }),
+          facetsColumn(
+            search,
+            new Set(activeFacets.map((facet) => facet.value)),
+            (value, label) => {
+              const index = activeFacets.findIndex((facet) => facet.value === value);
+              if (index >= 0) activeFacets.splice(index, 1);
+              else activeFacets.push({ value, label });
+              offset = 0;
+              void render();
+            },
+          ),
           container,
         );
       } else {
-        const page = await ctx.api.listBooks(PAGE_SIZE, offset);
+        const page = await ctx.api.listBooks(pageSize, offset);
         const container = h("div", { class: "library-main" });
         const bulk = buildBulkBar(page.items);
         currentPanel = bulk.panel;
         if (page.items.length === 0) {
           container.append(emptyState("Your library is empty. Scan a collection to add books."));
         } else {
-          container.append(bulk.bar, bulk.panel);
           container.append(itemsElement(page.items, bulk));
         }
-        container.append(pagination(page.total, page.limit, page.offset, (o) => { offset = o; void render(); }));
+        container.append(pageEl(page.total, page.limit, page.offset));
+        if (page.items.length > 0) container.append(bulk.panel, bulk.bar);
         bulk.sync();
         loadingEl.remove();
         body.append(container);
@@ -947,6 +1156,9 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     query = searchInput.value.trim();
+    // A new text search is a new result-set context: the session
+    // selection clears (facet chips persist — they AND in).
+    selected.clear();
     authorFilter = null;
     offset = 0;
     void render();
@@ -985,7 +1197,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   // book-deleted topic — a moved book's files and a scan's imports
   // surface as file events). Preservation: the search box lives
   // outside `body`, so unsent search text survives any repaint; the
-  // bulk selection survives via `preserveSelection`; an open bulk
+  // the session selection survives (renders never clear it); an open bulk
   // panel (merge / bulk-edit / move form) defers the repaint until
   // the panel closes (its close handlers above flush the deferred
   // refresh). The shelf picker choice is the one ephemeral bit —
@@ -994,6 +1206,6 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     prefixes: ["book.", "books.", "file."],
     isAlive: () => host.isConnected,
     isBusy: () => currentPanel !== null && currentPanel.childNodes.length > 0,
-    refresh: () => render({ preserveSelection: true, keepInfoBanner: true }),
+    refresh: () => render({ keepInfoBanner: true }),
   });
 }

@@ -2686,3 +2686,85 @@ Next slice: Phase 2 — Library per DESIGN.md (page-head component,
 facet rail + chips, bulk bar with Add-to-shelf primary + overflow,
 view-toggle segmented control with a real active state, card
 metadata hierarchy).
+
+
+## UI Phase 2 — Library: sticky bulk bar, facet chips, display names (landed, opencode/ui-phase-2)
+
+Segmented view-toggle with a real pressed state (filled primary /
+on-primary via `[aria-pressed="true"]`) on Library and Shelf detail
+(the shared `.view-toggle` class covers both). The bulk bar is now
+sticky at the viewport bottom (`position: sticky; bottom: 0`,
+`--z-bar: 10`, below the topbar's `--z-overlay: 20`), hidden at
+zero selection (but kept visible while a status banner renders
+inside it), with the `N selected` count in label weight, a Clear
+button, Add-to-shelf (primary), and an Actions overflow menu
+(Merge / Edit / Move; same disclosure pattern as the user menu).
+The selection is session-scoped now: it survives pagination, layout
+toggles, facet toggles, and live SSE repaints, and bulk ops act on
+the whole (possibly cross-page) selection. Result totals are always
+visible via "Showing X–Y of Z" (browse included), plus a page-size
+select (25/50/100).
+
+Facet chips: clicking a facet toggles a removable chip above the
+results (never replaces the text query); text and chips AND (the
+effective query is `text + facet values` as one FTS query). Active
+facets carry `aria-pressed`. Facet/language values render through
+`languageName()` (ui.ts, ISO primary subtags → display names, `und`
+→ "Undetermined", unknown codes fall back to the raw code). Card
+metadata is capped at three facts (authors ink; series · year ·
+language muted; progress as a thin progressbar), with source rating
+and your rating as separate labeled components ("Source ★ N" /
+"Yours N"). Missing covers show title + author text on the border
+color; card titles clamp to 2 lines; list view's `Lang` header is
+`Language`; book detail shows the language display name. Drive-by:
+nav landmark renamed "Library" → "Primary" (main.ts).
+
+API gap (no API change this slice): browse-mode facets. `listBooks`
+returns no facet data and `/search` rejects an empty `q` (400), so
+no match-all facet fetch exists — the facet rail renders in search
+mode only. Language/format chips are best-effort FTS terms (the
+FTS index has no language/format columns); author/series chips are
+precise. Documented in the library.ts module comment. By-author
+strips keep the mode and gain a right-edge fade affordance.
+
+Token gaps (hand-maintained shims in tokens.css): bulk-bar layering
+`--z-bar: 10`; card progress thickness
+`--layout-progress-height: 4px`. No new dependencies, no Tailwind,
+no API/backend changes.
+
+### Verification
+
+- 429 workspace tests passing (api 2, auth 7, calibre 10, cli 8,
+  collfs 15, core 2, formats 44, jobs 4, scanner 37, server 275,
+  storage 25 — no Rust changes in this slice). `cargo
+  clippy --workspace --all-targets -D warnings` clean, `cargo
+  fmt --check` clean, `jscpd` green (109 clones / 2.58%, exit 0).
+  `npm run build` (tsc + vite) green (Node v22.24.0 on the box).
+- Playwright 43/43 green, including the new
+  library-phase2.spec.ts (5 tests: bulk bar hidden at 0 / visible on
+  select / hidden after Clear at 780px; selection across page-size +
+  layout re-renders; facet chip add/remove narrows/widens with
+  text+chip AND; "English"/"Undetermined" never raw codes incl. a
+  language-patched book; pressed-segment computed background +
+  page-size select). Existing specs updated for the Actions menu
+  (library-bulk-edit, move-copy, sse-consume) and the card progress
+  bar (progress-sync). Screenshots:
+  frontend/test-results/phase2-library-grid-1280.png,
+  phase2-library-list-1280.png, phase2-bulk-bar-780.png,
+  phase2-chip-filtered.png.
+- One honest limitation: with 5 seeded books and page sizes ≥25, an
+  actual offset change to page 2 is not exercisable in e2e; the
+  selection-survival test covers the shared render() path (page-
+  size re-render + layout toggle). True two-page survival is a
+  seed-size gap, not a code path.
+- File-size notes: `frontend/src/views/library.ts` 1211 (module =
+  one view: browse/search branches, bulk bar, chips, grouped view;
+  the bulk panel closures share selection/panel state, so it stays
+  whole); `style.css` 819 (one design system + one rule group per
+  feature area); `ui.ts` 160 (DOM helpers + languageName +
+  coverImg fallback).
+
+Next slice: Phase 3 — Book detail per DESIGN.md (sticky header
+with Read/Download primary actions, compact progress strip, Files,
+secondary sections in a right rail; language display names already
+landed here).
