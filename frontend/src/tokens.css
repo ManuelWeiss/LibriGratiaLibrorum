@@ -97,6 +97,10 @@
   /* Layering (DESIGN.md Elevation): overlays paint above page
    * content (bulk bar, tables); sticky chrome stays under them. */
   --z-overlay: 20;
+  /* Sticky bulk bar (DESIGN.md bulk-bar): above page content,
+   * below the topbar/overlays (20) so the nav panel stays on top. */
+  --z-bar: 10;
+  --layout-progress-height: 4px; /* thin card progress bar */
   --reader-border: #ccc;
   --font-family-reader: system-ui, sans-serif;
 }
