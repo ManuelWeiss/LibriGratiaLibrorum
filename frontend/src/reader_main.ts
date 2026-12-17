@@ -55,6 +55,7 @@ import type { Location, NavItem, Rendition } from "epubjs";
 // @ts-expect-error - no bundled types for the deep view path
 import InlineView from "epubjs/src/managers/views/inline.js";
 
+import "./tokens.css";
 import "./reader.css";
 
 const EPUB_MIME = "application/epub+zip";
