@@ -1,17 +1,57 @@
-// Missing files: books whose file vanished from disk (read-only
-// listing; rescan fixes it server-side via the CLI).
+// Missing files: books whose file vanished from disk. The fix is a
+// rescan of the owning collection (Phase 4): writers/admins get an
+// inline Rescan per collection (one consistent blocking behavior,
+// the same POST the Collections page's writer path uses); the
+// collection name links to the Collections page.
 
 import { describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";
-import { clear, displayTitle, emptyState, errorBanner, h, loading } from "../ui.js";
+import { clear, displayTitle, emptyState, errorBanner, h, infoBanner, link, loading } from "../ui.js";
 
 const PAGE_SIZE = 50;
 
 export async function renderMissing(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   let offset = 0;
   clear(host);
-  host.append(h("h1", {}, "Missing files"), h("div", { id: "missing-body" }));
+  const head = (): HTMLElement =>
+    h("div", { class: "page-head" }, h("h1", {}, "Missing files"));
+  const status = h("div", {});
+  host.append(head(), status, h("div", { id: "missing-body" }));
   const body = host.querySelector("#missing-body") as HTMLElement;
+
+  // Writable collections for the Rescan affordance (level from the
+  // caller's perspective; admins see all as write). Failure degrades
+  // to no Rescan buttons — the listing stays usable.
+  let writable = new Set<string>();
+  try {
+    const collections = await ctx.api.listCollections();
+    writable = new Set(
+      collections.filter((entry) => entry.level === "write").map((entry) => entry.name),
+    );
+  } catch {
+    writable = new Set();
+  }
+  // (status lives above the body, so re-renders never wipe it.)
+  const doRescan = async (name: string, button: HTMLButtonElement): Promise<void> => {
+    void (async () => {
+      clear(status);
+      button.disabled = true;
+      button.textContent = "Scanning…";
+      try {
+        const result = await ctx.api.scanCollection(name);
+        status.append(
+          infoBanner(
+            `Scan of "${name}" complete: ${result.added} added, ${result.updated} updated, ${result.moved} moved, ${result.restored} restored, ${result.missing} missing.`,
+          ),
+        );
+        await render();
+      } catch (error) {
+        status.append(errorBanner(describeError(error)));
+        button.disabled = false;
+        button.textContent = "Rescan";
+      }
+    })();
+  };
 
   const render = async (): Promise<void> => {
     clear(body);
@@ -30,13 +70,25 @@ export async function renderMissing(host: HTMLElement, ctx: ViewCtx): Promise<vo
         titleLink.href = `/books/${encodeURIComponent(item.book_uuid)}`;
         titleLink.textContent = displayTitle({ title: item.title, file_name: item.filename });
         titleLink.dataset.route = "";
+        // Per-collection fix (Phase 4): writers/admins get an inline
+        // Rescan right where the missing file is reported; the
+        // collection name links to the Collections page.
+        const collectionCell: Array<HTMLElement | string> = [link("/collections", item.collection_name)];
+        if (writable.has(item.collection_name)) {
+          const rescan = h("button", { type: "button", class: "btn" }, "Rescan");
+          rescan.setAttribute("aria-label", `Rescan collection ${item.collection_name}`);
+          rescan.addEventListener("click", () => {
+            void doRescan(item.collection_name, rescan as HTMLButtonElement);
+          });
+          collectionCell.push(" ", rescan);
+        }
         tbody.append(
           h(
             "tr",
             {},
             h("td", {}, titleLink),
             h("td", {}, item.filename),
-            h("td", {}, item.collection_name),
+            h("td", {}, ...collectionCell),
             h("td", {}, item.missing_since ?? "—"),
           ),
         );

@@ -17,11 +17,12 @@ test("jobs view lists a finished scan", async ({ page }) => {
 
   const scanRow = page.getByRole("row").filter({ hasText: "scan_collection" }).first();
   await expect(scanRow).toBeVisible();
-  await expect(scanRow).toContainText("done");
+  // State renders as a human badge ("Done"), never the raw state string.
+  await expect(scanRow).toContainText("Done");
   await expect(scanRow).toContainText(MAIN_COLLECTION);
 
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(scanRow).toContainText("done");
+  await expect(scanRow).toContainText("Done");
   await expect(scanRow).toContainText(MAIN_COLLECTION);
 });
 
