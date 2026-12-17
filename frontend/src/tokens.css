@@ -101,6 +101,10 @@
    * below the topbar/overlays (20) so the nav panel stays on top. */
   --z-bar: 10;
   --layout-progress-height: 4px; /* thin card progress bar */
+  /* Book detail (DESIGN.md Layout book-detail): smaller cover in
+   * the sticky header, and the right-rail width on wide views. */
+  --layout-cover-detail: 112px;
+  --layout-rail-width: 320px;
   --reader-border: #ccc;
   --font-family-reader: system-ui, sans-serif;
 }

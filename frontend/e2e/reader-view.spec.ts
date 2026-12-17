@@ -57,7 +57,7 @@ test("reader renders placeholder with stubbed mime/size, sandbox is allow-script
   await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
 
-  const readLink = page.getByRole("link", { name: /^Read / });
+  const readLink = page.locator(".book-detail-header").getByRole("link", { name: "Read", exact: true });
   await expect(readLink).toBeVisible();
   await readLink.click();
 
@@ -90,7 +90,7 @@ test("isolated mode renders epub.js TOC/title with real server bytes", async ({ 
   await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
 
-  const readLink = page.getByRole("link", { name: /^Read / });
+  const readLink = page.locator(".book-detail-header").getByRole("link", { name: "Read", exact: true });
   await expect(readLink).toBeVisible();
   await readLink.click();
 
@@ -123,7 +123,7 @@ test("content Range produces 206 / 416 / 200 via the real server", async ({ page
   await searchLibrary(page, BULK_ALPHA_TITLE);
   await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
-  const readHref = await page.getByRole("link", { name: /^Read / }).getAttribute("href");
+  const readHref = await page.locator(".book-detail-header").getByRole("link", { name: "Read", exact: true }).getAttribute("href");
   expect(readHref).toMatch(/^\/reader\/.+\?file=\d+$/);
   const readUrl = new URL(readHref ?? "", "http://placeholder");
   const uuid = readUrl.pathname.split("/")[2];
@@ -195,7 +195,7 @@ test("isolated mode shows a graceful error for an unreadable EPUB", async ({ pag
   await searchLibrary(page, BULK_ALPHA_TITLE);
   await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
-  await page.getByRole("link", { name: /^Read / }).click();
+  await page.locator(".book-detail-header").getByRole("link", { name: "Read", exact: true }).click();
   const frame = page.frameLocator("iframe");
   await expect(frame.locator("#reader-status")).toContainText("Could not open this EPUB.");
 });
