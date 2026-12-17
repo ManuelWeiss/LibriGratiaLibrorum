@@ -168,6 +168,30 @@ pub fn clean_text_field(raw: &str, max: usize) -> Option<String> {
     }
 }
 
+/// Binary-decode soup detector for extracted text fields.
+///
+/// `clean_text_field` keeps printable fragments of binary bytes, so an
+/// extracted title/author can still be replacement-char soup ("DH�n"
+/// from a PalmDOC header read as the record title). Soup must never be
+/// stored as a book title/author: callers fall back to the filename
+/// (title) or drop the field (creators) when this returns true.
+///
+/// Garbage = any U+FFFD with >=30% replacement ratio, or any U+FFFD in a
+/// short field (<=4 chars, where even one replacement char means the
+/// decode failed wholesale). Long clean titles are never flagged, and
+/// legitimately short titles without U+FFFD ("It", "Us") stay valid.
+pub fn is_garbage_field(s: &str) -> bool {
+    let n = s.chars().count();
+    if n == 0 {
+        return true;
+    }
+    let bad = s.chars().filter(|&c| c == '\u{FFFD}').count();
+    if bad == 0 {
+        return false;
+    }
+    bad * 10 >= n * 3 || n <= 4
+}
+
 /// Entity unescaper for XML text/attributes. Unknown entities are kept
 /// literally (fail-open on display; output is sanitized downstream anyway).
 pub fn unescape_xml(s: &str) -> String {

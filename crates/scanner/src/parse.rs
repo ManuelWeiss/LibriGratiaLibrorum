@@ -1,9 +1,9 @@
-use crate::books::{file_payload, link_metadata, store_cover};
-use crate::classify::{Candidate, ParsedFile, detect_format, file_basename, handler_for, stem_of};
+use crate::books::{book_title, file_payload, link_metadata, store_cover};
+use crate::classify::{Candidate, ParsedFile, detect_format, handler_for};
 use crate::fingerprint::{fingerprint, full_hash};
 use crate::types::{ScanError, ScanOptions, ScanOutcome, ScanReport};
 use lgl_collfs::{FsError, RelativePath, SecureCollectionFs};
-use lgl_formats::{FormatError, RawMetadata, clean_text_field, sort_key};
+use lgl_formats::{FormatError, RawMetadata, sort_key};
 use lgl_storage::{BookFileRow, Tx};
 
 /// Parse a brand-new file. Returns None when the file must be retried later
@@ -172,15 +172,9 @@ pub(crate) async fn refresh_changed(
         }
     };
     let book = tx.get_book(row.book_id).await?;
-    // Filename fallback reuses the single `clean_text_field` helper
-    // (see `create_book_with_files`).
-    let title = parsed.title.clone().unwrap_or_else(|| {
-        clean_text_field(
-            stem_of(file_basename(&cand.raw)),
-            opts.parse_limits.max_field_len,
-        )
-        .unwrap_or_default()
-    });
+    // Filename fallback (missing or soup title) shared with
+    // `create_book_with_files` via `book_title`.
+    let title = book_title(&parsed.title, &cand.raw, opts.parse_limits.max_field_len);
     tx.update_book_metadata(
         book.id,
         &title,

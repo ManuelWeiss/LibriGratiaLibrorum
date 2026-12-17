@@ -6,7 +6,9 @@
 //! `clean_text_field` helper (filename fallback), never stored
 //! truthy, and added/updated/moved counts stay honest.
 use crate::scan::scan_collection;
-use crate::scanner_tests::{sample_epub, sample_file, scan, test_opts, test_setup, write};
+use crate::scanner_tests::{
+    sample_epub, sample_file, sample_kf8, scan, test_opts, test_setup, write,
+};
 use crate::types::{ScanOptions, ScanOutcome};
 use lgl_formats::ParseLimits;
 use proptest::prelude::*;
@@ -288,6 +290,69 @@ async fn zero_byte_and_truncated_files_are_honest() {
     assert_eq!(rows[0].status, "present");
     let book = db2.get_book(rows[0].book_id).await.unwrap();
     assert_eq!(book.title, "Full");
+}
+
+#[tokio::test]
+async fn kf8_soup_title_and_author_fall_back_to_filename() {
+    // User symptom: AZW3 whose parsed title/author are binary soup
+    // ("DH�n" class). The import must store the filename-derived
+    // title and no soup author, never replacement-char soup.
+    let (_d, db, root, cache) = test_setup().await;
+    write(
+        &root,
+        "The Accomplice (Theodore Boone, n. 7) by John Grisham.azw3",
+        &sample_kf8("soup", true),
+    );
+    let r = scan(&db, &cache).await;
+    assert_eq!(r.added, 1, "{:?}", r.warnings);
+    let rows = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].format, "azw3");
+    let book = db.get_book(rows[0].book_id).await.unwrap();
+    assert_eq!(
+        book.title,
+        "The Accomplice (Theodore Boone, n. 7) by John Grisham"
+    );
+    assert!(!book.title.contains('\u{FFFD}'), "{:?}", book.title);
+    let authors = db.book_author_names(book.id).await.unwrap();
+    assert!(authors.is_empty(), "{authors:?}");
+    let r2 = scan(&db, &cache).await;
+    assert_eq!((r2.added, r2.updated, r2.moved, r2.missing), (0, 0, 0, 0));
+    let book2 = db.get_book(rows[0].book_id).await.unwrap();
+    assert_eq!(book2.title, book.title);
+}
+
+#[tokio::test]
+async fn kf8_azw3_classification_single_format_no_flip_flop() {
+    // One returned Format per file: AZW3 extension + MOBI magic ->
+    // "azw3"; .mobi + same magic -> "mobi". Identical bytes under
+    // both names group into one book with two file rows, and a
+    // re-scan neither double-counts nor flips formats.
+    let (_d, db, root, cache) = test_setup().await;
+    write(&root, "k.azw3", &sample_kf8("one", false));
+    write(&root, "k.mobi", &sample_kf8("one", false));
+    let r = scan(&db, &cache).await;
+    assert_eq!(r.added, 2, "{:?}", r.warnings);
+    let rows = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    let mut fmts: Vec<String> = rows.iter().map(|r| r.format.clone()).collect();
+    fmts.sort();
+    assert_eq!(fmts, vec!["azw3".to_string(), "mobi".to_string()]);
+    assert_eq!(rows[0].book_id, rows[1].book_id);
+    let book = db.get_book(rows[0].book_id).await.unwrap();
+    assert_eq!(
+        book.title,
+        "Theodore Boone: The Accomplice: Theodore Boone 7"
+    );
+    let authors = db.book_author_names(book.id).await.unwrap();
+    assert!(authors.iter().any(|a| a.contains("Grisham")), "{authors:?}");
+    let r2 = scan(&db, &cache).await;
+    assert_eq!((r2.added, r2.updated, r2.moved, r2.missing), (0, 0, 0, 0));
+    let rows2 = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(rows2.len(), 2);
+    let mut fmts2: Vec<String> = rows2.iter().map(|r| r.format.clone()).collect();
+    fmts2.sort();
+    assert_eq!(fmts2, vec!["azw3".to_string(), "mobi".to_string()]);
 }
 
 #[tokio::test]
