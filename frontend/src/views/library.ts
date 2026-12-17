@@ -63,6 +63,13 @@ const BULK_EDIT_DESCRIPTION_MAX = 65536;
 const BULK_EDIT_RELATION_MAX_ENTRIES = 100;
 const BULK_EDIT_RATING_MIN = 0;
 const BULK_EDIT_RATING_MAX = 10;
+// Server batch cap (Phase 3 drive-by): the shelf-batch, bulk-edit
+// and move endpoints each accept at most 100 uuids (400 above).
+// The session selection can exceed that across pages, so the
+// bar disables those three surfaces past 100 with a muted note.
+// Merge is NOT capped here: the server allows <=20 and its 422
+// stays the feedback.
+const BATCH_UUID_CAP = 100;
 
 type BulkEditFieldKey =
   | "title"
@@ -580,6 +587,11 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     );
     const actionsWrap = h("div", { class: "actions-wrap" }, actionsBtn, actionsMenu);
     const closeMenu = wireActionsMenu(host, actionsBtn, actionsMenu);
+    const capNote = h(
+      "p",
+      { class: "muted", hidden: "" },
+      "Selection is capped at 100 books for batch actions (server limit)",
+    );
 
     function sync(): void {
       count.textContent = `${selected.size} selected`;
@@ -593,11 +605,14 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       const pageSelected = items.filter((book) => selected.has(book.uuid)).length;
       selectAll.checked = items.length > 0 && pageSelected === items.length;
       selectAll.indeterminate = pageSelected > 0 && pageSelected < items.length;
-      addBtn.disabled = selected.size === 0 || select.value === "";
+      const overCap = selected.size > BATCH_UUID_CAP;
+      if (overCap) capNote.removeAttribute("hidden");
+      else capNote.setAttribute("hidden", "");
+      addBtn.disabled = selected.size === 0 || select.value === "" || overCap;
       actionsBtn.disabled = selected.size === 0;
       mergeItem.disabled = selected.size < 2;
-      editItem.disabled = selected.size < 1;
-      moveItem.disabled = selected.size < 1;
+      editItem.disabled = selected.size < 1 || overCap;
+      moveItem.disabled = selected.size < 1 || overCap;
     }
 
     // A checkbox change invalidates any open merge/bulk-edit snapshot.
@@ -924,6 +939,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       addBtn,
       actionsWrap,
       clearBtn,
+      capNote,
       status,
     );
 

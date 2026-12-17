@@ -817,3 +817,142 @@ a {
   color: var(--color-ink);
   word-break: break-word;
 }
+
+/* --- Phase 3: Book detail --- */
+
+/* Two-column layout: main column + right rail at >=900px,
+ * stacked below that (DESIGN.md Layout book-detail). */
+.book-detail-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.book-detail-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  min-width: 0;
+}
+
+.book-detail-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  min-width: 0;
+}
+
+@media (min-width: 900px) {
+  .book-detail-layout {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+
+  .book-detail-main {
+    flex: 1 1 auto;
+  }
+
+  .book-detail-rail {
+    flex: 0 0 var(--layout-rail-width);
+  }
+}
+
+/* Sticky header under the topbar: top offset is the topbar
+ * height, z below the topbar (--z-bar < --z-overlay). */
+.book-detail-header {
+  position: sticky;
+  top: var(--layout-topbar);
+  z-index: var(--z-bar);
+  display: flex;
+  gap: var(--spacing-md);
+  align-items: flex-start;
+  flex-wrap: wrap;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--rounded-lg);
+  padding: var(--spacing-md);
+  box-shadow: var(--shadow-sticky);
+}
+
+.book-detail-header .cover {
+  width: var(--layout-cover-detail);
+  flex: 0 0 var(--layout-cover-detail);
+}
+
+.book-detail-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.book-detail-title h1 {
+  margin: 0 0 var(--spacing-sm);
+}
+
+.book-detail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  align-items: flex-start;
+  min-width: var(--layout-wide-min);
+}
+
+.book-detail-shelf h2 {
+  font-size: var(--font-size-body-md);
+  margin: 0 0 var(--spacing-xs);
+}
+
+.file-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  width: 100%;
+}
+
+.file-picker[hidden] {
+  display: none;
+}
+
+.file-picker-row {
+  display: flex;
+  gap: var(--spacing-sm);
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* Compact progress strip + merged ratings group. */
+.progress-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.progress-strip h2 {
+  font-size: var(--font-size-body-md);
+  margin: 0;
+}
+
+.progress-strip p {
+  margin: 0;
+}
+
+.ratings-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-md);
+}
+
+.rating-row {
+  display: flex;
+  gap: var(--spacing-sm);
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.rating-value {
+  font-weight: var(--font-weight-label);
+}
+
+/* Files table: size never wraps (13.8 / MiB bug). */
+.file-size {
+  white-space: nowrap;
+}
