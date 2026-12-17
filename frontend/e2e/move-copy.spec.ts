@@ -14,7 +14,9 @@ test("move panel copy flow ends in Moved", async ({ page }) => {
   await page.getByLabel(`Select ${MOVE_TARGET_TITLE}`, { exact: true }).check();
   await expect(page.getByText("1 selected")).toBeVisible();
 
-  await page.getByRole("button", { name: "Move", exact: true }).click();
+  // Move lives behind the Actions overflow menu.
+  await page.getByRole("button", { name: "Actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Move", exact: true }).click();
   const dest = page.getByLabel("Destination collection", { exact: true });
   await expect(dest).toBeEnabled({ timeout: 10_000 });
   await expect(dest.getByRole("option", { name: DST_COLLECTION })).toBeAttached();
