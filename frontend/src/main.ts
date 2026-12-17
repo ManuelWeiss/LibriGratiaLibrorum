@@ -19,6 +19,7 @@ import { renderReader } from "./views/reader.js";
 import { renderShelfDetail, renderShelves } from "./views/shelves.js";
 import { renderUsers } from "./views/users.js";
 import { clear, errorBanner, h, loading } from "./ui.js";
+import "./tokens.css";
 import "./style.css";
 
 const router = new Router([
