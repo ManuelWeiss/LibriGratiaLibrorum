@@ -190,7 +190,7 @@ function renderShell(root: HTMLElement): HTMLElement {
   );
   header.append(menuBtn);
 
-  const nav = h("nav", { class: "main-nav", id: "main-nav", "aria-label": "Library" });
+  const nav = h("nav", { class: "main-nav", id: "main-nav", "aria-label": "Primary" });
   const match = router.current();
   for (const group of NAV_GROUPS) {
     // The Admin group (Users, Jobs) renders only for admins.

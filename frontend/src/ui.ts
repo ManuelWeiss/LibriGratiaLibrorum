@@ -67,6 +67,48 @@ export function formatSize(bytes: number): string {
 }
 
 /**
+ * ISO 639 language display names (DESIGN.md: "No raw values").
+ * Keys are lowercased primary subtags (scanner EPUB `dc:language`
+ * values such as "en"); BCP-47 regions ("en-US") resolve via the
+ * primary subtag. `und` (undetermined/missing) renders as
+ * "Undetermined". Unknown codes fall back to the raw code.
+ */
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: "English",
+  de: "German",
+  fr: "French",
+  es: "Spanish",
+  it: "Italian",
+  pt: "Portuguese",
+  nl: "Dutch",
+  ru: "Russian",
+  ja: "Japanese",
+  zh: "Chinese",
+  ko: "Korean",
+  ar: "Arabic",
+  cs: "Czech",
+  da: "Danish",
+  el: "Greek",
+  fi: "Finnish",
+  he: "Hebrew",
+  hi: "Hindi",
+  hu: "Hungarian",
+  id: "Indonesian",
+  no: "Norwegian",
+  pl: "Polish",
+  sv: "Swedish",
+  tr: "Turkish",
+  uk: "Ukrainian",
+  und: "Undetermined",
+};
+
+export function languageName(code: string | null | undefined): string | null {
+  if (!code) return null;
+  const primary = code.toLowerCase().split("-")[0] ?? code.toLowerCase();
+  return LANGUAGE_NAMES[primary] ?? code;
+}
+
+/**
  * Display title with the filename fallback: `title || file_name ||
  * "Untitled"`. Empty stored titles (books with no metadata) show the
  * first readable file's basename instead of a blank tile/row.
@@ -94,9 +136,10 @@ export function clear(el: HTMLElement): void {
 /**
  * Cover thumbnail. Covers are fetched same-origin from
  * /api/v1/books/{uuid}/cover (session cookie); a 404 simply hides the
- * image and leaves the placeholder box.
+ * image and leaves a placeholder carrying the given title + author
+ * text on the border color (DESIGN.md Shapes: never a bare grey box).
  */
-export function coverImg(uuid: string, altText: string): HTMLElement {
+export function coverImg(uuid: string, altText: string, fallbackLines: string[] = []): HTMLElement {
   const box = h("div", { class: "cover" });
   const img = document.createElement("img");
   img.src = `/api/v1/books/${encodeURIComponent(uuid)}/cover`;
@@ -105,6 +148,12 @@ export function coverImg(uuid: string, altText: string): HTMLElement {
   img.addEventListener("error", () => {
     box.classList.add("cover-missing");
     img.remove();
+    const lines = fallbackLines.filter((line) => line.trim() !== "");
+    if (lines.length > 0) {
+      const fallback = h("div", { class: "cover-fallback" });
+      for (const line of lines) fallback.append(h("div", {}, line));
+      box.append(fallback);
+    }
   });
   box.append(img);
   return box;

@@ -178,10 +178,13 @@ test("book detail shows X% read and Your rating persists across reload", async (
   // "X% read · Last read …" display (progress section).
   await expect(page.getByText(/55% read/)).toBeVisible();
   await expect(page.getByText(/Last read/)).toBeVisible();
-  // Library row carries the same display fields (grid card sub).
+  // Library card carries the progress as a thin bar (DESIGN.md
+  // book-card), not text; the percent rides the progressbar.
   await page.goto("/");
   await searchLibrary(page, BULK_ALPHA_TITLE);
-  await expect(page.getByText(/55% read/)).toBeVisible();
+  const bar = page.getByRole("progressbar", { name: "55% read" });
+  await expect(bar).toBeVisible();
+  await expect(bar).toHaveAttribute("aria-valuenow", "55");
 
   await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();

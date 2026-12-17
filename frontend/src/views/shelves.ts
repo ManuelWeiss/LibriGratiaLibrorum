@@ -57,7 +57,7 @@ function shelfCard(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLBut
     "article",
     { class: "book-card card" },
     h("label", { class: "check" }, checkbox, " Select"),
-    coverImg(book.uuid, `Cover of ${title}`),
+    coverImg(book.uuid, `Cover of ${title}`, [title, book.authors ?? ""]),
     h("h3", {}, titleLink),
     h("p", { class: "muted" }, sub.join(" · ") || "No metadata"),
     removeBtn,

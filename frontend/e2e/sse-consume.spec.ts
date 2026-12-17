@@ -117,7 +117,9 @@ test("open bulk-edit panel defers the live repaint until it closes", async ({ br
     await searchLibrary(pageA, "Bulk");
     await expect(pageA.getByRole("link", { name: BULK_ALPHA_TITLE })).toBeVisible();
     await pageA.getByLabel(`Select ${BULK_ALPHA_TITLE}`, { exact: true }).check();
-    await pageA.getByRole("button", { name: "Edit", exact: true }).click();
+    // Edit lives behind the Actions overflow menu.
+    await pageA.getByRole("button", { name: "Actions", exact: true }).click();
+    await pageA.getByRole("menuitem", { name: "Edit", exact: true }).click();
     const draft = `draft ${uniqueSuffix()}`;
     await pageA.getByLabel("Apply Title", { exact: true }).check();
     await pageA.getByLabel("Title", { exact: true }).fill(draft);
