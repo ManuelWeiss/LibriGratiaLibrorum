@@ -65,21 +65,91 @@ const api = createApi({
   },
 });
 
-const NAV: Array<[string, string]> = [
-  ["Library", "/"],
-  ["Collections", "/collections"],
-  ["Shelves", "/shelves"],
-  ["Missing", "/missing"],
-  ["Duplicates", "/duplicates"],
-  ["Suggestions", "/suggestions"],
+interface NavGroup {
+  label: string;
+  items: Array<[string, string]>;
+}
+
+// Grouped nav (DESIGN.md Layout): Browse / Organize / Admin. The
+// Admin group is admin-only (me.role); the server re-checks
+// authorization on every route regardless of these nav links.
+const NAV_GROUPS: NavGroup[] = [
+  { label: "Browse", items: [["Library", "/"], ["Shelves", "/shelves"]] },
+  {
+    label: "Organize",
+    items: [
+      ["Collections", "/collections"],
+      ["Missing", "/missing"],
+      ["Duplicates", "/duplicates"],
+      ["Suggestions", "/suggestions"],
+    ],
+  },
+  { label: "Admin", items: [["Users", "/users"], ["Jobs", "/jobs"]] },
 ];
 
 function isAuthed(): boolean {
   return auth.current.status === "authenticated";
 }
 
+// Disclosure helper for the shell's two toggle panels (mobile
+// nav panel, user menu): button click toggles, click-outside
+// closes, Escape closes with focus returned to the button.
+// Document listeners are tied to an AbortController so each
+// shell render can dispose the previous shell's listeners.
+interface Disclosure {
+  close(refocus: boolean): void;
+}
+
+function wireDisclosure(
+  button: HTMLElement,
+  apply: (open: boolean) => void,
+  signal: AbortSignal,
+): Disclosure {
+  let open = false;
+  const setOpen = (next: boolean): void => {
+    open = next;
+    button.setAttribute("aria-expanded", String(next));
+    apply(next);
+  };
+  const close = (refocus: boolean): void => {
+    if (!open) return;
+    setOpen(false);
+    if (refocus) button.focus();
+  };
+  button.addEventListener("click", () => setOpen(!open));
+  document.addEventListener(
+    "click",
+    (event) => {
+      if (!open) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (button.contains(target) || target.closest(".user-menu-panel, .main-nav")) return;
+      close(false);
+    },
+    { signal },
+  );
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && open) {
+        event.preventDefault();
+        close(true);
+      }
+    },
+    { signal },
+  );
+  return { close };
+}
+
+// AbortController owning the current shell's document
+// listeners; replaced on every renderShell call.
+let shellAbort: AbortController | null = null;
+
 function renderShell(root: HTMLElement): HTMLElement {
   clear(root);
+  shellAbort?.abort();
+  shellAbort = new AbortController();
+  const signal = shellAbort.signal;
   const app = h("div", { id: "shell" });
 
   if (auth.current.status === "loading") {
@@ -104,41 +174,91 @@ function renderShell(root: HTMLElement): HTMLElement {
   brand.className = "brand";
   header.append(brand);
 
-  const nav = h("nav", { class: "main-nav" });
+  // Mobile (<700px): a single "Menu" button toggles the grouped
+  // nav as a panel; the brand and user menu stay visible. On
+  // wider viewports the button hides and the nav renders inline.
+  const menuBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn menu-btn",
+      id: "nav-menu-btn",
+      "aria-expanded": "false",
+      "aria-controls": "main-nav",
+    },
+    "Menu",
+  );
+  header.append(menuBtn);
+
+  const nav = h("nav", { class: "main-nav", id: "main-nav", "aria-label": "Library" });
   const match = router.current();
-  // "Users" is admin-only (me.role from /me); "Jobs" is shown to
-  // every logged-in user because the server scopes the list to the
-  // caller's own jobs (admins see all). The server re-checks
-  // authorization on every route regardless of these nav links.
-  const navItems: Array<[string, string]> =
-    user.role === "admin"
-      ? [...NAV, ["Users", "/users"], ["Jobs", "/jobs"]]
-      : [...NAV, ["Jobs", "/jobs"]];
-  for (const [label, href] of navItems) {
-    const current =
-      href === "/" ? match.name === "library" : match.fullPath.startsWith(href);
-    const a = document.createElement("a");
-    a.href = href;
-    a.textContent = label;
-    a.dataset.route = "";
-    if (current) a.setAttribute("aria-current", "page");
-    nav.append(a);
+  for (const group of NAV_GROUPS) {
+    // The Admin group (Users, Jobs) renders only for admins.
+    if (group.label === "Admin" && user.role !== "admin") continue;
+    const section = h("div", {
+      class: "nav-group",
+      role: "group",
+      "aria-label": group.label,
+    });
+    section.append(h("span", { class: "nav-group-label" }, group.label));
+    const links = h("div", { class: "nav-group-links" });
+    for (const [label, href] of group.items) {
+      const current =
+        href === "/" ? match.name === "library" : match.fullPath.startsWith(href);
+      const a = document.createElement("a");
+      a.href = href;
+      a.textContent = label;
+      a.dataset.route = "";
+      if (current) a.setAttribute("aria-current", "page");
+      links.append(a);
+    }
+    section.append(links);
+    nav.append(section);
   }
   header.append(nav);
+  wireDisclosure(menuBtn, (open) => nav.classList.toggle("nav-open", open), signal);
 
-  const userArea = h(
-    "div",
-    { class: "user-area" },
-    h("span", { class: "muted" }, user.display_name ?? user.username),
-    h("button", { type: "button", class: "btn" }, "Log out"),
+  // User area: a dropdown button (display name, role hint for
+  // admins) whose menu carries the identity + Log out.
+  const displayName = user.display_name ?? user.username;
+  const roleLabel = user.role === "admin" ? "Admin" : "User";
+  const buttonLabel = user.role === "admin" ? `${displayName} (Admin)` : displayName;
+  const userBtn = h(
+    "button",
+    {
+      type: "button",
+      class: "btn user-menu-btn",
+      id: "user-menu-btn",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      "aria-controls": "user-menu-panel",
+    },
+    buttonLabel,
   );
-  const logoutBtn = userArea.querySelector("button") as HTMLButtonElement;
+  const logoutBtn = h("button", { type: "button", class: "btn" }, "Log out");
   logoutBtn.addEventListener("click", () => {
     void (async () => {
       await auth.logout(api);
       router.navigate("/login");
     })();
   });
+  const menuPanel = h(
+    "div",
+    { class: "user-menu-panel", role: "menu", id: "user-menu-panel", hidden: "" },
+    h("div", { class: "user-menu-identity" }, displayName),
+    h("div", { class: "user-menu-role muted" }, `${user.username} · ${roleLabel}`),
+    logoutBtn,
+  );
+  const userMenu = h("div", { class: "user-menu" }, userBtn, menuPanel);
+  wireDisclosure(
+    userBtn,
+    (open) => {
+      if (open) menuPanel.removeAttribute("hidden");
+      else menuPanel.setAttribute("hidden", "");
+    },
+    signal,
+  );
+  const userArea = h("div", { class: "user-area" }, userMenu);
   header.append(userArea);
 
   const main = h("main", { id: "view", class: "container" });

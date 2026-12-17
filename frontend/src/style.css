@@ -27,12 +27,17 @@ a {
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-overlay);
+  height: var(--layout-topbar);
   display: flex;
   align-items: center;
   gap: var(--spacing-lg);
   padding: var(--spacing-12) var(--spacing-md);
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
+  box-shadow: var(--shadow-sticky);
   flex-wrap: nowrap;
 }
 
@@ -43,13 +48,32 @@ a {
   white-space: nowrap;
 }
 
+/* Grouped nav (DESIGN.md Layout): Browse / Organize / Admin.
+ * Never scrolls horizontally — below 700px it collapses into
+ * the "Menu" panel instead (see the 700px query at the end). */
 .main-nav {
   display: flex;
-  gap: var(--spacing-md);
+  gap: var(--spacing-lg);
   flex: 1 1 auto;
   min-width: 0;
-  overflow-x: auto;
-  white-space: nowrap;
+  align-items: baseline;
+}
+
+.nav-group {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
+}
+
+.nav-group-label {
+  color: var(--color-muted);
+  font-size: var(--font-size-body-sm);
+  font-weight: var(--font-weight-body-sm);
+}
+
+.nav-group-links {
+  display: flex;
+  gap: var(--spacing-md);
 }
 
 .main-nav a {
@@ -65,12 +89,54 @@ a {
   text-decoration-thickness: var(--border-width-thick);
 }
 
+/* Mobile-only toggle for the nav panel; hidden on wider
+ * viewports where the nav renders inline. */
+.menu-btn {
+  display: none;
+  flex: 0 0 auto;
+}
+
 .user-area {
   margin-left: auto;
   display: flex;
   gap: var(--spacing-12);
   align-items: center;
   flex: 0 0 auto;
+}
+
+.user-menu {
+  position: relative;
+}
+
+/* Dropdown overlay (DESIGN.md Elevation): 12px radius, overlay
+ * shadow; hidden attribute hides it (display: none default). */
+.user-menu-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + var(--spacing-sm));
+  z-index: var(--z-overlay);
+  min-width: var(--layout-cover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--rounded-lg);
+  box-shadow: var(--shadow-overlay);
+}
+
+.user-menu-panel[hidden] {
+  display: none;
+}
+
+.user-menu-identity {
+  font-weight: var(--font-weight-label);
+  font-size: var(--font-size-label);
+}
+
+.user-menu-role {
+  font-size: var(--font-size-body-sm);
 }
 
 .muted {
@@ -562,6 +628,43 @@ a {
 
   .brand {
     font-size: var(--font-size-brand);
+  }
+
+  .menu-btn {
+    display: inline-flex;
+  }
+
+  /* Nav collapses into the "Menu" panel: hidden until the
+   * button opens it; groups stack vertically with labels. */
+  .main-nav {
+    display: none;
+  }
+
+  .main-nav.nav-open {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-md);
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: var(--z-overlay);
+    padding: var(--spacing-md);
+    background: var(--color-surface);
+    border-bottom: 1px solid var(--color-border);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .nav-group {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-xs);
+  }
+
+  .nav-group-links {
+    flex-direction: column;
+    gap: var(--spacing-sm);
   }
 
   .library-body {

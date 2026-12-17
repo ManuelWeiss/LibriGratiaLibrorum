@@ -28,8 +28,11 @@ test("jobs view lists a finished scan", async ({ page }) => {
 test("non-admin sees the Jobs view but only their own (empty) list", async ({ page }) => {
   await loginAsBob(page);
 
-  // The nav link is shown to every logged-in user now (was admin-only).
-  await expect(page.getByRole("link", { name: "Jobs" })).toBeVisible();
+  // The Admin nav group (Users, Jobs) is admin-only per DESIGN.md
+  // Layout: bob gets no Jobs link, but the view itself still
+  // serves him at /jobs with his own (empty) list.
+  await expect(page.getByRole("link", { name: "Jobs" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0);
 
   await page.goto("/jobs");
   await expect(page.getByRole("heading", { name: "Jobs" })).toBeVisible();
