@@ -2857,3 +2857,107 @@ no API/backend changes.
 Next slice: Phase 4 — Admin / health per DESIGN.md (Users, Jobs;
 tables with >6 columns must not overflow the page), plus the
 pagination disabled-attribute fix noted above.
+
+## UI Phase 4 — Admin & health (landed, `opencode/ui-phase-4`)
+
+Implemented directly by Hermes (the delegation fallback model
+`meta/muse-spark-1.3-contributor` in `fallback_providers` is not
+an OpenRouter model, so subagent dispatch dies at startup; the
+review discipline — gates re-run, diff read, screenshots — was
+unchanged; see the delegation note in the report).
+
+Jobs: state → badges (done/running/failed/queued, `dead` → Failed,
+`cancelled` → Cancelled; raw state strings never render); times →
+relative (`3m ago`, absolute in `title`). The Jobs and Users
+tables scroll inside `.table-scroll` (never the page) with a
+sticky-right Actions column.
+
+Users: create form rebuilt on the labeled `field-grid` pattern
+(visible labels, placeholders as hints; aria-labels kept equal to
+the visible labels so the accessible names match); Role/Status →
+badges (Admin/User/Active/Disabled); Created → relative time;
+Sessions panel shows `Session N` + device + expiries (the raw
+token prefix no longer renders; revoke still keys on it
+internally); password reset behind a per-row disclosure; table in
+the shared scroll container. Two CSS regressions found by
+screenshot and fixed in-slice: badges shipped without padding
+(`.badge` gained `4px 8px` + radius), and the Admin checkbox
+stretched in its grid cell (`.field-grid > .check` pins to
+start). A global `[hidden] { display: none !important }` guard was
+added — author `display: flex` beats the UA hidden rule, which
+made the reset form show despite `hidden`.
+
+Collections: browser table ABOVE the create form (steady-state
+primary content first); same labeled form pattern; mode select
+options descriptive ("Read-only — files never modified" /
+"Managed — LGL may move/copy files", values unchanged); table
+mode column short display form (Read-only/Managed).
+
+Duplicates + Suggestions: group heading leads with the first
+book's title (was `Hash abc…`), counts second, hash demoted to a
+muted detail line. Merge survivor unified to the radio picker
+(Library pattern, first listed = default, sent as `into`) in both
+views; confirm copy and the bar's "Survivor defaults to …" label
+updated to match. Reason + confidence stay on suggestion cards.
+
+Missing: page-head component; each row's collection name links
+to the Collections page; writers/admins get an inline Rescan (one
+consistent blocking POST — the same call the Collections writer
+path uses — with the counts banner; the async admin poll exists on
+the Collections page and is not duplicated here). Status slot sits
+above the re-rendered body so banners survive row refreshes.
+
+Fold-in 4a (Hermes screenshot finding): the topbar still
+clipped at 780px — the Menu collapse only engaged <700px. The
+fit point was measured in-browser (inline topbar needs 1067px:
+fits at 1100, not at 1000); the breakpoint is now 1120px, e2e
+asserted at 780 and 1000 with the stale "below 700px" comment
+updated.
+
+Fold-in 4b (pagination always-disabled bug, fixed here): `h()`
+set every attribute unconditionally, so `disabled: cond ?
+"disabled" : ""` put a present `disabled` attribute on every
+pagination button. `h()` now treats `disabled` by value
+(empty = enabled) and `hidden` by presence (empty = hidden), so
+all four pagination builders (library, duplicates, missing,
+suggestions) page for real. New e2e drives Next/Previous across
+3 stub-widened pages.
+
+Token gaps (hand-maintained shims in tokens.css): none new —
+badge layout rides on the existing success/primary/danger/border
+tokens. No new dependencies, no Tailwind, no API/backend
+changes.
+
+### Verification
+
+- 429 workspace tests passing (api 2, auth 7, calibre 10, cli 8,
+  collfs 15, core 2, formats 44, jobs 4, scanner 37, server 275,
+  storage 25 — no Rust changes in this slice). `cargo
+  clippy --workspace --all-targets -D warnings` clean, `cargo
+  fmt --check` clean, `jscpd` green (exit 0). `npm run build`
+  (tsc + vite) green.
+- Playwright 56/56 green, including the new
+  admin-health-phase4.spec.ts (8 tests: job badge + relative time
+  + sticky actions + in-container scroll at 780px; no page
+  overflow on Users/Jobs at 780px; labeled create form + badges
+  + relative created + reset disclosure hidden-until-toggle;
+  collections table-above-form by bounding box + labels +
+  descriptive mode options; duplicates title-first heading +
+  hash detail via a stubbed group; missing collection link +
+  Rescan button + inline scan banner; pagination Next actually
+  paging 1→2→3 with the disabled states flipping; topbar fit at
+  780/1000 via the Menu collapse). Existing specs updated for
+  the badge label text ("Done"/"Active"/"Disabled"), the
+  labeled create form, and the prefix-free revoke banner.
+- Screenshots eyeballed by Hermes on the live build (Users —
+  badges/labels/checkbox fixed in-slice; Jobs/Duplicates via e2e
+  geometry + heading assertions).
+- Stub notes: duplicates group + missing row + pagination totals
+  75 are stub-widened payloads over the real component paths
+  (radio picker, rescan POST + banner, pagination rendering),
+  because the 5 seeds produce no duplicate group, no missing
+  file, and only one real page.
+
+Next slice: Phase 5 — Shelves (Add-a-book above the grid, Delete
+out of the header, shelf-card metadata hierarchy), login (form
+above the fold), reader chrome (Back-to-book + file switcher).

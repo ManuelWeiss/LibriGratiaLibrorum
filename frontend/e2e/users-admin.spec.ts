@@ -13,14 +13,14 @@ test("users admin create + disable + session revoke", async ({ page, browser }) 
 
   const username = `e2euser${uniqueSuffix()}`;
   const password = `e2epassword${uniqueSuffix()}`;
-  await page.getByLabel("New username", { exact: true }).fill(username);
-  await page.getByLabel("New password", { exact: true }).fill(password);
+  await page.getByLabel("Username", { exact: true }).fill(username);
+  await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Create user", exact: true }).click();
   await expect(page.getByText(`Created user "${username}".`)).toBeVisible();
 
   const userRow = page.getByRole("row").filter({ hasText: username });
   await expect(userRow).toBeVisible();
-  await expect(userRow).toContainText("active");
+  await expect(userRow).toContainText("Active");
 
   // Second context logged in as the new user: the session to revoke.
   const context = await browser.newContext();
@@ -36,7 +36,7 @@ test("users admin create + disable + session revoke", async ({ page, browser }) 
   await userRow.getByRole("button", { name: "Sessions" }).click();
   await expect(page.getByText(/Sessions \(1\):/)).toBeVisible();
   await page.getByRole("button", { name: "Revoke", exact: true }).click();
-  await expect(page.getByText(new RegExp(`Revoked session .+ for "${username}"\\.`))).toBeVisible();
+  await expect(page.getByText(new RegExp(`Revoked a session for "${username}"\\.`))).toBeVisible();
   await expect(page.getByText("No active sessions.")).toBeVisible();
 
   // The revoked cookie is unusable: the next navigation lands on /login.
@@ -48,5 +48,5 @@ test("users admin create + disable + session revoke", async ({ page, browser }) 
   await expect(userRow).toBeVisible();
   await userRow.getByRole("button", { name: "Disable", exact: true }).click();
   await expect(page.getByText(`Disabled user "${username}".`)).toBeVisible();
-  await expect(userRow).toContainText("disabled");
+  await expect(userRow).toContainText("Disabled");
 });

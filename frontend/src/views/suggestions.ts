@@ -61,7 +61,7 @@ function buildGroupCard(
     count.textContent = `${chosen.length} selected`;
     const survivor = chosen[0];
     survivorLabel.textContent =
-      chosen.length >= 2 && survivor ? `Survivor: ${suggestionTitle(survivor)} (first selected)` : "";
+      chosen.length >= 2 && survivor ? `Survivor defaults to ${suggestionTitle(survivor)}` : "";
     mergeBtn.disabled = chosen.length < 2;
     // A checkbox change invalidates any open confirm snapshot.
     clear(confirmSlot);
@@ -115,11 +115,35 @@ function buildGroupCard(
   mergeBtn.addEventListener("click", () => {
     const chosen = selectedInOrder();
     if (chosen.length < 2) return;
-    const survivor = chosen[0];
-    if (!survivor) return;
+    const first = chosen[0];
+    if (!first) return;
     clear(status);
     clear(confirmSlot);
-    const text = `Merge ${chosen.length} books into "${suggestionTitle(survivor)}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
+    let survivorUuid = first.book_uuid;
+    const text = h("p", {});
+    function setText(): void {
+      const survivorTitle =
+        suggestionTitle(chosen.find((book) => book.book_uuid === survivorUuid) ?? first);
+      text.textContent = `Merge ${chosen.length} books into "${survivorTitle}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
+    }
+    // Radio survivor picker — the same control as the Library and
+    // Duplicates merges (Phase 4 unification); first listed book is
+    // the default.
+    const picker = h("div", {});
+    chosen.forEach((book, index) => {
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "merge-survivor";
+      radio.value = book.book_uuid;
+      radio.checked = index === 0;
+      radio.setAttribute("aria-label", `Keep ${suggestionTitle(book)}`);
+      radio.addEventListener("change", () => {
+        survivorUuid = radio.value;
+        setText();
+      });
+      picker.append(h("label", { class: "check" }, radio, ` ${suggestionTitle(book)}`));
+    });
+    setText();
     const cancelBtn = h("button", { type: "button", class: "btn" }, "Cancel");
     const confirmBtn = h("button", { type: "button", class: "btn btn-danger" }, "Confirm merge");
     cancelBtn.addEventListener("click", () => {
@@ -133,7 +157,7 @@ function buildGroupCard(
         clear(status);
         try {
           const uuids = chosen.map((book) => book.book_uuid);
-          const result = await ctx.api.acceptSuggestion(group.id, uuids, survivor.book_uuid);
+          const result = await ctx.api.acceptSuggestion(group.id, uuids, survivorUuid);
           ctx.router.navigate(`/books/${encodeURIComponent(result.survivor_uuid)}`);
         } catch (error) {
           clear(confirmSlot);
@@ -143,7 +167,7 @@ function buildGroupCard(
       })();
     });
     confirmSlot.append(
-      h("div", { class: "bulk-bar" }, h("p", {}, text), h("div", { class: "inline-form" }, cancelBtn, confirmBtn)),
+      h("div", { class: "bulk-bar" }, text, picker, h("div", { class: "inline-form" }, cancelBtn, confirmBtn)),
     );
   });
 
@@ -174,7 +198,10 @@ function buildGroupCard(
 export async function renderSuggestions(host: HTMLElement, ctx: ViewCtx): Promise<void> {
   let offset = 0;
   clear(host);
-  host.append(h("h1", {}, "Suggestions"), h("div", { id: "suggestions-body" }));
+  host.append(
+    h("div", { class: "page-head" }, h("h1", {}, "Suggestions")),
+    h("div", { id: "suggestions-body" }),
+  );
   const body = host.querySelector("#suggestions-body") as HTMLElement;
 
   const render = async (): Promise<void> => {

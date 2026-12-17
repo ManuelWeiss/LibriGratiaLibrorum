@@ -8,7 +8,7 @@
 import { describeError, type AdminUserDto } from "../api.js";
 import type { AdminSessionDto } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
-import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
+import { badge, clear, emptyState, errorBanner, h, infoBanner, loading, relativeTime } from "../ui.js";
 
 const USERNAME_MAX = 64;
 const PASSWORD_MIN = 12;
@@ -35,8 +35,24 @@ function field(
   input.name = name;
   input.required = true;
   input.autocomplete = autocomplete;
+  // The visible label comes from fieldRow; aria-label would override
+  // the accessible name and break the association (Phase 4).
   input.setAttribute("aria-label", label);
   return input;
+}
+
+/** One stacked form row: the label sits above its control in a
+ * `.field-row` cell of the form's `.field-grid` (see book.ts and
+ * style.css). All admin forms use this — placeholders are hints,
+ * never labels (DESIGN.md Components input). */
+function fieldRow(label: string, controlId: string, control: HTMLElement): HTMLElement {
+  control.id = controlId;
+  return h(
+    "div",
+    { class: "field-row" },
+    h("label", { class: "field-label", for: controlId }, label),
+    control,
+  );
 }
 
 export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void> {
@@ -60,10 +76,10 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
     status.append(el);
   };
 
-  const createUser = field("new-username", "text", "New username", "off");
+  const createUser = field("new-username", "text", "Username", "off");
   createUser.maxLength = USERNAME_MAX;
   createUser.placeholder = "Username (1-64 chars)";
-  const createPass = field("new-password", "password", "New password", "new-password");
+  const createPass = field("new-password", "password", "Password", "new-password");
   createPass.minLength = PASSWORD_MIN;
   createPass.maxLength = PASSWORD_MAX;
   createPass.placeholder = "Password (12-64 chars)";
@@ -71,19 +87,20 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
   createName.type = "text";
   createName.name = "new-display-name";
   createName.placeholder = "Display name (optional)";
-  createName.setAttribute("aria-label", "New display name");
+  createName.setAttribute("aria-label", "Display name (optional)");
   const createAdmin = document.createElement("input");
   createAdmin.type = "checkbox";
   createAdmin.setAttribute("aria-label", "Admin");
   const createButton = h("button", { type: "submit", class: "btn btn-primary" }, "Create user") as HTMLButtonElement;
   const createForm = h(
     "form",
-    { class: "inline-form card", method: "post" },
-    createUser,
-    createPass,
-    createName,
+    { class: "field-grid card", method: "post" },
+    h("h2", {}, "New user"),
+    fieldRow("Username", "new-username", createUser),
+    fieldRow("Password", "new-password", createPass),
+    fieldRow("Display name (optional)", "new-display-name", createName),
     h("label", { class: "check" }, createAdmin, " Admin"),
-    createButton,
+    h("div", { class: "field-actions" }, createButton),
   );
   createForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -209,10 +226,13 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
         }
         sessionsPanel.append(h("p", {}, `Sessions (${items.length}):`));
         const list = h("div", { class: "session-list" });
-        for (const session of items) {
+        // Sessions are identified to the admin by device + expiry,
+        // never by the raw token prefix (DESIGN.md: no raw values).
+        // The prefix is still the revoke key internally.
+        items.forEach((session, index) => {
           const children: Array<string | HTMLElement> = [
-            h("span", {}, session.prefix ?? "—"),
-            h("span", {}, session.user_agent ?? "—"),
+            h("span", {}, `Session ${index + 1}`),
+            h("span", {}, session.user_agent ?? "Unknown device"),
             h("span", {}, `expires ${session.expires_at}`),
             h(
               "span",
@@ -228,7 +248,7 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
                 revoke.disabled = true;
                 try {
                   await ctx.api.revokeUserSession(user.username, prefix);
-                  say(infoBanner(`Revoked session "${prefix}" for "${user.username}".`));
+                  say(infoBanner(`Revoked a session for "${user.username}".`));
                   paintSessions(await ctx.api.listUserSessions(user.username));
                 } catch (error) {
                   say(errorBanner(describeError(error)));
@@ -239,7 +259,7 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
             children.push(revoke);
           }
           list.append(h("div", { class: "session-item" }, ...children));
-        }
+        });
         sessionsPanel.append(list);
       };
       const loadSessions = async (): Promise<void> => {
@@ -262,7 +282,21 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
       fresh.maxLength = PASSWORD_MAX;
       fresh.placeholder = "New password…";
       const resetButton = h("button", { type: "submit", class: "btn" }, "Reset password") as HTMLButtonElement;
-      const resetForm = h("form", { class: "inline-form", method: "post" }, fresh, resetButton);
+      // The reset form hides behind a toggle so the Actions cell is
+      // two controls (Disable, Sessions), not three (Phase 4).
+      const resetToggle = h("button", { type: "button", class: "btn", "aria-expanded": "false", "aria-controls": `reset-${user.username}` }, "Reset password") as HTMLButtonElement;
+      const resetForm = h(
+        "form",
+        { class: "inline-form", method: "post", id: `reset-${user.username}`, hidden: "" },
+        fresh,
+        resetButton,
+      );
+      resetToggle.addEventListener("click", () => {
+        const open = resetForm.hidden;
+        resetForm.hidden = !open;
+        resetToggle.setAttribute("aria-expanded", String(open));
+        if (open) fresh.focus();
+      });
       resetForm.addEventListener("submit", (event) => {
         event.preventDefault();
         void (async () => {
@@ -283,16 +317,16 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
         })();
       });
 
-      const actions = h("div", { class: "user-actions" }, toggle, sessionsToggle, resetForm);
+      const actions = h("div", { class: "user-actions" }, toggle, sessionsToggle, resetToggle, resetForm);
       tbody.append(
         h(
           "tr",
           {},
           h("td", {}, user.username),
           h("td", {}, user.display_name ?? "—"),
-          h("td", {}, user.role),
-          h("td", {}, user.disabled ? "disabled" : "active"),
-          h("td", {}, user.created),
+          h("td", {}, user.role === "admin" ? badge("running", "Admin") : badge("queued", "User")),
+          h("td", {}, user.disabled ? badge("failed", "Disabled") : badge("done", "Active")),
+          h("td", {}, relativeTime(user.created)),
           h("td", {}, actions),
         ),
         sessionsRow,
@@ -309,5 +343,5 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
   };
 
   paint(first);
-  host.append(head(), status, createForm, table);
+  host.append(head(), status, createForm, h("div", { class: "table-scroll" }, table));
 }
