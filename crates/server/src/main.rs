@@ -19,6 +19,7 @@ mod dto_jobs;
 mod dto_progress;
 mod dto_providers;
 mod dto_reader;
+mod dto_reading;
 mod dto_scan;
 mod dto_search;
 mod dto_shelves;
@@ -51,6 +52,7 @@ mod provider_candidates;
 mod providers;
 mod reader;
 mod reader_origin;
+mod reading;
 mod scan;
 mod search;
 mod session;
@@ -154,6 +156,8 @@ mod contract_provider_tests;
 #[cfg(test)]
 mod contract_reader_tests;
 #[cfg(test)]
+mod contract_reading_tests;
+#[cfg(test)]
 mod contract_scan_tests;
 #[cfg(test)]
 mod contract_schemathesis_tests;
@@ -217,6 +221,8 @@ mod providers_tests;
 mod reader_origin_tests;
 #[cfg(test)]
 mod reader_tests;
+#[cfg(test)]
+mod reading_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

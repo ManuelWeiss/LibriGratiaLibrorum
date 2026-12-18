@@ -81,6 +81,30 @@ pub struct VisibleBookRow {
     pub first_file_rel_path_raw: Option<String>,
 }
 
+/// One in-progress book for the Continue Reading listing: the same
+/// display fields as [`VisibleBookRow`] plus the caller's raw
+/// `progress_json` blob (the server parses it with `parse_progress`
+/// for percent + file annotation) and the row's `updated_at`.
+#[derive(Debug, Clone, FromRow)]
+pub struct ReadingRow {
+    pub id: i64,
+    pub uuid: String,
+    pub title: String,
+    pub title_sort: String,
+    pub series_name: Option<String>,
+    pub series_index: Option<f64>,
+    pub publisher_name: Option<String>,
+    pub pubdate: Option<String>,
+    pub language: Option<String>,
+    pub source_rating: Option<i64>,
+    pub authors: Option<String>,
+    /// Same rule as [`VisibleBookRow::first_file_rel_path_raw`].
+    pub first_file_rel_path_raw: Option<String>,
+    pub progress_json: Option<String>,
+    pub progress_updated_at: String,
+    pub rating: Option<i64>,
+}
+
 /// One readable present file of a visible book (detail file list).
 #[derive(Debug, Clone, FromRow)]
 pub struct VisibleBookFileRow {

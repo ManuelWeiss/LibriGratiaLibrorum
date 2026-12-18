@@ -15,6 +15,7 @@ import type {
   ProgressDto,
   ProviderCandidatesResponse,
   ReaderConfigDto,
+  ReadingResponse,
   ScanEnqueueResponse,
   ScanResponse,
   SearchResponse,
@@ -190,12 +191,13 @@ export interface Api {
   deleteCollection(name: string): Promise<void>;
   scanCollection(name: string): Promise<ScanResponse>;
   scanCollectionEnqueue(name: string): Promise<ScanEnqueueResponse>;
-  listBooks(limit: number, offset: number): Promise<BookListResponse>;
+  listBooks(limit: number, offset: number, collection?: string): Promise<BookListResponse>;
+  listReading(limit: number, offset: number): Promise<ReadingResponse>;
   getBook(uuid: string): Promise<BookDetailDto>;
   patchBook(uuid: string, patch: BookPatch): Promise<BookDetailDto>;
   listProviderCandidates(uuid: string): Promise<ProviderCandidatesResponse>;
   bulkEditBook(uuids: string[], patch: BookPatch): Promise<BulkEditResponse>;
-  search(q: string, limit: number, offset: number): Promise<SearchResponse>;
+  search(q: string, limit: number, offset: number, collection?: string): Promise<SearchResponse>;
   listShelves(): Promise<ShelfDto[]>;
   createShelf(name: string, shared: boolean): Promise<ShelfDto>;
   getShelf(uuid: string): Promise<ShelfDetailDto>;
@@ -259,8 +261,26 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json(`/api/v1/collections/${encodeURIComponent(name)}/scan`, { method: "POST" }, guards.isScanResponse, "$"),
     scanCollectionEnqueue: (name) =>
       json(`/api/v1/collections/${encodeURIComponent(name)}/scan?mode=enqueue`, { method: "POST" }, guards.isScanEnqueueResponse, "$"),
-    listBooks: (limit, offset) =>
-      json(`/api/v1/books?${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isBookListResponse, "$"),
+    listBooks: (limit, offset, collection) => {
+      const qs = paginationQuery(limit, offset);
+      const withCollection =
+        collection !== undefined
+          ? `${qs}&collection=${encodeURIComponent(collection)}`
+          : qs;
+      return json(
+        `/api/v1/books?${withCollection}`,
+        { method: "GET" },
+        guards.isBookListResponse,
+        "$",
+      );
+    },
+    listReading: (limit, offset) =>
+      json(
+        `/api/v1/reading?${paginationQuery(limit, offset)}`,
+        { method: "GET" },
+        guards.isReadingResponse,
+        "$",
+      ),
     getBook: (uuid) =>
       json(`/api/v1/books/${encodeURIComponent(uuid)}`, { method: "GET" }, guards.isBookDetailDto, "$"),
     patchBook: (uuid, patch) =>
@@ -287,8 +307,19 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         isBulkEditResponse,
         "$",
       ),
-    search: (q, limit, offset) =>
-      json(`/api/v1/search?q=${encodeURIComponent(q)}&${paginationQuery(limit, offset)}`, { method: "GET" }, guards.isSearchResponse, "$"),
+    search: (q, limit, offset, collection) => {
+      const qs = `q=${encodeURIComponent(q)}&${paginationQuery(limit, offset)}`;
+      const withCollection =
+        collection !== undefined
+          ? `${qs}&collection=${encodeURIComponent(collection)}`
+          : qs;
+      return json(
+        `/api/v1/search?${withCollection}`,
+        { method: "GET" },
+        guards.isSearchResponse,
+        "$",
+      );
+    },
     listShelves: () =>
       json("/api/v1/shelves", { method: "GET" }, (value): value is ShelfDto[] => Array.isArray(value) && value.every(guards.isShelfDto), "$"),
     createShelf: (name, shared) =>

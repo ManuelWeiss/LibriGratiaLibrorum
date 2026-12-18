@@ -173,7 +173,10 @@ test("book detail shows X% read and Your rating persists across reload", async (
   expect(put.status).toBe(200);
 
   await searchLibrary(page, BULK_ALPHA_TITLE);
-  await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
+  // Scoped to the results grid: since Phase 6 the Continue Reading
+  // rail also links this title (deep-link into the reader), and an
+  // unscoped name match would hit both.
+  await page.locator(".library-main").getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
   // "X% read · Last read …" display (progress section).
   await expect(page.getByText(/55% read/)).toBeVisible();
@@ -182,11 +185,11 @@ test("book detail shows X% read and Your rating persists across reload", async (
   // book-card), not text; the percent rides the progressbar.
   await page.goto("/");
   await searchLibrary(page, BULK_ALPHA_TITLE);
-  const bar = page.getByRole("progressbar", { name: "55% read" });
+  const bar = page.locator(".library-main").getByRole("progressbar", { name: "55% read" });
   await expect(bar).toBeVisible();
   await expect(bar).toHaveAttribute("aria-valuenow", "55");
 
-  await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
+  await page.locator(".library-main").getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
   await page.getByLabel("Your rating", { exact: true }).fill("9");
   await page.getByRole("button", { name: "Save rating" }).click();
@@ -220,7 +223,7 @@ test("reader reports position back and restores it on reopen", async ({ page }) 
   // First open: epub.js `relocated` reports a real CFI to the
   // parent, which PUTs it (captured + real backend write).
   await searchLibrary(page, BULK_ALPHA_TITLE);
-  await page.getByRole("link", { name: BULK_ALPHA_TITLE }).click();
+  await page.locator(".library-main").getByRole("link", { name: BULK_ALPHA_TITLE }).click();
   await expect(page.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
   await page.locator(".book-detail-header").getByRole("link", { name: "Read", exact: true }).click();
   await expect(page.frameLocator("iframe").getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
