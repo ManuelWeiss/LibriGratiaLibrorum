@@ -70,11 +70,10 @@ test("reader renders placeholder with stubbed mime/size, sandbox is allow-script
 
   const frame = page.frameLocator("iframe");
   await expect(frame.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
-  await expect(frame.getByText("application/epub+zip")).toBeVisible();
-  await expect(frame.getByText(`${STUB_SIZE} bytes`)).toBeVisible();
-  await expect(
-    frame.getByText("Reader placeholder — epub.js lands in slice 2"),
-  ).toBeVisible();
+  // Phase 5 friendly fallback: no raw MIME/byte counts to users.
+  await expect(frame.getByText(/isn't switched on/)).toBeVisible();
+  await expect(frame.getByText("application/epub+zip")).toHaveCount(0);
+  await expect(frame.getByText(`${STUB_SIZE} bytes`)).toHaveCount(0);
 });
 
 test("reader shows Book not found for a nonexistent book", async ({ page }) => {

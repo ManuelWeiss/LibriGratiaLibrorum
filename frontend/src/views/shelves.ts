@@ -7,7 +7,7 @@ import { ApiProblemError, describeError } from "../api.js";
 import type { BookDto } from "../api.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, loading, progressBar, seriesLabel } from "../ui.js";
 
 type ViewMode = "grid" | "list";
 
@@ -39,13 +39,22 @@ function selectionCheckbox(
 }
 
 function shelfCard(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLButtonElement): HTMLElement {
-  const sub: string[] = [];
-  if (book.authors) sub.push(book.authors);
+  // Same hierarchy as the Library card (Phase 2), now shared here
+  // (Phase 5): authors in ink; series · year · language muted with
+  // the display name; labeled ratings; progress as a thin bar.
+  const meta: string[] = [];
   const series = seriesLabel(book.series, book.series_index);
-  if (series) sub.push(series);
-  if (book.pubdate) sub.push(book.pubdate);
-  if (book.language) sub.push(book.language);
-  if (book.source_rating !== null) sub.push(`★ ${book.source_rating}`);
+  if (series) meta.push(series);
+  if (book.pubdate) meta.push(book.pubdate);
+  if (book.language) meta.push(languageName(book.language) ?? book.language);
+
+  const ratings: HTMLElement[] = [];
+  if (book.source_rating !== null) {
+    ratings.push(h("span", {}, h("span", { class: "rating-label" }, "Source "), `★ ${book.source_rating}`));
+  }
+  if (book.user_rating !== null) {
+    ratings.push(h("span", {}, h("span", { class: "rating-label" }, "Yours "), `${book.user_rating}`));
+  }
 
   const title = displayTitle(book);
   const titleLink = document.createElement("a");
@@ -53,15 +62,17 @@ function shelfCard(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLBut
   titleLink.textContent = title;
   titleLink.dataset.route = "";
 
-  return h(
-    "article",
-    { class: "book-card card" },
+  const facts: HTMLElement[] = [
     h("label", { class: "check" }, checkbox, " Select"),
     coverImg(book.uuid, `Cover of ${title}`, [title, book.authors ?? ""]),
     h("h3", {}, titleLink),
-    h("p", { class: "muted" }, sub.join(" · ") || "No metadata"),
-    removeBtn,
-  );
+  ];
+  if (book.authors) facts.push(h("p", { class: "card-authors" }, book.authors));
+  if (meta.length > 0) facts.push(h("p", { class: "muted card-meta" }, meta.join(" · ")));
+  if (ratings.length > 0) facts.push(h("p", { class: "card-ratings" }, ...ratings));
+  if (book.progress_percent !== null) facts.push(progressBar(book.progress_percent));
+  facts.push(removeBtn);
+  return h("article", { class: "book-card card" }, ...facts);
 }
 
 function shelfRow(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLButtonElement): HTMLElement {
@@ -78,7 +89,7 @@ function shelfRow(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLButt
     h("td", {}, book.authors ?? "—"),
     h("td", {}, series ?? "—"),
     h("td", {}, book.pubdate ?? "—"),
-    h("td", {}, book.language ?? "—"),
+    h("td", {}, languageName(book.language) ?? "—"),
     h("td", {}, removeBtn),
   );
 }
@@ -338,37 +349,89 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
   }
 
   const booksHost = h("div", { class: "shelf-books" });
+  // Shelf settings (Phase 5): the Delete action lives here, never
+  // in the header row next to the layout toggle. The wrapper
+  // (toggle + panel host) is mounted once; the toggle is wired
+  // ONCE (it lives across re-renders), and the panel content is
+  // rebuilt on open from the latest shelf (see currentShelfName).
+  const settingsHost = h("div", { class: "shelf-settings" });
+  const settingsToggle = h(
+    "button",
+    { type: "button", class: "btn", "aria-expanded": "false", "aria-controls": "shelf-settings-panel" },
+    "Shelf settings",
+  );
+  const settingsWrap = h("div", { class: "shelf-settings-wrap" }, settingsToggle, settingsHost);
+  let currentShelfName: string | null = null;
+  settingsToggle.addEventListener("click", () => {
+    clear(settingsHost);
+    const open = settingsToggle.getAttribute("aria-expanded") !== "true";
+    settingsToggle.setAttribute("aria-expanded", String(open));
+    if (!open || currentShelfName === null) return;
+    const deleteBtn = h("button", { type: "button", class: "btn btn-danger" }, "Delete shelf");
+    deleteBtn.addEventListener("click", () => {
+      clear(settingsHost);
+      const confirm = h(
+        "div",
+        { class: "inline-form" },
+        h("p", {}, `Delete "${currentShelfName}"? Its books stay in the library; only the shelf is removed.`),
+        h("button", { type: "button", class: "btn" }, "Cancel"),
+        h("button", { type: "button", class: "btn btn-danger" }, "Delete"),
+      );
+      const [cancelBtn, confirmBtn] = Array.from(confirm.querySelectorAll("button"));
+      cancelBtn?.addEventListener("click", () => {
+        clear(settingsHost);
+      });
+      confirmBtn?.addEventListener("click", () => {
+        void (async () => {
+          confirmBtn.disabled = true;
+          cancelBtn.disabled = true;
+          try {
+            await ctx.api.deleteShelf(shelfUuid);
+            ctx.router.navigate("/shelves");
+          } catch (error) {
+            message.replaceChildren(errorBanner(describeError(error)));
+            clear(settingsHost);
+          }
+        })();
+      });
+      settingsHost.append(confirm);
+    });
+    const panel = h("div", { id: "shelf-settings-panel" }, deleteBtn);
+    settingsHost.append(panel);
+  });
   // `preserveSelection` is for live SSE repaints only (the bulk
   // selection is in-progress state); user-triggered renders clear
   // it, like the library view.
   const renderShelf = async (preserveSelection = false): Promise<void> => {
     if (!preserveSelection) selected.clear();
     clear(booksHost);
+    clear(settingsHost);
     try {
       const shelf = await ctx.api.getShelf(shelfUuid);
-      const deleteBtn = h("button", { type: "button", class: "btn btn-danger" }, "Delete shelf");
-      deleteBtn.addEventListener("click", () => {
-        void (async () => {
-          try {
-            await ctx.api.deleteShelf(shelfUuid);
-            ctx.router.navigate("/shelves");
-          } catch (error) {
-            message.replaceChildren(errorBanner(describeError(error)));
-          }
-        })();
-      });
+      // The settings panel reads the fresh name from renders.
+      currentShelfName = shelf.name;
       const { controls: modeButtons } = buildModeButtons();
+      // No layout toggle for an empty shelf (Phase 5): it changes
+      // nothing until there is content.
       const head = h(
         "div",
         { class: "page-head" },
         h("h1", {}, shelf.name),
         h("p", { class: "muted" }, `${shelf.book_count} ${shelf.book_count === 1 ? "book" : "books"}`),
-        modeButtons,
-        deleteBtn,
+        ...(shelf.books.length > 0 ? [modeButtons] : []),
       );
       booksHost.append(head);
       if (shelf.books.length === 0) {
-        booksHost.append(emptyState("This shelf is empty."));
+        // The empty state carries the action: focus the add search
+        // above (Phase 5 — never a dead end).
+        const addBtn = h("button", { type: "button", class: "btn btn-primary" }, "Add a book");
+        addBtn.addEventListener("click", () => {
+          addSearch.focus();
+          addSearch.scrollIntoView({ block: "center" });
+        });
+        const empty = emptyState("This shelf is empty. Find a book to file here.");
+        empty.append(h("div", { class: "inline-form" }, addBtn));
+        booksHost.append(empty);
       } else {
         const bulk = buildShelfBulkBar(shelf.books);
         booksHost.append(bulk.bar);
@@ -381,7 +444,7 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
           const tbody = h("tbody", {});
           for (const book of shelf.books) tbody.append(rowFor(book, bulk));
           table.append(
-            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Lang"), h("th", {}, ""))),
+            h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "Title"), h("th", {}, "Authors"), h("th", {}, "Series"), h("th", {}, "Year"), h("th", {}, "Language"), h("th", {}, ""))),
             tbody,
           );
           booksHost.append(table);
@@ -405,9 +468,13 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
     event.preventDefault();
     void renderAddResults();
   });
+  const addSection = h("section", { class: "shelf-add" }, h("h2", {}, "Add a book"), addForm, addResults);
 
   clear(host);
-  host.append(booksHost, message, h("h2", {}, "Add a book"), addForm, addResults);
+  // Add a book sits ABOVE the shelf contents (Phase 5): the primary
+  // action for an empty shelf used to be below the fold. Settings
+  // (Delete) live at the very bottom, out of the header row.
+  host.append(message, addSection, booksHost, settingsWrap);
   await renderShelf();
 
   // Live resync (see `sse_consume.ts`): book titles on this shelf
