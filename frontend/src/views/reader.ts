@@ -71,8 +71,9 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
   }
 
   let title: string;
+  let detail: Awaited<ReturnType<typeof ctx.api.getBook>>;
   try {
-    const detail = await ctx.api.getBook(uuid);
+    detail = await ctx.api.getBook(uuid);
     title = detail.title || detail.file_name || "Untitled";
   } catch (error) {
     if (error instanceof UnauthorizedError) return; // 401 hook navigates to login.
@@ -103,6 +104,29 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
   }
 
   clear(host);
+  // Sticky sub-header (Phase 5): Back to book + title + file
+  // switcher (when the book has >1 file), always reachable.
+  const header = h("div", { class: "reader-subhead" });
+  header.append(
+    link(`/books/${encodeURIComponent(uuid)}`, "← Back to book"),
+    h("span", { class: "reader-title" }, title),
+  );
+  if (detail.files.length > 1) {
+    const switcher = document.createElement("select");
+    switcher.setAttribute("aria-label", "Choose a file to read");
+    for (const file of detail.files) {
+      const option = document.createElement("option");
+      option.value = String(file.id);
+      option.textContent = `${file.filename} (${file.format})`;
+      option.selected = file.id === fileId;
+      switcher.append(option);
+    }
+    switcher.addEventListener("change", () => {
+      ctx.router.navigate(`/reader/${encodeURIComponent(uuid)}?file=${encodeURIComponent(switcher.value)}`);
+    });
+    header.append(h("label", { class: "shelf-picker" }, "File", switcher));
+  }
+  host.append(header);
   // Defence in depth (the server already fails closed): only an
   // http(s) reader origin may become an iframe src; anything else
   // falls back to the same-origin dev frame.
@@ -133,8 +157,9 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
   }
 
   const status = h("div", {});
-  host.append(h("h1", {}, title), iframe, status);
-  host.append(h("p", {}, link(`/books/${encodeURIComponent(uuid)}`, "Back to book")));
+  // The sub-header carries the title and the way back; the iframe
+  // follows directly (the old h1 + bottom Back-to-book link are gone).
+  host.append(iframe, status);
 
   // Progress reports from the reader (see module comment): the
   // parent throttles to one PUT per 3 s (trailing flush keeps the
