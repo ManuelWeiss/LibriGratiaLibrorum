@@ -46,7 +46,7 @@ import { describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, progressBar, seriesLabel } from "../ui.js";
 import { formatPercent } from "./book.js";
 import { mountMovePanel } from "./move.js";
 
@@ -283,22 +283,7 @@ function selectionCheckbox(
   return input;
 }
 
-/**
- * Thin reading-progress bar (DESIGN.md book-card: progress as a bar,
- * not text). The percent is exposed to assistive tech via
- * role="progressbar" + aria-valuenow (+ aria-label "42% read").
- */
-function progressBar(percent: number): HTMLElement {
-  const bar = h("div", { class: "progress-bar", role: "progressbar" });
-  bar.setAttribute("aria-valuemin", "0");
-  bar.setAttribute("aria-valuemax", "100");
-  bar.setAttribute("aria-valuenow", String(Math.round(percent)));
-  bar.setAttribute("aria-label", formatPercent(percent));
-  const fill = h("div", { class: "progress-fill" });
-  fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
-  bar.append(fill);
-  return bar;
-}
+// progressBar lives in ui.ts (shared with shelves.ts, Phase 5).
 
 function bookCard(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
   // Metadata hierarchy, capped at three facts (DESIGN.md book-card):

@@ -105,6 +105,8 @@
    * the sticky header, and the right-rail width on wide views. */
   --layout-cover-detail: 112px;
   --layout-rail-width: 320px;
+  /* Login mobile hero height (Phase 5): short banner under the form. */
+  --layout-hero-mobile: 224px;
   --reader-border: #ccc;
   --font-family-reader: system-ui, sans-serif;
 }

@@ -34,12 +34,12 @@ export async function renderLogin(host: HTMLElement, ctx: ViewCtx): Promise<void
       alt: "Grand library reading hall",
       class: "login-hero-img",
     }),
-    h("h1", { class: "login-title" }, "Libri gratia librorum"),
   );
 
   const form = h(
     "form",
-    { class: "card form-card", method: "post" },
+    { class: "card form-card login-form", method: "post" },
+    h("h1", { class: "login-title" }, "Libri gratia librorum"),
     h("h2", {}, "Log in"),
     h("label", { for: "login-username" }, "Username"),
     h("div", {}, username),
@@ -68,6 +68,6 @@ export async function renderLogin(host: HTMLElement, ctx: ViewCtx): Promise<void
     })();
   });
 
-  host.append(brand, form);
+  host.append(h("div", { class: "login-wrap" }, form, brand));
   username.focus();
 }

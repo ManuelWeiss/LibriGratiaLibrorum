@@ -70,6 +70,28 @@ export function infoBanner(message: string): HTMLElement {
 }
 
 /**
+ * Thin reading-progress bar (DESIGN.md book-card: progress as a bar,
+ * not text). The percent is exposed to assistive tech via
+ * role="progressbar" + aria-valuenow (+ aria-label "42% read").
+ * Shared by the Library and Shelf card renderers.
+ */
+export function progressBar(percent: number): HTMLElement {
+  const bar = h("div", { class: "progress-bar", role: "progressbar" });
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  bar.setAttribute("aria-valuenow", String(Math.round(percent)));
+  bar.setAttribute("aria-label", formatPercentText(percent));
+  const fill = h("div", { class: "progress-fill" });
+  fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+  bar.append(fill);
+  return bar;
+}
+
+function formatPercentText(percent: number): string {
+  return `${Number.isInteger(percent) ? String(percent) : percent.toFixed(1)}% read`;
+}
+
+/**
  * State/status badge (DESIGN.md Components badge-*): a small labeled
  * chip so state is never plain text in a table. `kind` selects the
  * color; the label is the human text (e.g. "Failed"), never the raw
