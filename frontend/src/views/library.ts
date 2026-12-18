@@ -41,12 +41,12 @@
 // opens the shared move panel (see `views/move.ts`): admin success
 // clears + re-renders, failures / non-admin queued keep the selection.
 
-import type { BookDto, SearchResponse } from "../api.js";
+import type { BookDto, ReadingItemDto, SearchResponse } from "../api.js";
 import { describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, progressBar, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, progressBar, relativeTime, seriesLabel } from "../ui.js";
 import { formatPercent } from "./book.js";
 import { mountMovePanel } from "./move.js";
 
@@ -496,6 +496,11 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   // offers the way back. Mode toggles keep it (grid/list of the same
   // filtered set); a fresh search submit or facet pick clears it.
   let authorFilter: string | null = null;
+  // Collection filter (Phase 6, `/library?collection=<name>`): narrows
+  // both browse and search to one collection by name (the Collections
+  // page links here, per-collection). Like the author filter, the
+  // banner in `render` offers the way back.
+  let collectionFilter: string | null = ctx.match.query["collection"] ?? null;
   // Session-scoped selection (see module comment): survives
   // pagination, layout, facet toggles, and live repaints.
   const selected = new Set<string>();
@@ -1076,7 +1081,12 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           (size) => { pageSize = size; offset = 0; void render(); },
         );
       if (effectiveQuery !== "") {
-        const search = await ctx.api.search(effectiveQuery, pageSize, offset);
+        const search = await ctx.api.search(
+          effectiveQuery,
+          pageSize,
+          offset,
+          collectionFilter ?? undefined,
+        );
         const container = h("div", { class: "library-main" });
         const bulk = buildBulkBar(search.items);
         currentPanel = bulk.panel;
@@ -1109,7 +1119,11 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
           container,
         );
       } else {
-        const page = await ctx.api.listBooks(pageSize, offset);
+        const page = await ctx.api.listBooks(
+          pageSize,
+          offset,
+          collectionFilter ?? undefined,
+        );
         const container = h("div", { class: "library-main" });
         const bulk = buildBulkBar(page.items);
         currentPanel = bulk.panel;
@@ -1152,6 +1166,18 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       });
       body.prepend(h("div", { class: "author-banner banner banner-info" }, `Viewing books by ${authorFilter}`, back));
     }
+    // Collection-filter banner (same pattern): names the collection
+    // and offers the way back to the unfiltered library.
+    if (collectionFilter !== null) {
+      const back = h("button", { type: "button", class: "btn" }, "← All collections");
+      back.setAttribute("aria-label", "Back to all collections");
+      back.addEventListener("click", () => {
+        collectionFilter = null;
+        offset = 0;
+        void render();
+      });
+      body.prepend(h("div", { class: "collection-banner banner banner-info" }, `Viewing books in collection ${collectionFilter}`, back));
+    }
   };
 
   form.addEventListener("submit", (event) => {
@@ -1183,9 +1209,59 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   syncToggle();
   modeButtons.append(gridBtn, listBtn, authorsBtn);
 
+  // Continue Reading rail (Phase 6): the caller's in-progress books,
+  // most recently read first. Built once at mount (not per-render) so
+  // live repaints never re-fetch it; a fetch failure hides the rail
+  // rather than blocking the library list (the server stays source
+  // of truth for the empty state — an empty rail IS the hidden rail).
+  // Each card links into the reader at the stored file when the
+  // position carries one, else to the book page.
+  const rail = h("section", { class: "reading-rail", hidden: "" });
+  void (async () => {
+    let items: ReadingItemDto[] = [];
+    try {
+      items = (await ctx.api.listReading(10, 0)).items;
+    } catch {
+      return;
+    }
+    if (items.length === 0) return;
+    const railList = h("div", { class: "reading-rail-list" });
+    for (const item of items) {
+      const href =
+        item.file_id !== null
+          ? `/reader/${item.uuid}?file=${item.file_id}`
+          : `/books/${item.uuid}`;
+      const card = h(
+        "a",
+        { class: "reading-card", href },
+        coverImg(item.uuid, item.title, [displayTitle(item), item.authors ?? ""]),
+        h("div", { class: "reading-card-body" },
+          h("div", { class: "reading-card-title" }, displayTitle(item)),
+          item.authors ? h("div", { class: "muted reading-card-authors" }, item.authors) : null,
+          item.progress_percent !== null ? progressBar(item.progress_percent) : null,
+          h("div", { class: "muted reading-card-meta" },
+            item.progress_percent !== null
+              ? `${Math.round(item.progress_percent)}% read`
+              : "Started",
+            item.progress_updated_at !== null
+              ? ` · Last read ${relativeTime(item.progress_updated_at).textContent}`
+              : "",
+          ),
+        ),
+      );
+      railList.append(card);
+    }
+    rail.hidden = false;
+    rail.append(
+      h("h2", { class: "reading-rail-title" }, "Continue Reading"),
+      railList,
+    );
+  })();
+
   clear(host);
   host.append(
     h("div", { class: "page-head" }, h("h1", {}, "Library"), modeButtons),
+    rail,
     form,
     body,
   );

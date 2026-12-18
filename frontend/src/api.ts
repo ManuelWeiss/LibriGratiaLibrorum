@@ -31,6 +31,8 @@ export type {
   ProviderCandidateDto,
   ProviderCandidatesResponse,
   ReaderConfigDto,
+  ReadingItemDto,
+  ReadingResponse,
   ScanEnqueueResponse,
   ScanResponse,
   SearchFacetsDto,

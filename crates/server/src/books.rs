@@ -7,17 +7,48 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::dto_books::{BookDto, BookListQuery, BookListResponse};
-use crate::errors::internal_error;
+use crate::errors::{internal_error, problem};
 use crate::progress::progress_by_uuid;
 use crate::session::authenticated_page;
 use crate::state::AppState;
+use axum::http::StatusCode;
+
+/// Resolve the `?collection=` listing filter (Phase 6): a collection
+/// NAME, matched exactly among the collections the caller may read
+/// (admins: all of them). Nonexistent and unreadable names answer
+/// identically — 400 `invalid_input` "unknown collection" (collection
+/// names are listable through `/collections`, so there is no oracle
+/// in the distinction).
+pub(crate) async fn resolve_collection_filter(
+    db: &lgl_storage::Db,
+    ctx: &lgl_auth::AuthnContext,
+    name: Option<String>,
+) -> Result<Option<i64>, Response> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    match db.visible_collections(ctx.user_id, ctx.is_admin()).await {
+        Ok(collections) => match collections.iter().find(|c| c.name == name) {
+            Some(c) => Ok(Some(c.id)),
+            None => Err(problem(
+                StatusCode::BAD_REQUEST,
+                "invalid_input",
+                "unknown collection",
+            )),
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "collection filter resolve failed");
+            Err(internal_error())
+        }
+    }
+}
 
 #[utoipa::path(
     get,
     path = "/api/v1/books",
     tag = "books",
-    description = "Books visible to the caller (≥1 present file in a readable collection; checked in SQL). Pagination is limit/offset: `limit` defaults to 50 (max 200), `offset` defaults to 0; out-of-range values are clamped. `total` counts after filtering.",
-    params(("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Page offset (default 0)")),
+    description = "Books visible to the caller (≥1 present file in a readable collection; checked in SQL). Pagination is limit/offset: `limit` defaults to 50 (max 200), `offset` defaults to 0; out-of-range values are clamped. `total` counts after filtering. `collection` limits the listing to one collection by name (must be readable to the caller, else 400 `invalid_input`).",
+    params(("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Page offset (default 0)"), ("collection" = Option<String>, Query, description = "Limit to one collection by name (must be readable, else 400 invalid_input)")),
     responses(
         (status = 200, description = "Visible books with post-filter total", body = BookListResponse),
         (status = 400, description = "Invalid pagination parameters", body = ProblemDetails, content_type = "application/problem+json"),
@@ -29,6 +60,9 @@ pub(crate) async fn list_books(
     headers: HeaderMap,
     query: Result<Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
+    // Read the collection name before the params move into
+    // `authenticated_page` (it only returns the clamped pagination).
+    let collection_name: Option<String> = query.as_ref().ok().and_then(|q| q.collection.clone());
     let (ctx, db, (limit, offset)) = match authenticated_page(
         &state,
         &headers,
@@ -41,11 +75,22 @@ pub(crate) async fn list_books(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let collection_id = match resolve_collection_filter(&db, &ctx, collection_name).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let is_admin = ctx.is_admin();
-    let (rows, total) = match db
-        .list_visible_books(ctx.user_id, is_admin, limit, offset)
-        .await
-    {
+    let listed = match collection_id {
+        Some(collection_id) => {
+            db.list_visible_books_in_collection(ctx.user_id, is_admin, collection_id, limit, offset)
+                .await
+        }
+        None => {
+            db.list_visible_books(ctx.user_id, is_admin, limit, offset)
+                .await
+        }
+    };
+    let (rows, total) = match listed {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(error = %e, "books list failed");

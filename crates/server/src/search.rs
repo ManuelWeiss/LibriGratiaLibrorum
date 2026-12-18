@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
-use crate::books::book_file_name;
+use crate::books::{book_file_name, resolve_collection_filter};
 use crate::dto_books::BookDto;
 use crate::dto_search::{
     FacetCountDto, SearchFacetsDto, SearchHitDto, SearchQuery, SearchResponse,
@@ -79,8 +79,8 @@ fn search_hit_dto(r: lgl_storage::SearchRow) -> SearchHitDto {
     get,
     path = "/api/v1/search",
     tag = "search",
-    description = "Full-text search over visible books (FTS5): only books with >=1 accessible present file match. `total` and `facets` are computed over the whole post-filter match set, before pagination, so inaccessible books leak through neither counts nor facet values. `q` is required and must be non-empty after trimming (else 400 `invalid_input`). Pagination is limit/offset like `/books`.",
-    params(("q" = String, Query, description = "Full-text query (required, non-empty)"), ("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Page offset (default 0)")),
+    description = "Full-text search over visible books (FTS5): only books with >=1 accessible present file match. `total` and `facets` are computed over the whole post-filter match set, before pagination, so inaccessible books leak through neither counts nor facet values. `q` is required and must be non-empty after trimming (else 400 `invalid_input`). Pagination is limit/offset like `/books`. `collection` limits the search to one collection by name (must be readable to the caller, else 400 `invalid_input`).",
+    params(("q" = String, Query, description = "Full-text query (required, non-empty)"), ("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"), ("offset" = Option<i64>, Query, description = "Page offset (default 0)"), ("collection" = Option<String>, Query, description = "Limit to one collection by name (must be readable, else 400 invalid_input)")),
     responses(
         (status = 200, description = "Search hits with post-filter total + facets", body = SearchResponse),
         (status = 400, description = "Missing/empty/oversized query", body = ProblemDetails, content_type = "application/problem+json"),
@@ -116,8 +116,19 @@ pub(crate) async fn search_books(
         Ok(db) => db,
         Err(resp) => return resp,
     };
+    let collection_id = match resolve_collection_filter(db, &ctx, params.collection.clone()).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let (rows, total, facets) = match db
-        .search_visible_books(ctx.user_id, ctx.is_admin(), &q, limit, offset)
+        .search_visible_books(
+            ctx.user_id,
+            ctx.is_admin(),
+            &q,
+            collection_id,
+            limit,
+            offset,
+        )
         .await
     {
         Ok(v) => v,

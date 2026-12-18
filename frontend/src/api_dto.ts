@@ -123,6 +123,35 @@ export interface SearchResponse {
   facets: SearchFacetsDto;
 }
 
+// Continue Reading (`/api/v1/reading`, mirrors
+// crates/server/src/dto_reading.rs): the caller's in-progress books,
+// most recently read first. `file_id` is the `book_files.id` the
+// stored position belongs to, for deep-linking into the reader.
+export interface ReadingItemDto {
+  uuid: string;
+  title: string;
+  title_sort: string;
+  series: string | null;
+  series_index: number | null;
+  publisher: string | null;
+  pubdate: string | null;
+  language: string | null;
+  source_rating: number | null;
+  authors: string | null;
+  file_name: string | null;
+  file_id: number | null;
+  user_rating: number | null;
+  progress_percent: number | null;
+  progress_updated_at: string | null;
+}
+
+export interface ReadingResponse {
+  items: ReadingItemDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface ShelfDto {
   uuid: string;
   name: string;
