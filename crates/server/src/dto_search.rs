@@ -11,6 +11,9 @@ pub struct SearchQuery {
     pub q: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// Limit the search to one collection by NAME (Phase 6; same
+    /// resolution rule as `?collection=` on `/books`).
+    pub collection: Option<String>,
 }
 
 book_core_struct!(SearchHitDto, {

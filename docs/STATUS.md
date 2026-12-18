@@ -3024,3 +3024,76 @@ Next slice: Phase 6 — Continue Reading at the top of Library
 (Manuel's decision) + per-collection Library filter. Both need
 backend slices first (in-progress list endpoint; collection param
 on /books + /search with post-filter counts).
+
+## UI Phase 6 — Continue Reading + per-collection filter (landed, `opencode/ui-phase-6`)
+
+Implemented directly by Hermes (same delegation note as Phases
+4-5: the fallback model is invalid, so subagent dispatch dies at
+startup).
+
+Backend (new, additive): `GET /api/v1/reading` — the caller's
+in-progress books, most-recently-read first. "In progress" is
+graded in SQL from the caller's own `user_book_state` blob
+(`json_extract(progress_json, '$.percent')` present and < 100; a
+corrupt blob excludes, exactly like `parse_progress`); the
+visibility rule matches the book list (≥1 present file in a
+readable collection; hidden excluded), so a book whose last
+readable copy was removed drops out automatically. Each item
+carries the `file_id` from the stored position for a reader
+deep-link. `?collection=<name>` on `/books` and `/search` (hits,
+facets AND totals narrowed — the FTS "matched" CTEs take an
+optional narrow clause; the book list reuses the existing
+in-collection storage query). A name that does not exist and a
+name the caller cannot read answer identically (400
+`invalid_input` "unknown collection" — collection names are
+listable, so there is no oracle). Contract-map entry
+`reading_contract`, OpenAPI spec regenerated
+(`LGL_WRITE_SPEC=1`).
+
+The one real bug found in this slice was mine: I bound
+`collection_id` unconditionally, but the narrow clause's `?`
+only exists when narrowed. sqlx ignores extra *trailing* binds,
+so counts/facets looked right while the rows query got shifted
+binds (`LIMIT` received the page limit value, `OFFSET` the
+offset, and in the non-admin rows query `LIMIT` received the
+`user_id`) — returning empty pages with correct totals. It
+surfaced in 3 old tests (`counts_and_facets_are_post_filter`,
+`search_contract`, the file_name index test). Fixed by binding
+`collection_id` ONLY when narrowed, everywhere the CTEs are
+used (total, rows, and all 8 facet aggregates — the facet
+queries now share one `facet_query` helper so the rule lives in
+one place). Narrowed queries were always correct, which is why
+the new tests passed before the old ones caught it.
+
+Frontend: `listReading(limit, offset)` → Continue Reading rail
+at the top of Library (between the page head and the search bar,
+horizontal card scroller with cover, progress bar, "43% read ·
+Last read 4d ago"); cards link to `/reader/{uuid}?file=<id>` when
+the position carries a file, else the book page. The rail is
+built once at mount (live repaints never re-fetch it) and hides
+itself on any fetch failure, so a standing rail can never block
+the library list. `?collection=` narrows both browse and search
+with a banner + back button (the author-filter pattern);
+collection rows on the Collections page link to
+`/books?collection=<name>` (the Library's path alias; `/library`
+is not a route — caught by e2e).
+
+### Verification
+
+- 429 workspace tests passing (server suite grew from 275 to 279
+  with the new reading tests). `cargo
+  clippy --workspace --all-targets -D warnings` clean, `cargo
+  fmt --check` clean, `jscpd` green (exit 0). `npm run build`
+  (tsc + vite) green.
+- Playwright green, including the new library-phase6.spec.ts
+  (3 tests: rail hidden when empty / renders above the search
+  bar with the file deep-link when stubbed; collection row
+  deep-links, banner + clear; filter persists through search).
+- Server suite plus contract map + spec-export green against the
+  regenerated `docs/openapi.json`.
+
+Program complete: Phases 0-6 (tokens, shell/nav, library/
+shelves/collections, book detail, admin/health pages, shelves/
+login/reader, continue-reading/collection filter) are all
+merged. The UI-findings backlog is done; no further slices were
+planned.
