@@ -380,6 +380,66 @@ a {
   flex-wrap: wrap;
 }
 
+.collection-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  flex-wrap: wrap;
+}
+
+/* Continue Reading rail (DESIGN.md: a horizontal card scroller like
+   the author strip, at the top of Library). */
+.reading-rail {
+  margin-bottom: var(--spacing-lg);
+}
+
+.reading-rail-title {
+  margin: 0 0 var(--spacing-sm);
+}
+
+.reading-rail-list {
+  display: flex;
+  gap: var(--spacing-lg);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding-bottom: var(--spacing-sm);
+}
+
+.reading-card {
+  flex: 0 0 var(--layout-card-min);
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.reading-card .cover {
+  width: 100%;
+}
+
+.reading-card-title {
+  font-size: var(--font-size-body-md);
+  font-weight: 600;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.reading-card-authors {
+  font-size: var(--font-size-body-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reading-card-meta {
+  font-size: var(--font-size-body-sm);
+  white-space: nowrap;
+}
+
 .book-card h3 {
   margin: var(--spacing-sm) 0 var(--spacing-xs);
   font-size: var(--font-size-body-md);

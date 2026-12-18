@@ -51,10 +51,10 @@ pub use helpers::{
 pub use rows::{
     BookAssetRow, BookFileRow, BookRow, CollectionRow, DuplicateFileRow, DuplicateGroup,
     FacetCount, FieldDefinitionRow, FieldValueRow, FileCopy, FileJoin, FileMove, JobRow, MemberRow,
-    MergeResolved, MissingRow, OutboxRow, SearchFacets, SearchHit, SearchRow, SessionRow,
-    ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, SuggestionGroup, SuggestionRow, TokenRow,
-    TransferredMark, UserBookStateRow, UserRow, VisibleBookFileRow, VisibleBookRow,
-    VisibleCollection, VisibleCoverRow, VisibleDownloadRow,
+    MergeResolved, MissingRow, OutboxRow, ReadingRow, SearchFacets, SearchHit, SearchRow,
+    SessionRow, ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, SuggestionGroup,
+    SuggestionRow, TokenRow, TransferredMark, UserBookStateRow, UserRow, VisibleBookFileRow,
+    VisibleBookRow, VisibleCollection, VisibleCoverRow, VisibleDownloadRow,
 };
 pub use suggestions::{IDENTIFIER_SCORE, TITLE_AUTHOR_SCORE};
 pub use tx::Tx;

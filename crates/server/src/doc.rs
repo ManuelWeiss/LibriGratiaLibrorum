@@ -14,6 +14,7 @@ use crate::dto_jobs::JobDto;
 use crate::dto_progress::{ProgressDto, PutProgressRequest};
 use crate::dto_providers::{ProviderCandidateDto, ProviderCandidatesResponse};
 use crate::dto_reader::{ReaderConfigDto, ReaderMode};
+use crate::dto_reading::{ReadingItemDto, ReadingResponse};
 use crate::dto_scan::{ScanEnqueueResponse, ScanResponse};
 use crate::dto_search::{
     DuplicateFileDto, DuplicateGroupDto, DuplicatesResponse, FacetCountDto, MissingItemDto,
@@ -56,6 +57,7 @@ use crate::dto_users::{
         crate::reader::reader_config,
         crate::cover::book_cover,
         crate::search::search_books,
+        crate::reading::list_reading,
         crate::listings::list_missing,
         crate::listings::list_duplicates,
         crate::suggestions::list_suggestions,
@@ -140,6 +142,8 @@ use crate::dto_users::{
         ProviderCandidatesResponse,
         ProgressDto,
         PutProgressRequest,
+        ReadingItemDto,
+        ReadingResponse,
         ReaderConfigDto,
         ReaderMode,
         AdminUserDto,

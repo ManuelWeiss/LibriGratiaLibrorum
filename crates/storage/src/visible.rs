@@ -10,10 +10,12 @@ use crate::Db;
 use crate::db_err;
 use crate::sql_fragments::{
     FIRST_FILE_ADMIN, FIRST_FILE_COLL_ADMIN, FIRST_FILE_COLL_NONADMIN, FIRST_FILE_NONADMIN,
-    VIS_ADMIN, VIS_COLL_ADMIN, VIS_COLL_NONADMIN, VIS_NONADMIN, visible_book_rows_sql,
+    READING_IN_PROGRESS, VIS_ADMIN, VIS_COLL_ADMIN, VIS_COLL_NONADMIN, VIS_NONADMIN,
+    reading_rows_sql, visible_book_rows_sql,
 };
 use crate::{
-    StorageError, VisibleBookFileRow, VisibleBookRow, VisibleCoverRow, VisibleDownloadRow,
+    ReadingRow, StorageError, VisibleBookFileRow, VisibleBookRow, VisibleCoverRow,
+    VisibleDownloadRow,
 };
 
 impl Db {
@@ -462,6 +464,75 @@ impl Db {
             .await
             .map_err(db_err)?;
             Ok(n > 0)
+        }
+    }
+
+    /// Continue Reading: the caller's in-progress books (>=1 `present`
+    /// file in a readable collection; hidden excluded), ordered
+    /// most-recently-read first. "In progress" = the stored position
+    /// parses to a percent that is not finished (a corrupt blob
+    /// parses to no percent and is excluded, exactly like
+    /// `parse_progress`). Returns the page plus the post-filter total.
+    pub async fn list_reading(
+        &self,
+        user_id: i64,
+        is_admin: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<ReadingRow>, i64), StorageError> {
+        let order = format!(
+            "\n                 {READING_IN_PROGRESS}
+                 ORDER BY ubs.updated_at DESC, b.id LIMIT ? OFFSET ?"
+        );
+        if is_admin {
+            let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM books b
+                 JOIN user_book_state ubs ON ubs.book_id = b.id AND ubs.user_id = ?
+                 WHERE b.hidden = 0 AND {VIS_ADMIN}
+                 {READING_IN_PROGRESS}",
+            )))
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<ReadingRow> = sqlx::query_as(sqlx::AssertSqlSafe(reading_rows_sql(
+                FIRST_FILE_ADMIN,
+                VIS_ADMIN,
+                &order,
+            )))
+            .bind(user_id)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok((rows, total))
+        } else {
+            let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM books b
+                 JOIN user_book_state ubs ON ubs.book_id = b.id AND ubs.user_id = ?
+                 WHERE b.hidden = 0 AND {VIS_NONADMIN}
+                 {READING_IN_PROGRESS}",
+            )))
+            .bind(user_id)
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            let rows: Vec<ReadingRow> = sqlx::query_as(sqlx::AssertSqlSafe(reading_rows_sql(
+                FIRST_FILE_NONADMIN,
+                VIS_NONADMIN,
+                &order,
+            )))
+            .bind(user_id)
+            .bind(user_id)
+            .bind(user_id)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+            Ok((rows, total))
         }
     }
 }

@@ -37,6 +37,7 @@ use crate::opds_feeds::{opds_navigation, opds_opensearch_description};
 use crate::progress::{get_progress, put_progress};
 use crate::provider_candidates::provider_candidates;
 use crate::reader::reader_config;
+use crate::reading::list_reading;
 use crate::scan::trigger_scan;
 use crate::search::search_books;
 use crate::shelf_books::{add_shelf_book, add_shelf_books_batch, remove_shelf_book};
@@ -193,6 +194,10 @@ pub(crate) fn route_table() -> Vec<(&'static str, MethodRouter<AppState>)> {
         (
             "/api/v1/search",
             get(search_books).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/reading",
+            get(list_reading).fallback(method_not_allowed),
         ),
         (
             "/api/v1/shelves",

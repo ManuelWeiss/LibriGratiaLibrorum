@@ -16,7 +16,7 @@
 import { describeError, type CollectionDto, type ScanResponse } from "../api.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, emptyState, errorBanner, h, infoBanner, loading } from "../ui.js";
+import { clear, emptyState, errorBanner, h, infoBanner, link, loading } from "../ui.js";
 
 const POLL_MS = 2000;
 
@@ -123,8 +123,17 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
   function buildRows(rows: CollectionDto[], onScanDone: () => Promise<void>): HTMLTableSectionElement {
     const tbody = h("tbody", {});
     for (const collection of rows) {
+      // The name links into the per-collection Library view
+      // (`/books?collection=<name>`, Phase 6): the user lands on
+      // that collection's books with the filter banner up. (`/books`
+      // is the Library's path alias; `/library` is not a route.)
+      const nameLink = link(
+        `/books?collection=${encodeURIComponent(collection.name)}`,
+        collection.name,
+      );
+      nameLink.setAttribute("aria-label", `View ${collection.name} in the Library`);
       const cells = [
-        h("td", {}, collection.name),
+        h("td", {}, nameLink),
         h("td", {}, modeLabel(collection.mode)),
         h("td", {}, collection.level),
         h("td", {}, String(collection.book_count)),

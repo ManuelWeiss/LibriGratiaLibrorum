@@ -23,6 +23,8 @@ import type {
   ProviderCandidateDto,
   ProviderCandidatesResponse,
   ReaderConfigDto,
+  ReadingItemDto,
+  ReadingResponse,
   ScanEnqueueResponse,
   ScanResponse,
   SearchFacetsDto,
@@ -142,6 +144,25 @@ function isBookListResponse(value: unknown): value is BookListResponse {
     isRecord(value) &&
     Array.isArray(value["items"]) &&
     value["items"].every(isBookDto) &&
+    isNumber(value["total"]) &&
+    isNumber(value["limit"]) &&
+    isNumber(value["offset"])
+  );
+}
+
+// Continue Reading: the shared book fields plus the `file_id` the
+// stored position belongs to (the reader deep-link target).
+function isReadingItemDto(value: unknown): value is ReadingItemDto {
+  return (
+    isRecord(value) && baseBookFields(value) && isNullableNumber(value["file_id"])
+  );
+}
+
+function isReadingResponse(value: unknown): value is ReadingResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["items"]) &&
+    value["items"].every(isReadingItemDto) &&
     isNumber(value["total"]) &&
     isNumber(value["limit"]) &&
     isNumber(value["offset"])
@@ -391,6 +412,7 @@ export const guards = {
   isBookDetailDto,
   isSearchResponse,
   isBookListResponse,
+  isReadingResponse,
   isShelfDto,
   isShelfDetailDto,
   isMissingResponse,
