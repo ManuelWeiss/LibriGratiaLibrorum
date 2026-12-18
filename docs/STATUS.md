@@ -2961,3 +2961,66 @@ changes.
 Next slice: Phase 5 — Shelves (Add-a-book above the grid, Delete
 out of the header, shelf-card metadata hierarchy), login (form
 above the fold), reader chrome (Back-to-book + file switcher).
+
+## UI Phase 5 — Shelves, login, reader (landed, `opencode/ui-phase-5`)
+
+Implemented directly by Hermes (same delegation note as Phase 4:
+the fallback model is invalid, so subagent dispatch dies at
+startup).
+
+Shelves: Add a book now sits ABOVE the shelf contents (the only
+action for an empty shelf used to be below the fold); the empty
+state carries an "Add a book" button that focuses the add search.
+Delete shelf left the header row (where it sat next to the layout
+toggle) for a "Shelf settings" disclosure at the page bottom with
+an inline confirm in the banner pattern — no native confirm().
+The layout toggle hides for empty shelves. Shelf cards get the
+Phase 2 metadata hierarchy (authors ink / series-year-language
+muted with display names / labeled Source-vs-Yours ratings /
+progress bar), the row header "Lang" becomes "Language", and the
+progress bar moved to `ui.ts` shared by Library and Shelves
+(removing the Library copy so three copies don't exist).
+
+Login: two columns on desktop — form left (brand h1, then the
+task), hero right — so the form fits above the fold at laptop
+heights (before it sat under an 890px hero-first stack). Below
+900px the page stacks with a short 224px hero banner under the
+form. Heading order fixed (h1 brand before the "Log in" h2).
+
+Reader: sticky sub-header under the topbar with "← Back to book",
+the title, and — when the book has >1 file — a file switcher
+select that navigates to the chosen file. The old h1 + bottom
+Back link are gone. The dev-fallback frame no longer leaks raw
+MIME/byte counts: it renders the title plus "In-browser reading
+isn't switched on for this server yet. Download the book file…"
+(`reader-view.spec.ts` updated to assert the absence of raw
+values; the isolated-mode epub.js specs pass unchanged).
+
+Token gaps (shims in tokens.css): `--layout-hero-mobile: 224px`.
+No new dependencies, no Tailwind, no API/backend changes.
+
+### Verification
+
+- 429 workspace tests passing (api 2, auth 7, calibre 10, cli 8,
+  collfs 15, core 2, formats 44, jobs 4, scanner 37, server 275,
+  storage 25 — no Rust changes in this slice). `cargo
+  clippy --workspace --all-targets -D warnings` clean, `cargo
+  fmt --check` clean, `jscpd` green (exit 0). `npm run build`
+  (tsc + vite) green.
+- Playwright 60/60 green, including the new
+  shelves-login-reader-phase5.spec.ts (4 tests: login submit
+  above the fold at 1280x800 with form-left/hero-right geometry;
+  shelf detail with Add-a-book above contents, empty shelf with
+  no toggle + the empty-state action, Delete behind Shelf
+  settings with the inline confirm deleting to /shelves;
+  reader sub-header with Back link + title, no switcher for a
+  single-file book, friendly fallback text and no raw MIME/bytes;
+  multi-file switcher via a stub-widened detail payload with
+  selectOption navigation).
+- Login + shelf + reader layouts screenshot-checked by Hermes on
+  the live build.
+
+Next slice: Phase 6 — Continue Reading at the top of Library
+(Manuel's decision) + per-collection Library filter. Both need
+backend slices first (in-progress list endpoint; collection param
+on /books + /search with post-filter counts).

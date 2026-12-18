@@ -99,7 +99,7 @@ test("shelf create + book add resync list and detail live; other user gets no ev
   // book via the API; B's detail repaints live with the book.
   await pageB.getByRole("link", { name: shelfName, exact: true }).click();
   await expect(pageB.getByRole("heading", { name: shelfName, exact: true })).toBeVisible();
-  await expect(pageB.getByText("This shelf is empty.", { exact: true })).toBeVisible();
+  await expect(pageB.getByText("This shelf is empty. Find a book to file here.", { exact: true })).toBeVisible();
   const bookUuid = await bookUuidByTitle(pageA, SHELF_TARGET_TITLE);
   await addShelfBook(pageA, shelfUuid, bookUuid);
   await expect(pageB.getByRole("link", { name: SHELF_TARGET_TITLE })).toBeVisible();

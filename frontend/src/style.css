@@ -651,6 +651,40 @@ a {
   background: var(--color-surface);
 }
 
+/* Reader sub-header (Phase 5): sticky under the topbar with
+ * Back-to-book, the title, and the multi-file switcher. */
+.reader-subhead {
+  position: sticky;
+  top: var(--layout-topbar);
+  z-index: var(--z-bar);
+  display: flex;
+  gap: var(--spacing-md);
+  align-items: center;
+  flex-wrap: wrap;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--rounded-lg);
+  padding: var(--spacing-sm) var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+  box-shadow: var(--shadow-sticky);
+}
+
+.reader-title {
+  font-weight: var(--font-weight-label);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Shelf settings disclosure (Phase 5): Delete lives at the page
+ * bottom, out of the header row. */
+.shelf-settings-wrap {
+  margin-top: var(--spacing-md);
+}
+
+.shelf-settings {
+  margin-top: var(--spacing-sm);
+}
+
 /* Below the measured fit point the grouped nav collapses into
  * the "Menu" button (Phase 4; the inline topbar needs 1067px —
  * measured in the Phase 4 topbar e2e at 780/1000/1100px. 1120px
@@ -1026,6 +1060,43 @@ a {
  * identifiers are small and muted, never the heading. */
 .hash-detail {
   font-size: var(--font-size-body-sm);
+}
+
+/* Login (Phase 5): two columns on desktop — form left, hero
+ * right — so the only task on the page fits above the fold at
+ * laptop heights (the hero-first stack pushed it below 890px).
+ * Stacked with a short hero on narrow viewports. */
+.login-wrap {
+  display: flex;
+  gap: var(--spacing-lg);
+  align-items: flex-start;
+}
+.login-form {
+  margin: 0;
+  flex: 0 0 var(--layout-form-max);
+}
+.login-wrap .login-hero {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  align-self: stretch;
+}
+.login-wrap .login-hero-img {
+  height: 100%;
+  object-fit: cover;
+}
+@media (max-width: 899px) {
+  .login-wrap {
+    flex-direction: column;
+    gap: var(--spacing-md);
+  }
+  .login-form {
+    flex: 0 1 auto;
+    width: 100%;
+  }
+  .login-wrap .login-hero img {
+    height: var(--layout-hero-mobile);
+  }
 }
 
 /* Expandable per-user session list (Users). */

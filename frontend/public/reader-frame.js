@@ -1,9 +1,11 @@
 // Reader placeholder frame (Phase 4 slice 1, dev-fallback only).
 // Rendered inside <iframe sandbox="allow-scripts">: it receives the
-// book bytes from the cookie-authed parent via postMessage and shows
-// the title, MIME, and byte count. epub.js replaces this in slice 2
-// on the isolated reader origin; this file is never the shipped
-// default. All rendering is text nodes (no innerHTML).
+// book bytes from the cookie-authed parent via postMessage and
+// shows the title plus a friendly "not switched on here" message
+// (Phase 5 — no raw MIME/byte counts to users). epub.js replaces
+// this in slice 2 on the isolated reader origin; this file is
+// never the shipped default. All rendering is text nodes
+// (no innerHTML).
 
 function text(value) {
   return document.createTextNode(String(value));
@@ -15,13 +17,14 @@ function renderBook(data) {
   host.replaceChildren();
   const heading = document.createElement("h1");
   heading.append(text(data.title));
-  const mime = document.createElement("p");
-  mime.append(text(data.mime));
-  const size = document.createElement("p");
-  size.append(text(`${data.buffer.byteLength} bytes`));
+  // Friendly fallback (Phase 5): no raw MIME/byte counts to users.
   const note = document.createElement("p");
-  note.append(text("Reader placeholder — epub.js lands in slice 2"));
-  host.append(heading, mime, size, note);
+  note.append(
+    text(
+      "In-browser reading isn't switched on for this server yet. Download the book file and read it in your e-reader app instead.",
+    ),
+  );
+  host.append(heading, note);
 }
 
 window.addEventListener("message", (event) => {
