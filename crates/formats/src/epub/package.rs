@@ -88,6 +88,50 @@ impl<'a, R: Read + Seek> Package<'a, R> {
         Vec::new()
     }
 
+    pub(crate) fn toc_label_for(&mut self, path: &str) -> Option<String> {
+        for e in self.toc() {
+            let href = e.href.split(['?', '#']).next().unwrap_or(&e.href);
+            if let Some(joined) = join_posix(&self.opf_dir, href)
+                && joined == path
+            {
+                return Some(e.label);
+            }
+        }
+        None
+    }
+
+    /// Spine documents in reading order as `(archive path, spine href)`.
+    pub(crate) fn spine_docs(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for idref in &self.opf.spine {
+            if let Some(item) = self.opf.manifest.iter().find(|i| &i.id == idref)
+                && let Some(path) = join_posix(&self.opf_dir, &item.href)
+            {
+                out.push((path, item.href.clone()));
+            }
+        }
+        if out.is_empty() {
+            // No usable spine: fall back to XHTML manifest items in
+            // manifest order so text indexing degrades, not dies.
+            for item in &self.opf.manifest {
+                if item.media_type == "application/xhtml+xml"
+                    && let Some(path) = join_posix(&self.opf_dir, &item.href)
+                {
+                    out.push((path, item.href.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn read_named_pub(&mut self, name: &str, cap: u64) -> Result<Vec<u8>, FormatError> {
+        self.read_named(name, cap)
+    }
+
+    pub(crate) fn deadline_pub(&self) -> Deadline {
+        self.deadline
+    }
+
     fn read_named(&mut self, name: &str, cap: u64) -> Result<Vec<u8>, FormatError> {
         self.deadline.check()?;
         let file = self
@@ -174,6 +218,7 @@ pub(crate) fn read_package<'a, R: Read + Seek>(
             series: None,
             series_index: None,
             manifest: Vec::new(),
+            spine: Vec::new(),
             cover_idref: None,
         },
         opf_dir: String::new(),

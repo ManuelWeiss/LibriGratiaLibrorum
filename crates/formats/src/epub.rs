@@ -1,6 +1,6 @@
 //! EPUB parser.
 mod opf;
-mod package;
+pub(crate) mod package;
 mod toc;
 
 pub(crate) const COVER_MAX_BYTES: u64 = 16 << 20;
@@ -71,6 +71,7 @@ pub(crate) struct OpfData {
     series: Option<String>,
     series_index: Option<f64>,
     manifest: Vec<ManifestItem>,
+    spine: Vec<String>,
     cover_idref: Option<String>,
 }
 

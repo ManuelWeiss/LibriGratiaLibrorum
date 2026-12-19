@@ -64,6 +64,11 @@ pub struct ParseLimits {
     pub max_buffered_bytes: u64,
     pub per_file_timeout_secs: u64,
     pub max_entries: u32,
+    /// Cap on total extracted full-text kept per file (Phase A). The
+    /// per-entry XML caps bound each spine document, but a book with
+    /// many documents could still keep unbounded text overall; this
+    /// bounds the retained text that chunking will index.
+    pub max_extracted_text_bytes: u64,
 }
 
 impl Default for ParseLimits {
@@ -83,6 +88,7 @@ impl Default for ParseLimits {
             max_buffered_bytes: 256_000_000,
             per_file_timeout_secs: 30,
             max_entries: 10_000,
+            max_extracted_text_bytes: 20_000_000,
         }
     }
 }
@@ -260,10 +266,12 @@ fn parse_char_ref(entity: &str) -> Option<String> {
 /// (remote tracking pixels), no style, safe link schemes only.
 pub mod epub;
 pub mod mobi;
+pub mod text;
 mod xml;
 
 pub use epub::EpubHandler;
 pub use mobi::MobiHandler;
+pub use text::{ExtractedSection, TextChunk, chunk_sections, extract_epub_text};
 pub use xml::clean_description;
 pub(crate) use xml::{Deadline, check_xml_bytes};
 
@@ -277,3 +285,5 @@ mod formats_tests;
 mod fuzz_tests;
 #[cfg(test)]
 mod mobi_tests;
+#[cfg(test)]
+mod text_tests;

@@ -14,6 +14,7 @@ mod exec_files;
 mod fields;
 mod files;
 mod fts;
+mod fulltext;
 mod helpers;
 mod job_queue;
 mod listings;
@@ -25,6 +26,8 @@ mod search;
 mod shelf_books;
 mod shelves;
 mod sql_fragments;
+#[cfg(test)]
+mod storage_fulltext_tests;
 #[cfg(test)]
 mod storage_suggestions_tests;
 #[cfg(test)]
@@ -53,8 +56,8 @@ pub use rows::{
     FacetCount, FieldDefinitionRow, FieldValueRow, FileCopy, FileJoin, FileMove, JobRow, MemberRow,
     MergeResolved, MissingRow, OutboxRow, ReadingRow, SearchFacets, SearchHit, SearchRow,
     SessionRow, ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, SuggestionGroup,
-    SuggestionRow, TokenRow, TransferredMark, UserBookStateRow, UserRow, VisibleBookFileRow,
-    VisibleBookRow, VisibleCollection, VisibleCoverRow, VisibleDownloadRow,
+    SuggestionRow, TextChunk, TextHit, TokenRow, TransferredMark, UserBookStateRow, UserRow,
+    VisibleBookFileRow, VisibleBookRow, VisibleCollection, VisibleCoverRow, VisibleDownloadRow,
 };
 pub use suggestions::{IDENTIFIER_SCORE, TITLE_AUTHOR_SCORE};
 pub use tx::Tx;

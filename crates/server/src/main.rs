@@ -55,6 +55,7 @@ mod reader_origin;
 mod reading;
 mod scan;
 mod search;
+mod search_text;
 mod session;
 mod shelf_books;
 mod shelves;
@@ -163,6 +164,8 @@ mod contract_scan_tests;
 mod contract_schemathesis_tests;
 #[cfg(test)]
 mod contract_search_tests;
+#[cfg(test)]
+mod contract_search_text_tests;
 #[cfg(test)]
 mod contract_shelves_tests;
 #[cfg(test)]

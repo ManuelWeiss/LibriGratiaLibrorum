@@ -3134,3 +3134,55 @@ scroll. No Rust/API changes.
   `aria-expanded=true`, Shelves visible, Library
   `aria-current=page`, Browse button active → click Shelves →
   `/shelves`, dropdown closed, no horizontal overflow. Green.
+## Full-text search Phase A — FTS5 body index + `GET /api/v1/search/text` (landed, `opencode/fulltext-search-a`)
+
+EPUB body text indexed per FILE (not per book) and searchable behind
+the same collection-access SQL authz as metadata search. No
+embeddings, no vector search, no sqlite-vec (Phase B, local-only,
+config-flagged — not touched here). MCP/frontend untouched: this
+slice is backend-only (no `frontend/src/main.ts` or `style.css`
+changes).
+
+| Surface | Behaviour |
+|---|---|
+| Migration `0009_fulltext_chunks` | `chunks(id, file_id → book_files ON DELETE CASCADE, chapter_title, location, chunk_index, content)` + `chunks_fts` external-content FTS5 (`content='chunks'`, `content_rowid='id'`, `porter unicode61 remove_diacritics 2`) + `chunks_ai/ad/au` sync triggers + `chunk_index_state(file_id PK → book_files CASCADE, fingerprint, chunk_count, indexed_at)`. Tokenizer differs from `books_fts` (`unicode61 remove_diacritics 2`) only by added `porter`: body text gets stemming, metadata stays exact. Fingerprint reuses `book_files.fingerprint` (size + head/tail blake3) — no second hash |
+| Extraction (`lgl-formats`) | `extract_epub_text`: walk the OPF spine in reading order; per spine doc strip XHTML via quick-xml reusing `check_xml_bytes` (DTD/entity rejection), `max_xml_depth`, deadline; paragraph/heading boundaries kept as `\n`; chapter title from nav/NCX TOC label for the spine href, else first h1–h6; `location` = spine href. New cap `ParseLimits::max_extracted_text_bytes` (20 MB/file) so many spine docs cannot grow retained text unboundedly. `chunk_sections`: ~1500-char windows, 200-char overlap, paragraph/sentence-preferred breaks, deterministic (`chunk_index` stable). EPUB only; MOBI/AZW3 explicitly NOT indexed (skip, no stub) |
+| Indexing pipeline | `Db::index_file_chunks(file_id, fingerprint, chunks)`: single transaction — DELETE + INSERT (FTS sync via triggers only) + state upsert. Scanner hook: synchronous AFTER the scan commit (no background executor in the scanner context), idempotent via fingerprint; failures warn with file id only (never book text) and never fail/roll back the scan. CLI backfill `lgl index [--collection NAME]`: walks present EPUB files, skips unchanged, prints indexed/skipped/failed |
+| `GET /api/v1/search/text?q=&limit=&offset=` | Same auth/validation as `/search` (empty/whitespace/control/oversize `q` → 400 `invalid_input`). Storage `search_text(collection_ids, …)`: `fts_escape(q)` → `chunks_fts MATCH`, bm25 rank, `snippet()` with `<b>` highlights, EXISTS over present `book_files` in readable collections (copied from `search_books`); empty collection list matches nothing; `(hits, total)` paged like `/search`. DTO: book_uuid, book_title, file_id, file_uuid, chapter_title, location, snippet, rank. Snippet is stored content with `<b>` the ONLY markup (frontend must sanitize, treat all else as literal text). No book filter (omitted: Phase A core is q+limit+offset) |
+
+### Verification
+
+- 444 workspace tests passing (api 2, auth 7, calibre 10, cli 8,
+  collfs 15, core 2, formats 47, jobs 4, scanner 37, server 281,
+  storage 31 — +15 over 429). `cargo
+  clippy --workspace --all-targets -- -D warnings` clean, `cargo
+  fmt --check` clean, `jscpd crates frontend/src` green (2.95%,
+  exit 0). New tests: storage (index/search/highlight, reindex
+  stability + change, CASCADE delete of file row + state, FTS5
+  special-char safety `C++: foo-bar (test)` / unbalanced quotes /
+  `OR 1=1` never error/widen, authz zero-hits, cross-collection
+  move keeps search via new collection), formats (spine order,
+  tag strip, chapter title, paragraph breaks, deterministic
+  chunk overlap, XXE rejected), server contract (happy path +
+  validation + read/write both search + invisible never leaks,
+  OpenAPI-validated). OpenAPI spec regenerated (`LGL_WRITE_SPEC=1`).
+- Positive control: `git stash -u` pre-change tree has no
+  `0009_fulltext_chunks.sql` migration and no
+  `storage_fulltext_tests.rs` (`cargo test -p lgl-storage
+  storage_fulltext` runs 0 tests) — the new tests cannot fail
+  pre-change because the tables/tests do not exist there.
+- Live run (real EPUB via `scripts/make-epub.py`, marker
+  `quokkafeather` in body): scan indexed via the hook
+  (`chunks: 1`); `lgl index --collection main` →
+  `indexed=0 skipped=1` (idempotent), then with state cleared
+  `indexed=1`, again `indexed=0 skipped=1` (resumable). Alice
+  `q=quokkafeather` → `total:1` with `snippet` carrying
+  `<b>quokkafeather</b>` plus book/file/chapter/location fields;
+  bob (no access) → `total:0`; empty `q` → 400.
+- Known cosmetic: spine-doc `<title>`/header text is included in
+  the extracted body text (e.g. snippet shows the doc title).
+  Snippet sanitization is the future UI's contract (see DTO docs).
+
+Next slice: Phase B vector/RRF (local embeddings only, config-flagged;
+sqlite-vec vs `libsqlite3-sys` 0.40 compatibility to resolve;
+avoid `FULL OUTER JOIN` in the hybrid query).
