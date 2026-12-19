@@ -55,10 +55,12 @@ a {
   white-space: nowrap;
 }
 
-/* Grouped nav (DESIGN.md Layout): Browse / Organize / Admin.
- * Never scrolls horizontally — below the breakpoint (1120px) it
- * collapses into the "Menu" panel instead (see the query at the
- * end of this file). */
+/* Dropdown nav (DESIGN.md Layout): Browse / Organize / Admin.
+ * Each group is one button opening its links as an overlay
+ * panel; the topbar stays a single row. Never scrolls
+ * horizontally — below the breakpoint (1120px) it collapses
+ * into the "Menu" panel instead (see the query at the end of
+ * this file), where the group buttons still open their panels. */
 .main-nav {
   display: flex;
   gap: var(--spacing-lg);
@@ -67,21 +69,66 @@ a {
   align-items: baseline;
 }
 
-.nav-group {
+/* Anchors the group's overlay panel below its button. */
+.nav-dropdown {
+  position: relative;
   display: flex;
-  align-items: baseline;
-  gap: var(--spacing-sm);
 }
 
-.nav-group-label {
-  color: var(--color-muted);
+.nav-group-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
   font-size: var(--font-size-body-sm);
-  font-weight: var(--font-weight-body-sm);
+  line-height: var(--line-height-body-sm);
+  color: var(--color-muted);
+  cursor: pointer;
+  white-space: nowrap;
 }
 
-.nav-group-links {
+.nav-group-btn:hover {
+  color: var(--color-ink);
+}
+
+/* Active group (DESIGN.md nav-link-active token): the group
+ * containing the current page reads as active without opening
+ * its panel — ink, label weight, underline. The link inside
+ * keeps its own aria-current styling below. */
+.nav-group-btn-active {
+  color: var(--color-ink);
+  font-weight: var(--font-weight-label);
+  text-decoration: underline;
+  text-underline-offset: var(--spacing-xs);
+  text-decoration-thickness: var(--border-width-thick);
+}
+
+/* Dropdown overlay (DESIGN.md Elevation): 12px radius, overlay
+ * shadow; hidden attribute hides it. Links stack vertically. */
+.nav-panel {
+  position: absolute;
+  left: 0;
+  top: calc(100% + var(--spacing-sm));
+  z-index: var(--z-overlay);
+  min-width: var(--layout-wide-min);
   display: flex;
-  gap: var(--spacing-md);
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--rounded-lg);
+  box-shadow: var(--shadow-overlay);
+}
+
+.nav-panel[hidden] {
+  display: none;
+}
+
+.nav-panel a {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--rounded-sm);
+  white-space: nowrap;
 }
 
 .main-nav a {
@@ -745,10 +792,12 @@ a {
   margin-top: var(--spacing-sm);
 }
 
-/* Below the measured fit point the grouped nav collapses into
- * the "Menu" button (Phase 4; the inline topbar needs 1067px —
- * measured in the Phase 4 topbar e2e at 780/1000/1100px. 1120px
- * keeps slack for scrollbars and font variance). */
+/* Below the measured fit point the dropdown nav collapses
+ * into the "Menu" button (Phase 4; the inline topbar needs
+ * 1067px — measured in the Phase 4 topbar e2e at
+ * 780/1000/1100px. 1120px keeps slack for scrollbars and font
+ * variance). Inside the panel the group buttons still open
+ * their overlay panels, so every link stays reachable. */
 @media (max-width: 1120px) {
   .topbar {
     gap: var(--spacing-sm);
@@ -764,7 +813,9 @@ a {
   }
 
   /* Nav collapses into the "Menu" panel: hidden until the
-   * button opens it; groups stack vertically with labels. */
+   * button opens it; group dropdowns stack vertically. The
+   * group panels stay absolute under their buttons, overlaying
+   * the groups below — all links reachable, no sideways scroll. */
   .main-nav {
     display: none;
   }
@@ -785,15 +836,25 @@ a {
     box-shadow: var(--shadow-overlay);
   }
 
-  .nav-group {
+  .nav-dropdown {
     flex-direction: column;
     align-items: stretch;
-    gap: var(--spacing-xs);
   }
 
-  .nav-group-links {
-    flex-direction: column;
-    gap: var(--spacing-sm);
+  .nav-group-btn {
+    align-self: flex-start;
+    padding: var(--spacing-xs) 0;
+  }
+
+  /* Inside the Menu panel an open group panel flows in-flow
+   * below its button (pushing the groups below down) instead
+   * of overlaying them — an overlay here would cover the next
+   * group's button and make it unclickable. */
+  .nav-panel {
+    position: static;
+    min-width: 0;
+    width: 100%;
+    box-shadow: none;
   }
 
   .library-body {

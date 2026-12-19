@@ -217,12 +217,15 @@ session timestamps; absolute time as the title attribute.
 - **Container:** max-width 1100px, centered, 16px page padding. The
   library grid is the only surface that benefits from 1280px, and only with
   5+ columns; keep 1100px until that is proven.
-- **Topbar:** 56px, sticky, one row: brand → grouped nav → user menu.
-  Nav is grouped, not flat: **Browse** (Library, Shelves), **Organize**
-  (Collections, Missing, Duplicates, Suggestions), **Admin** (Users, Jobs;
-  admin only). On narrow viewports the groups collapse into a single
-  "Menu" button — the nav must never scroll horizontally; a pill
-  scrollbar under links is a bug, not a pattern.
+- **Topbar:** 56px, sticky, one row: brand → dropdown nav → user menu.
+  Nav is three dropdowns, not flat links: **Browse** (Library, Shelves),
+  **Organize** (Collections, Missing, Duplicates, Suggestions), **Admin**
+  (Users, Jobs; admin only). Each group is a button opening its links as
+  an overlay menu; the group containing the current page is marked
+  active on its button. On narrow viewports the dropdowns collapse into
+  a single "Menu" button — the group buttons still open inside the
+  panel — and the nav must never scroll horizontally; a pill scrollbar
+  under links is a bug, not a pattern.
 - **User area:** avatar/initials + dropdown (username, role, Log out).
   The bare username string in the topbar reads as an unlabeled value.
 - **Page head:** every page uses the same component — h1 left, primary

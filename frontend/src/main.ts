@@ -70,7 +70,8 @@ interface NavGroup {
   items: Array<[string, string]>;
 }
 
-// Grouped nav (DESIGN.md Layout): Browse / Organize / Admin. The
+// Dropdown nav (DESIGN.md Layout): Browse / Organize / Admin,
+// each a button opening its links as an overlay panel. The
 // Admin group is admin-only (me.role); the server re-checks
 // authorization on every route regardless of these nav links.
 const NAV_GROUPS: NavGroup[] = [
@@ -91,22 +92,40 @@ function isAuthed(): boolean {
   return auth.current.status === "authenticated";
 }
 
-// Disclosure helper for the shell's two toggle panels (mobile
-// nav panel, user menu): button click toggles, click-outside
-// closes, Escape closes with focus returned to the button.
-// Document listeners are tied to an AbortController so each
-// shell render can dispose the previous shell's listeners.
+// Disclosure helper for the shell's toggle panels (mobile nav
+// panel, user menu, nav-group dropdowns): button click toggles,
+// click-outside closes, Escape closes with focus returned to the
+// button. Document listeners are tied to an AbortController so
+// each shell render can dispose the previous shell's listeners.
+//
+// `options.isInside` scopes click-outside to THIS disclosure
+// only: the previous blanket `.main-nav` exemption meant a click
+// elsewhere in the nav never closed an open nav dropdown, and
+// vice versa for the mobile panel. Callers pass a per-disclosure
+// test (their own panel/wrapper); the legacy selector stays as
+// the default for any caller that does not pass one.
+// `options.onOpen` runs when this disclosure is about to open,
+// before its own state flips, so a shared registry callback can
+// close siblings (their close is a no-op for the opener, whose
+// `open` is not yet true).
 interface Disclosure {
   close(refocus: boolean): void;
+}
+
+interface DisclosureOptions {
+  isInside?: (target: HTMLElement) => boolean;
+  onOpen?: () => void;
 }
 
 function wireDisclosure(
   button: HTMLElement,
   apply: (open: boolean) => void,
   signal: AbortSignal,
+  options?: DisclosureOptions,
 ): Disclosure {
   let open = false;
   const setOpen = (next: boolean): void => {
+    if (next) options?.onOpen?.();
     open = next;
     button.setAttribute("aria-expanded", String(next));
     apply(next);
@@ -123,7 +142,10 @@ function wireDisclosure(
       if (!open) return;
       const target = event.target;
       if (!(target instanceof HTMLElement)) return;
-      if (button.contains(target) || target.closest(".user-menu-panel, .main-nav")) return;
+      const inside =
+        options?.isInside?.(target) ??
+        target.closest(".user-menu-panel, .main-nav") !== null;
+      if (button.contains(target) || inside) return;
       close(false);
     },
     { signal },
@@ -174,9 +196,11 @@ function renderShell(root: HTMLElement): HTMLElement {
   brand.className = "brand";
   header.append(brand);
 
-  // Mobile (<700px): a single "Menu" button toggles the grouped
-  // nav as a panel; the brand and user menu stay visible. On
-  // wider viewports the button hides and the nav renders inline.
+  // Mobile (<1120px): a single "Menu" button toggles the nav
+  // as a panel; the brand and user menu stay visible. Inside
+  // the panel the group dropdown buttons still open their
+  // links (same disclosures as on desktop). On wider viewports
+  // the button hides and the nav renders inline.
   const menuBtn = h(
     "button",
     {
@@ -192,31 +216,80 @@ function renderShell(root: HTMLElement): HTMLElement {
 
   const nav = h("nav", { class: "main-nav", id: "main-nav", "aria-label": "Primary" });
   const match = router.current();
+  // Shared registry for the nav-group dropdowns: opening one
+  // closes the others (see DisclosureOptions.onOpen). The
+  // per-dropdown isInside exemption below scopes click-outside
+  // to each dropdown's own wrapper, so a click on a sibling
+  // group also closes the open one.
+  const navDisclosures: Disclosure[] = [];
   for (const group of NAV_GROUPS) {
     // The Admin group (Users, Jobs) renders only for admins.
     if (group.label === "Admin" && user.role !== "admin") continue;
-    const section = h("div", {
-      class: "nav-group",
-      role: "group",
-      "aria-label": group.label,
-    });
-    section.append(h("span", { class: "nav-group-label" }, group.label));
-    const links = h("div", { class: "nav-group-links" });
+    const slug = group.label.toLowerCase();
+    const panelId = `nav-panel-${slug}`;
+    const isCurrent = ([, href]: [string, string]): boolean =>
+      href === "/" ? match.name === "library" : match.fullPath.startsWith(href);
+    const groupActive = group.items.some(isCurrent);
+    const groupBtn = h(
+      "button",
+      {
+        type: "button",
+        class: groupActive ? "nav-group-btn nav-group-btn-active" : "nav-group-btn",
+        id: `nav-btn-${slug}`,
+        "aria-haspopup": "menu",
+        "aria-expanded": "false",
+        "aria-controls": panelId,
+      },
+      group.label,
+    );
+    const panel = h(
+      "div",
+      { class: "nav-panel", role: "menu", id: panelId, hidden: "", "aria-label": group.label },
+    );
     for (const [label, href] of group.items) {
-      const current =
-        href === "/" ? match.name === "library" : match.fullPath.startsWith(href);
       const a = document.createElement("a");
       a.href = href;
       a.textContent = label;
       a.dataset.route = "";
-      if (current) a.setAttribute("aria-current", "page");
-      links.append(a);
+      if (isCurrent([label, href])) a.setAttribute("aria-current", "page");
+      panel.append(a);
     }
-    section.append(links);
+    const section = h("div", { class: "nav-dropdown" }, groupBtn, panel);
     nav.append(section);
+    const disclosure = wireDisclosure(
+      groupBtn,
+      (open) => {
+        if (open) panel.removeAttribute("hidden");
+        else panel.setAttribute("hidden", "");
+      },
+      signal,
+      {
+        isInside: (target) => section.contains(target),
+        onOpen: () => {
+          for (const other of navDisclosures) other.close(false);
+        },
+      },
+    );
+    navDisclosures.push(disclosure);
+    // Clicking a link navigates via the document-level
+    // dataset.route interception (and a route change re-renders
+    // the whole shell anyway); close explicitly too so a link
+    // to the current page — which the router treats as a no-op —
+    // still dismisses the panel.
+    panel.addEventListener("click", (event) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("a") !== null) {
+        disclosure.close(false);
+      }
+    });
   }
   header.append(nav);
-  wireDisclosure(menuBtn, (open) => nav.classList.toggle("nav-open", open), signal);
+  wireDisclosure(
+    menuBtn,
+    (open) => nav.classList.toggle("nav-open", open),
+    signal,
+    { isInside: (target) => target.closest(".main-nav") !== null },
+  );
 
   // User area: a dropdown button (display name, role hint for
   // admins) whose menu carries the identity + Log out.
@@ -257,6 +330,7 @@ function renderShell(root: HTMLElement): HTMLElement {
       else menuPanel.setAttribute("hidden", "");
     },
     signal,
+    { isInside: (target) => target.closest(".user-menu-panel") !== null },
   );
   const userArea = h("div", { class: "user-area" }, userMenu);
   header.append(userArea);
