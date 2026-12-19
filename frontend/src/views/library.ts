@@ -28,6 +28,10 @@
 // holds Add-to-shelf (primary) plus an Actions menu
 // (Merge / Edit / Move) in the shell's disclosure pattern; the
 // Merge/Edit/Move forms render as inline panels just above the bar.
+// Upload (views/upload.ts): a secondary "Upload" button in the
+// page head opens an inline dialog (EPUB/MOBI, sequential
+// single-file requests); disabled until a write collection is
+// proven, with the "read-only user" tooltip on its wrapper span.
 // The batch endpoint is called exactly once for Add (all-or-nothing,
 // so the UI reports a single 204 success or the problem detail —
 // partial states cannot happen); Merge (≥2 selected) opens a survivor
@@ -49,6 +53,7 @@ import type { ViewCtx } from "../view.js";
 import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, progressBar, relativeTime, seriesLabel } from "../ui.js";
 import { formatPercent } from "./book.js";
 import { mountMovePanel } from "./move.js";
+import { createUploadControl } from "./upload.js";
 
 const DEFAULT_PAGE_SIZE = 50;
 const PAGE_SIZES = [25, 50, 100];
@@ -529,6 +534,16 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
     searchInput,
     h("button", { type: "submit", class: "btn btn-primary" }, "Search"),
   );
+
+  // Upload (views/upload.ts): the button lives in the page head;
+  // its dialog panel is mounted below the head (outside `body`,
+  // so live repaints never wipe open results). A successful
+  // import re-renders the list through the one-shot `bulkFlash`
+  // banner, exactly like bulk-edit success.
+  const upload = createUploadControl(ctx, (imported) => {
+    bulkFlash = `Uploaded ${imported} book${imported === 1 ? "" : "s"}.`;
+    void render();
+  });
 
   /**
    * Bulk bar for one rendered page: select-all-on-page toggle, live
@@ -1260,8 +1275,14 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
 
   clear(host);
   host.append(
-    h("div", { class: "page-head" }, h("h1", {}, "Library"), modeButtons),
+    h(
+      "div",
+      { class: "page-head" },
+      h("h1", {}, "Library"),
+      h("div", { class: "page-head-actions" }, upload.buttonWrap, modeButtons),
+    ),
     rail,
+    upload.dialog,
     form,
     body,
   );
