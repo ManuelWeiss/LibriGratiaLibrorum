@@ -157,3 +157,68 @@ pub(crate) fn read_password_stdin() -> anyhow::Result<String> {
     }
     Ok(line)
 }
+
+/// Backfill the full-text chunk index (Phase A): walk present EPUB files
+/// and index them, skipping unchanged fingerprints. Idempotent and
+/// resumable via `chunk_index_state`. MOBI/AZW3 are explicitly NOT
+/// indexed (skipped silently, counted separately nowhere).
+pub(crate) async fn index_cmd(
+    db: &Db,
+    collection: &Option<String>,
+) -> anyhow::Result<(usize, usize, usize)> {
+    use lgl_formats::{ParseLimits, chunk_sections, extract_epub_text};
+    let colls = match collection {
+        Some(name) => vec![db.get_collection_by_name(name).await?],
+        None => db.list_collections().await?,
+    };
+    let limits = ParseLimits::default();
+    let (mut indexed, mut skipped, mut failed) = (0usize, 0usize, 0usize);
+    for coll in &colls {
+        for row in db.list_files_by_collection(coll.id).await? {
+            if row.format != "epub" || row.status != "present" {
+                continue;
+            }
+            if db
+                .chunk_state_fingerprint(row.id)
+                .await
+                .unwrap_or_default()
+                .as_deref()
+                == Some(row.fingerprint.as_str())
+            {
+                skipped += 1;
+                continue;
+            }
+            let path = Path::new(&coll.root_path).join(&row.rel_path_raw);
+            let mut f = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    println!("warning: cannot open file {}: {e}", row.id);
+                    failed += 1;
+                    continue;
+                }
+            };
+            let sections = match extract_epub_text(&mut f, &limits) {
+                Ok(s) => s,
+                Err(e) => {
+                    println!("warning: cannot extract file {}: {e}", row.id);
+                    failed += 1;
+                    continue;
+                }
+            };
+            let chunks: Vec<lgl_storage::TextChunk> = chunk_sections(&sections)
+                .into_iter()
+                .map(|c| lgl_storage::TextChunk {
+                    chapter_title: c.chapter_title,
+                    location: c.location,
+                    chunk_index: c.chunk_index,
+                    content: c.content,
+                })
+                .collect();
+            db.index_file_chunks(row.id, &row.fingerprint, &chunks)
+                .await?;
+            indexed += 1;
+        }
+    }
+    println!("index: indexed={indexed} skipped={skipped} failed={failed}");
+    Ok((indexed, skipped, failed))
+}

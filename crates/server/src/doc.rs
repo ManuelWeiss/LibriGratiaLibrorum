@@ -18,7 +18,8 @@ use crate::dto_reading::{ReadingItemDto, ReadingResponse};
 use crate::dto_scan::{ScanEnqueueResponse, ScanResponse};
 use crate::dto_search::{
     DuplicateFileDto, DuplicateGroupDto, DuplicatesResponse, FacetCountDto, MissingItemDto,
-    MissingResponse, SearchFacetsDto, SearchHitDto, SearchResponse,
+    MissingResponse, SearchFacetsDto, SearchHitDto, SearchResponse, TextSearchHitDto,
+    TextSearchResponse,
 };
 use crate::dto_shelves::{
     CreateShelfRequest, ShelfBookRequest, ShelfBooksBatchRequest, ShelfDetailDto, ShelfDto,
@@ -57,6 +58,7 @@ use crate::dto_users::{
         crate::reader::reader_config,
         crate::cover::book_cover,
         crate::search::search_books,
+        crate::search_text::search_text_endpoint,
         crate::reading::list_reading,
         crate::listings::list_missing,
         crate::listings::list_duplicates,
@@ -114,6 +116,8 @@ use crate::dto_users::{
         FacetCountDto,
         SearchFacetsDto,
         SearchResponse,
+        TextSearchHitDto,
+        TextSearchResponse,
         ShelfDto,
         ShelfDetailDto,
         CreateShelfRequest,

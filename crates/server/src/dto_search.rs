@@ -110,3 +110,36 @@ pub struct DuplicatesResponse {
     pub limit: i64,
     pub offset: i64,
 }
+
+/// Full-text body search (`GET /api/v1/search/text`).
+#[derive(Debug, Clone, Default, Deserialize, IntoParams, ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct TextSearchQuery {
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+/// One full-text hit. Snippet contract: the ONLY markup in `snippet` is
+/// the FTS5 `<b>` highlight; everything else is stored book content
+/// (data, never markup). The frontend must sanitize and render every
+/// other byte as literal text.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TextSearchHitDto {
+    pub book_uuid: String,
+    pub book_title: String,
+    pub file_id: i64,
+    pub file_uuid: String,
+    pub chapter_title: Option<String>,
+    pub location: Option<String>,
+    pub snippet: String,
+    pub rank: f64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TextSearchResponse {
+    pub items: Vec<TextSearchHitDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
