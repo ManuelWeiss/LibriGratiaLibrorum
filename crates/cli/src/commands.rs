@@ -1,7 +1,7 @@
 //! Top-level command dispatch.
 
 use crate::backend::{data_dir, open_db, rt};
-use crate::cmd_helpers::{calibre_import, scan_enqueue, scan_inline, search_cmd};
+use crate::cmd_helpers::{calibre_import, index_cmd, scan_enqueue, scan_inline, search_cmd};
 use crate::watch::watch_cmd;
 use crate::{CalibreCmd, Cli, Cmd, commands_admin};
 use lgl_core::CollectionMode;
@@ -156,6 +156,10 @@ pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
         } => {
             let db = open_db(&dir)?;
             rt().block_on(search_cmd(&db, dir.as_path(), &query, &collection, limit))?;
+        }
+        Cmd::Index { collection } => {
+            let db = open_db(&dir)?;
+            rt().block_on(index_cmd(&db, &collection))?;
         }
         Cmd::Calibre { cmd } => match cmd {
             CalibreCmd::Import {

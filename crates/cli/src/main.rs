@@ -90,6 +90,14 @@ pub(crate) enum Cmd {
         #[arg(long, default_value_t = 10)]
         limit: i64,
     },
+    /// (Re)build the full-text chunk index for present EPUB files
+    /// (Phase A backfill; skips unchanged fingerprints; MOBI/AZW3 are
+    /// explicitly NOT indexed).
+    Index {
+        /// Limit to one collection by name (default: all collections).
+        #[arg(long)]
+        collection: Option<String>,
+    },
     /// Import Calibre metadata (read-only) into a scanned collection.
     Calibre {
         #[command(subcommand)]

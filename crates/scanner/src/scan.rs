@@ -208,5 +208,77 @@ async fn run_scan(
         generation,
     )
     .await?;
+    // Full-text hook (Phase A): synchronous AFTER the scan commit
+    // transaction (the scanner context has no background executor;
+    // indexing inside the commit tx would bloat it and roll back the
+    // scan on an index failure). Only EPUB is indexed; MOBI/AZW3 are
+    // explicitly NOT indexed (no error, no stub). Failures warn with
+    // the file id only (never book text) and never fail the scan.
+    index_collection(coll.id, db, fs, opts, &mut rep).await;
     Ok(rep)
+}
+
+/// Index present EPUB files whose stored fingerprint differs from
+/// `chunk_index_state`. Failures warn (file id only) and are swallowed.
+async fn index_collection(
+    collection_id: i64,
+    db: &Db,
+    fs: &dyn SecureCollectionFs,
+    opts: &ScanOptions,
+    rep: &mut ScanReport,
+) {
+    use lgl_formats::{chunk_sections, extract_epub_text};
+    let rows = match db.list_files_by_collection(collection_id).await {
+        Ok(r) => r,
+        Err(e) => {
+            rep.warnings
+                .push(format!("full-text index listing failed: {e}"));
+            return;
+        }
+    };
+    for row in rows
+        .into_iter()
+        .filter(|r| r.format == "epub" && r.status == "present")
+    {
+        let state = db.chunk_state_fingerprint(row.id).await.unwrap_or_default();
+        if state.as_deref() == Some(row.fingerprint.as_str()) {
+            continue;
+        }
+        let rel = RelativePath {
+            raw: row.rel_path_raw.clone(),
+            norm: row.rel_path_norm.clone(),
+        };
+        let mut opened = match fs.open_read(&rel) {
+            Ok(o) => o,
+            Err(e) => {
+                rep.warnings
+                    .push(format!("full-text index failed for file {}: {e}", row.id));
+                continue;
+            }
+        };
+        let sections = match extract_epub_text(&mut opened, &opts.parse_limits) {
+            Ok(s) => s,
+            Err(e) => {
+                rep.warnings
+                    .push(format!("full-text index failed for file {}: {e}", row.id));
+                continue;
+            }
+        };
+        let chunks: Vec<lgl_storage::TextChunk> = chunk_sections(&sections)
+            .into_iter()
+            .map(|c| lgl_storage::TextChunk {
+                chapter_title: c.chapter_title,
+                location: c.location,
+                chunk_index: c.chunk_index,
+                content: c.content,
+            })
+            .collect();
+        if let Err(e) = db
+            .index_file_chunks(row.id, &row.fingerprint, &chunks)
+            .await
+        {
+            rep.warnings
+                .push(format!("full-text index failed for file {}: {e}", row.id));
+        }
+    }
 }
