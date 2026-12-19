@@ -3134,3 +3134,73 @@ scroll. No Rust/API changes.
   `aria-expanded=true`, Shelves visible, Library
   `aria-current=page`, Browse button active → click Shelves →
   `/shelves`, dropdown closed, no horizontal overflow. Green.
+
+## Upload UI (landed, `opencode/upload-ui`)
+
+Frontend-only: the landed `POST /api/v1/uploads` endpoint now has
+a UI. A secondary "Upload" button in the Library page head
+(Search stays the view's one primary) opens an inline dialog
+panel (`role="dialog"`, `aria-labelledby`, in the bulk-panel
+visual language — DESIGN.md "inline, never modal-native"; no
+native `<dialog>`, no new routing) with a `multiple` file
+picker (`accept=".epub,.mobi"` as a hint only — the copy says
+"EPUB/MOBI only, checked by content"; the server sniffs magic
+bytes). Files upload SEQUENTIALLY (one `uploadBook` request
+per file, since the endpoint is single-file) with per-file
+rows: `filename — uploading…` → `imported` / `already in
+library` (deduplicated, with a "View book" link to the returned
+`book_uuid` in both cases) / `failed: <problem detail>` — one
+failure never aborts the queue. After ≥1 import the Library
+re-renders with the `Uploaded N book(s).` banner (the
+`bulkFlash` pattern); the dialog stays open showing results.
+
+Read-only determination reuses the missing.ts/move.ts
+precedent verbatim (`listCollections()` +
+`level === "write"`, never `user.role`). Fail-closed: the
+button starts disabled and is only enabled once a write
+collection is proven (no enabled-then-401 flow); a
+collections-fetch failure leaves it disabled (the missing.ts
+degradation — the Library list stays usable). The disabled
+button is wrapped in a span carrying `title="read-only user"`
+(a natively disabled button fires no mouse events) with an
+`aria-describedby` visually-hidden explanation; it never opens
+the dialog. Client: `UploadResponse` DTO + guard
+(`api_dto.ts`/`api_guards.ts`, mirroring `dto_uploads.rs`)
+and `uploadBook(file)` via a dedicated multipart transport
+(`requestMultipart` — NOT the JSON helper, which would stamp
+`application/json` over the boundary; same 401/problem/guard
+handling, and no timeout/abort, matching the rest of the
+client, so 500 MiB uploads are not cut off). No Rust/API
+changes; DESIGN.md unchanged (the Library layout description
+— search row, facet rail + results — is untouched; Upload is
+a page-head secondary action).
+
+### Verification
+
+- 433 workspace tests passing, 0 failed (no Rust changes in
+  this slice). `cargo clippy --workspace --all-targets -D warnings`
+  clean, `cargo fmt --check` clean, `jscpd` green (2.95%, exit 0).
+  `npm run build` (tsc + vite) green (node v22.24.0 on this box,
+  as documented in `frontend/e2e/README.md`).
+- Playwright 71/71 green (65 pre-existing + 6 new
+  `upload.spec.ts`: writer happy path + book in library;
+  Escape/focus-return; re-upload → "already in library" with no
+  duplicate; read-only bob greyed-out + hover title +
+  `aria-describedby` + no dialog; invalid file per-file failure;
+  multi-file bad-first queue-continues). Positive control: the
+  read-only + invalid tests run against the stashed pre-change
+  tree fail with `getByRole('button', {name:'Upload'})`
+  "element(s) not found" (no button / no dialog).
+- Scripted live check (e2e-boot server): alice login →
+  `curl -F file=@live-upload.epub /api/v1/uploads` → 201
+  `{"book_uuid":"…","file_id":6,"deduplicated":false}` → search
+  returns the uploaded title, `total:1`. The dialog flow itself
+  is covered by the Playwright run above (real Chromium, DOM
+  assertions only).
+
+Next slice: upload progress for large files (the current
+client is fetch-based, so per-file progress is status text
+only — byte-level progress would need an XHR/upload-progress
+transport change), and a destination-collection picker if
+`uploads_collection` is ever unset in deployments where the
+"first writable by name" default is surprising.

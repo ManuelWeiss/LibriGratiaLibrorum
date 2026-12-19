@@ -1220,6 +1220,63 @@ a {
   }
 }
 
+/* Screen-reader-only text (the read-only Upload explanation). */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Library page head: Upload (secondary) + layout toggle on
+ * the right, under the h1 — Search stays the one primary. */
+.page-head-actions {
+  display: flex;
+  gap: var(--spacing-sm);
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* Read-only tooltip host: a disabled button fires no mouse
+ * events, so the title lives on this wrapper span. */
+.upload-btn-wrap {
+  display: inline-flex;
+}
+
+/* Upload dialog: an inline panel in the card visual language
+ * (DESIGN.md: inline, never modal-native), below the page
+ * head and above the search row. */
+.upload-dialog {
+  margin: 0 0 var(--spacing-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+.upload-dialog[hidden] {
+  display: none;
+}
+.upload-title {
+  margin: 0;
+}
+.upload-help {
+  margin: 0;
+}
+.upload-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  margin: 0;
+  padding-left: var(--spacing-lg);
+}
+.upload-result {
+  font-size: var(--font-size-body-sm);
+}
+
 /* Expandable per-user session list (Users). */
 .session-list {
   display: flex;
