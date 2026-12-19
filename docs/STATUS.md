@@ -3097,3 +3097,40 @@ shelves/collections, book detail, admin/health pages, shelves/
 login/reader, continue-reading/collection filter) are all
 merged. The UI-findings backlog is done; no further slices were
 planned.
+
+## Nav dropdowns (landed, `opencode/nav-dropdowns`)
+
+Frontend-only: the topbar grouped nav (label + inline links) is
+now three dropdowns — Browse / Organize / Admin buttons
+(`aria-haspopup="menu"`, `aria-controls` → overlay panel, links
+stacked vertically, DESIGN.md Elevation shadow/radius/border via
+tokens). Reuses `wireDisclosure` with a per-dropdown click-outside
+exemption + a shared registry so only one nav dropdown is open at
+a time; Escape refocuses the button; link clicks navigate via the
+existing `dataset.route` interception and close the panel. The
+group containing the current page gets `nav-group-btn-active`
+(ink / label weight / underline, the `nav-link-active` token) on
+its button; the link keeps `aria-current="page"`. Admin stays
+admin-only. Mobile (<1120px): the "Menu" panel is unchanged and
+the group buttons still open their panels inside it, now
+in-flow (static) so an open panel pushes the next group's button
+down instead of covering it — every link reachable, no sideways
+scroll. No Rust/API changes.
+
+### Verification
+
+- 433 workspace tests passing, 0 failed (no Rust changes in this
+  slice). `cargo clippy --workspace --all-targets -D warnings`
+  clean, `cargo fmt --check` clean, `jscpd` green (2.93%, exit 0).
+  `npm run build` (tsc + vite) green.
+- Playwright 65/65 green, including the rewritten
+  nav-shell.spec.ts (7 tests: buttons visible/links hidden until
+  opened, one-open-at-a-time, Escape refocus, link navigation,
+  active group + `aria-current`, admin-only, mobile Menu panel
+  exposing all links, no horizontal overflow at 1280px/390px).
+- Scripted live check (e2e-boot server + real Chromium, DOM/aria
+  only): Browse `aria-haspopup=menu`/`aria-expanded=false`/
+  `aria-controls=nav-panel-browse` with Shelves hidden → open →
+  `aria-expanded=true`, Shelves visible, Library
+  `aria-current=page`, Browse button active → click Shelves →
+  `/shelves`, dropdown closed, no horizontal overflow. Green.
