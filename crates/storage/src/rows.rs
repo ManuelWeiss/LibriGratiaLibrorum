@@ -515,6 +515,32 @@ pub struct SearchHit {
     pub rank: f64,
     pub snippet: String,
 }
+
+/// One full-text chunk to index (the storage shape; the formats chunker
+/// produces the same shape over extracted text).
+#[derive(Debug, Clone)]
+pub struct TextChunk {
+    pub chapter_title: Option<String>,
+    pub location: String,
+    pub chunk_index: i64,
+    pub content: String,
+}
+
+/// One full-text search hit. `snippet` is stored book content with the
+/// ONLY markup being the FTS5 `<b>` highlight — pure data, never
+/// interpreted as HTML elsewhere (the frontend sanitizes it and must
+/// treat every other byte as literal text).
+#[derive(Debug, Clone, FromRow)]
+pub struct TextHit {
+    pub book_uuid: String,
+    pub book_title: String,
+    pub file_id: i64,
+    pub file_uuid: String,
+    pub chapter_title: Option<String>,
+    pub location: Option<String>,
+    pub snippet: String,
+    pub rank: f64,
+}
 #[derive(Debug, Clone, FromRow)]
 pub struct UserRow {
     pub id: i64,

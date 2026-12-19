@@ -17,7 +17,7 @@ use crate::session::{authenticated_user, db_ref};
 use crate::state::AppState;
 
 /// Hard cap for the search `q` parameter (characters, before trimming).
-const MAX_SEARCH_QUERY_LEN: usize = 500;
+pub(crate) const MAX_SEARCH_QUERY_LEN: usize = 500;
 
 /// Build one search hit from a search row (the same core book fields
 /// as [`crate::books::book_dto`], plus the FTS rank + snippet). The

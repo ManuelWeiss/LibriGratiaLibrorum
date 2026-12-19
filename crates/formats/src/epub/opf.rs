@@ -34,6 +34,7 @@ pub(crate) fn parse_opf(
         series: None,
         series_index: None,
         manifest: Vec::new(),
+        spine: Vec::new(),
         cover_idref: None,
     };
     let mut events: u64 = 0;
@@ -261,6 +262,17 @@ fn handle_start(
                     media_type: attr("media-type").unwrap_or_default(),
                     properties: attr("properties").unwrap_or_default(),
                 });
+            }
+        }
+        "itemref" => {
+            if !stack.iter().any(|s| s == "spine") {
+                return;
+            }
+            if data.spine.len() >= limits.max_entries as usize {
+                return;
+            }
+            if let Some(idref) = attr("idref").filter(|v| !v.is_empty()) {
+                data.spine.push(idref);
             }
         }
         _ => {}

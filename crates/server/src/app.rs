@@ -40,6 +40,7 @@ use crate::reader::reader_config;
 use crate::reading::list_reading;
 use crate::scan::trigger_scan;
 use crate::search::search_books;
+use crate::search_text::search_text_endpoint;
 use crate::shelf_books::{add_shelf_book, add_shelf_books_batch, remove_shelf_book};
 use crate::shelves::{create_shelf, delete_shelf, get_shelf, list_shelves};
 use crate::split::split_book;
@@ -194,6 +195,10 @@ pub(crate) fn route_table() -> Vec<(&'static str, MethodRouter<AppState>)> {
         (
             "/api/v1/search",
             get(search_books).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/search/text",
+            get(search_text_endpoint).fallback(method_not_allowed),
         ),
         (
             "/api/v1/reading",
