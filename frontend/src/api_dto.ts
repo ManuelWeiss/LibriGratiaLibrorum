@@ -361,3 +361,45 @@ export interface JobDto {
   initiator_user_id: number | null;
   summary: string | null;
 }
+
+/**
+ * Full-text body search (`/api/v1/search/text`, mirrors
+ * `crates/server/src/dto_search.rs` `TextSearchQuery`): `fulltext`
+ * (FTS5 only), `semantic` (vectors only), `hybrid` (Reciprocal
+ * Rank Fusion). The response `mode` is the EFFECTIVE mode (the
+ * server degrades hybrid/semantic to fulltext when embeddings are
+ * off; never an error for that).
+ */
+export type TextSearchMode = "fulltext" | "semantic" | "hybrid";
+
+/**
+ * One full-text hit. The `snippet` contract lives on the server
+ * (`dto_search.rs`): the ONLY markup in `snippet` is the FTS5
+ * `<b>` highlight; everything else is stored book text (data,
+ * never markup). The frontend renders every other byte as
+ * literal text (see `views/search.ts`).
+ */
+export interface TextSearchHitDto {
+  book_uuid: string;
+  book_title: string;
+  file_id: number;
+  file_uuid: string;
+  chapter_title: string | null;
+  location: string | null;
+  snippet: string;
+  /** Mode-dependent rank (BM25 / cosine / RRF; see server docs). */
+  rank: number;
+  /** BM25 when the hit matched FTS, else `null`. */
+  fts_rank: number | null;
+  /** Cosine similarity when ranked by vector, else `null`. */
+  vec_score: number | null;
+}
+
+export interface TextSearchResponse {
+  items: TextSearchHitDto[];
+  total: number;
+  limit: number;
+  offset: number;
+  /** The effective mode used (after embeddings-off degradation). */
+  mode: TextSearchMode;
+}

@@ -24,6 +24,8 @@ import type {
   SplitResponse,
   SuggestionRefreshResponse,
   SuggestionsResponse,
+  TextSearchMode,
+  TextSearchResponse,
   UploadResponse,
 } from "./api_dto.js";
 import {
@@ -324,6 +326,7 @@ export interface Api {
   listProviderCandidates(uuid: string): Promise<ProviderCandidatesResponse>;
   bulkEditBook(uuids: string[], patch: BookPatch): Promise<BulkEditResponse>;
   search(q: string, limit: number, offset: number, collection?: string): Promise<SearchResponse>;
+  searchText(q: string, mode: TextSearchMode, limit: number, offset: number): Promise<TextSearchResponse>;
   listShelves(): Promise<ShelfDto[]>;
   createShelf(name: string, shared: boolean): Promise<ShelfDto>;
   getShelf(uuid: string): Promise<ShelfDetailDto>;
@@ -444,6 +447,15 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         `/api/v1/search?${withCollection}`,
         { method: "GET" },
         guards.isSearchResponse,
+        "$",
+      );
+    },
+    searchText: (q, mode, limit, offset) => {
+      const qs = `q=${encodeURIComponent(q)}&mode=${encodeURIComponent(mode)}&${paginationQuery(limit, offset)}`;
+      return json(
+        `/api/v1/search/text?${qs}`,
+        { method: "GET" },
+        guards.isTextSearchResponse,
         "$",
       );
     },

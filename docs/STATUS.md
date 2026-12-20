@@ -3511,3 +3511,116 @@ the same config (JSON `settings.ignore` carries the id).
   ok; pre-existing duplicate-version warnings only), `cargo
   fmt --check` clean. No Rust files changed (`git status` shows
   only `.cargo/audit.toml` + this entry).
+
+## Frontend search page — full-text + semantic (`/search`, landed, `opencode/search-ui`)
+
+Frontend-only consumption of the already-merged
+`GET /api/v1/search/text` backend (Rust/API untouched): a new
+dedicated SPA page at route `/search`, added to the Browse nav
+group as the third item `["Search", "/search"]` after Library and
+Shelves. The Library metadata search bar and its `/api/v1/search`
+endpoint are byte-untouched (different endpoint, different
+purpose — no unification in this slice). No Rust file changed, so
+`cargo fmt/clippy/test` were out of scope (the server binary was
+rebuilt only to embed the new bundle for e2e).
+
+The client mirrors the server exactly (`dto_search.rs`):
+`TextSearchMode = "fulltext" | "semantic" | "hybrid"`,
+`TextSearchHitDto { book_uuid, book_title, file_id, file_uuid,
+chapter_title, location, snippet, rank, fts_rank, vec_score }`,
+`TextSearchResponse { items, total, limit, offset, mode }` with
+the `mode` field required in the guard (every success path
+reports the effective mode; a missing/unexpected value fails
+closed via `ApiShapeError`, never a guessed mode).
+`Api.searchText(q, mode, limit, offset)` mirrors `search`
+(`requestJson` + `paginationQuery` + guard). Page size 50,
+matching every other list view (Library default, Missing,
+Duplicates, Suggestions). Layout: `page-head` (h1 `Search`; the
+single primary `Search` button sits in the search row below the
+head, following the Library pattern where search is below the
+head — no second primary), search row (query input labelled
+`Search book text` + `view-toggle` segmented mode control in a
+`role="group" aria-label="Search mode"` group, labels exactly
+`Full-text` / `Semantic` / `Hybrid`, default `Hybrid`, pressed
+segment filled via the existing `view-toggle` styling), results
+as cards linking to `/books/<book_uuid>` with muted
+chapter/location, snippet, and muted scores (`Score <rank>`
+always plus `FTS <fts_rank>` / `Vector <vec_score>` only when
+present, raw `String(value)` unrounded — `2` reads `2`,
+`0.664` reads `0.664`). Pagination mirrors Missing
+(prev/next + `Showing X–Y of Z` with `role="status"` on the
+count, offset = 0/50/100… in memory). Empty query makes no
+request and shows helper text; zero results show
+`No matches — try different words, or Semantic mode for paraphrases`;
+400/network errors banner the server detail verbatim. Snippet
+safety: `appendSnippet` splits on the literal `<b>` / `</b>`
+markers into text nodes (only marked spans become `<b>`
+elements, never `innerHTML`, no sanitizer pass). Effective-mode
+honesty: when the response `mode` differs from the requested
+mode (embeddings off degrades to `fulltext`) a muted note
+`Embeddings off — showing full-text results` shows above the
+results (generic labelled fallback for any future mismatch).
+Deep-linking is implemented through the existing `Router`
+(`router.navigate("/search?q=…&mode=…")` on submit, initial
+`q`/`mode` read from `match.query`, auto-run when `q` is
+present, remount on `popstate` so back/forward works — no
+second router; pagination stays in-memory offset and does not
+touch the URL). Query input is focused on load, Enter submits
+via the form, mode group is labelled, focus-visible comes from
+the universal `tokens.css` rule. No new CSS tokens and no new
+CSS rules: the view reuses `page-head`, `searchbar`,
+`view-toggle`, `book-list`, `card`, `muted`, `pagination`,
+`empty-state`, `loading`, and banner patterns. DESIGN.md Layout
+now lists Browse as `(Library, Shelves, Search)` — the section
+enumerates the nav groups, so the one-line update keeps the
+spec accurate. `search.ts` is 206 lines (within the ~250
+guideline); `api_dto.ts`/`api_guards.ts`/`api_client.ts`/
+`main.ts` were already over-400 area aggregators before this
+slice (DTO types, guard registry, client surface, shell) and
+grew only additively.
+
+### Verification
+
+- `npm ci` + `npm run build` (`tsc --noEmit` strict + vite)
+  green (node v22.24.0 on this box, not v26 — reported, not
+  worked around); no `as any` / `@ts-ignore`.
+  `jscpd crates frontend/src --silent --min-lines 10
+  --min-tokens 50 --threshold 5` → 2.93% (exit 0, baseline
+  2.98% — the new pagination mirrors Missing without lifting
+  the score). No Rust files touched, so `cargo fmt/clippy/test`
+  were not run (a Rust change would have been out of scope).
+- Playwright `search-ui.spec.ts` 9/9: writer (alice) + reader
+  (bob, read share on `e2e-main`) search the planted body word
+  `alpha` (token of `alpha-marker` in Bulk Alpha's EPUB body)
+  → hit with `<b>` highlight and book-link navigation to the
+  book page; Semantic-mode degradation shows the effective-mode
+  note while the degraded fulltext leg still matches (the e2e
+  boot writes no `[embeddings]` config and the binary is
+  built without `--features fastembed`, so embeddings are OFF
+  and a true semantic hit cannot exist in e2e — none is faked);
+  deep link `/search?q=alpha&mode=fulltext` auto-runs; XSS
+  stub (`<script>alert(1)</script> <b>ok</b>`) renders the
+  script literally with only `ok` bold and no `script` element
+  under `#search-body`; stubbed pagination (total 51 at page
+  size 50) pages Next/Previous with exact `Showing 1–50 of 51`
+  / `Showing 51–51 of 51` counts; empty query makes zero
+  `/search/text` requests (route-call counter) and zero
+  results teaches; stubbed 400 banners the detail verbatim
+  (`q is too long`); Browse nav gains `Search` with
+  `aria-current="page"` on `/search`. Positive control: the
+  same 9 specs fail pre-change (no `/search` route — heading
+  `Search` never appears, logged before implementation).
+- Regression: `search-ui` + `nav-shell` +
+  `library-phase2` + `library-phase6` + `library-bulk-edit` +
+  `library-grouped` 30/30; `nav-shell` keyboard spec updated
+  for the third Browse item (Library → Shelves → Search wrap).
+  Full suite 87/88: the single failure
+  (`admin-health-phase4` topbar fit at 1000px) passes in
+  isolation (8/8) and is unrelated to this slice (topbar
+  metrics do not change with a hidden dropdown item) —
+  shared-server load flake, reported not fixed here.
+
+Next slice: nothing in this scope remains; follow-ups are
+outside `/search` (e.g. no unification with the Library
+metadata search, and no true-semantic e2e until an e2e boot
+with embeddings enabled exists).
