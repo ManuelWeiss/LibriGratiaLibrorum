@@ -32,9 +32,9 @@ export async function loginAs(page: Page, username: string, password: string): P
   await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
   // Log out now lives inside the user dropdown: open it first.
   await page.getByRole("button", { name: new RegExp(`^${username}`) }).click();
-  await expect(page.getByRole("button", { name: "Log out" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Log out" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Log out" })).toBeHidden();
+  await expect(page.getByRole("menuitem", { name: "Log out" })).toBeHidden();
 }
 
 export async function loginAsAlice(page: Page): Promise<void> {

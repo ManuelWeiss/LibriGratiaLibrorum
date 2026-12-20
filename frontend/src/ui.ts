@@ -222,3 +222,200 @@ export function coverImg(uuid: string, altText: string, fallbackLines: string[] 
   box.append(img);
   return box;
 }
+
+/**
+ * Shared WAI-ARIA menu behavior for every disclosure menu in the
+ * shell (nav groups, user menu — main.ts) and the library Actions
+ * menu (library.ts). One implementation here; call sites pass only
+ * their button/panel, their visibility `apply`, and their lifetime /
+ * scoping hooks. Mouse behavior is unchanged: click toggles,
+ * click-outside closes, hover/positioning untouched.
+ *
+ * Keyboard model (APG menu button + menu, adapted for the link /
+ * button items this app uses):
+ * - Button, closed: Enter / Space / ArrowDown open and focus the
+ *   first item; ArrowUp opens and focuses the last. (Enter/Space
+ *   arrive through the native button `click`; the keydown flag
+ *   below lets that click move focus instead of just toggling.)
+ * - Button, open: ArrowDown / Home go to the first item,
+ *   ArrowUp / End to the last; Enter / Space toggle closed via
+ *   the native click.
+ * - Panel: ArrowDown / ArrowUp move one item with wrap-around,
+ *   Home / End jump to first / last, Escape closes and returns
+ *   focus to the button, Tab closes and lets focus move on
+ *   naturally (never trapped, never returned). Item activation
+ *   is left to the elements' native behavior (Enter on a
+ *   menuitem link fires `click` and the app's route interception
+ *   navigates; validated by e2e).
+ * - Disabled items (the Actions menu disables Merge below two
+ *   selections) are skipped — they are queried fresh on every
+ *   move, never cached, so enable/disable in place is honored.
+ * - Type-ahead is intentionally deferred: item sets are 1–4
+ *   entries, reached in ≤3 arrow presses; the character-buffer
+ *   state is not worth the complexity for that.
+ *
+ * Lifetime hooks: `signal` (shell AbortController — document
+ * listeners die with the shell) and `isAlive` (library view: no
+ * unmount hook — document listeners self-remove once the button
+ * unmounts). Element listeners need neither; the elements are
+ * collected with their listeners on re-render.
+ */
+export interface MenuDisclosure {
+  close(refocus: boolean): void;
+}
+
+export interface WireMenuOptions {
+  /** Document listeners tied to this signal when given (shell). */
+  signal?: AbortSignal;
+  /** Checked on every document event; listeners self-remove when false (library). */
+  isAlive?: () => boolean;
+  /** Click-outside scope; default is button-or-panel containment. */
+  isInside?: (target: HTMLElement) => boolean;
+  /** Runs just before opening so siblings can close (nav registry). */
+  onOpen?: () => void;
+}
+
+/** Enabled menuitems of `panel` in DOM order, queried fresh. */
+function menuItems(panel: HTMLElement): HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>('[role="menuitem"]')).filter((el) => {
+    if (el instanceof HTMLButtonElement && el.disabled) return false;
+    return el.getAttribute("aria-disabled") !== "true";
+  });
+}
+
+export function wireMenu(
+  button: HTMLElement,
+  panel: HTMLElement,
+  apply: (open: boolean) => void,
+  options?: WireMenuOptions,
+): MenuDisclosure {
+  let open = false;
+  // Set on the button's Enter/Space `keydown`, consumed by the
+  // `click` that natively follows: the same press that opens the
+  // menu also moves focus to the first item. Cleared on `blur`
+  // so a key press that never reaches `click` (focus left first)
+  // cannot poison the next mouse click.
+  let keyboardOpen = false;
+
+  const setOpen = (next: boolean): void => {
+    if (next) options?.onOpen?.();
+    open = next;
+    button.setAttribute("aria-expanded", String(next));
+    apply(next);
+  };
+  const close = (refocus: boolean): void => {
+    if (!open) return;
+    setOpen(false);
+    if (refocus) button.focus();
+  };
+
+  const focusItem = (index: number): void => {
+    const items = menuItems(panel);
+    if (items.length === 0) return;
+    items[((index % items.length) + items.length) % items.length]?.focus();
+  };
+  const openWithFocus = (last: boolean): void => {
+    if (!open) setOpen(true);
+    const items = menuItems(panel);
+    if (items.length === 0) return;
+    (last ? items[items.length - 1] : items[0])?.focus();
+  };
+
+  button.addEventListener("click", () => {
+    if (keyboardOpen) {
+      keyboardOpen = false;
+      if (!open) {
+        setOpen(true);
+        menuItems(panel)[0]?.focus();
+      } else {
+        setOpen(false);
+      }
+      return;
+    }
+    setOpen(!open);
+  });
+  button.addEventListener("keydown", (event) => {
+    const key = event.key;
+    if (key === "Enter" || key === " ") {
+      keyboardOpen = true;
+      return;
+    }
+    if (key === "ArrowDown") {
+      event.preventDefault();
+      openWithFocus(false);
+    } else if (key === "ArrowUp") {
+      event.preventDefault();
+      openWithFocus(true);
+    } else if (key === "Home") {
+      if (open) {
+        event.preventDefault();
+        openWithFocus(false);
+      }
+    } else if (key === "End") {
+      if (open) {
+        event.preventDefault();
+        openWithFocus(true);
+      }
+    } else if (key === "Tab" && open) {
+      close(false);
+    }
+  });
+  button.addEventListener("blur", () => {
+    keyboardOpen = false;
+  });
+
+  panel.addEventListener("keydown", (event) => {
+    const key = event.key;
+    if (key === "ArrowDown") {
+      event.preventDefault();
+      const items = menuItems(panel);
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      focusItem(index === -1 ? 0 : index + 1);
+    } else if (key === "ArrowUp") {
+      event.preventDefault();
+      const items = menuItems(panel);
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      focusItem(index === -1 ? items.length - 1 : index - 1);
+    } else if (key === "Home") {
+      event.preventDefault();
+      focusItem(0);
+    } else if (key === "End") {
+      event.preventDefault();
+      focusItem(menuItems(panel).length - 1);
+    } else if (key === "Escape") {
+      event.preventDefault();
+      close(true);
+    } else if (key === "Tab") {
+      close(false);
+    }
+  });
+
+  const onDocClick = (event: MouseEvent): void => {
+    if (options?.isAlive && !options.isAlive()) {
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onDocKey);
+      return;
+    }
+    if (!open) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const inside = options?.isInside?.(target) ?? (button.contains(target) || panel.contains(target));
+    if (button.contains(target) || inside) return;
+    close(false);
+  };
+  const onDocKey = (event: KeyboardEvent): void => {
+    if (options?.isAlive && !options.isAlive()) {
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onDocKey);
+      return;
+    }
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      close(true);
+    }
+  };
+  document.addEventListener("click", onDocClick, options?.signal ? { signal: options.signal } : undefined);
+  document.addEventListener("keydown", onDocKey, options?.signal ? { signal: options.signal } : undefined);
+
+  return { close };
+}

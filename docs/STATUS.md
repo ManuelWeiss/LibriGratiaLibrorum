@@ -3256,3 +3256,44 @@ only — byte-level progress would need an XHR/upload-progress
 transport change), and a destination-collection picker if
 `uploads_collection` is ever unset in deployments where the
 "first writable by name" default is surprising.
+
+## Menu keyboard semantics (landed, `opencode/menu-keyboard`)
+
+Frontend-only: the three disclosure menus (nav-group dropdowns +
+user menu in `frontend/src/main.ts`, Library Actions menu in
+`frontend/src/views/library.ts`) now implement the WAI-ARIA menu
+keyboard model from one shared implementation — `wireMenu` in
+`frontend/src/ui.ts`. `main.ts`'s `wireDisclosure` remains only
+for the mobile "Menu" disclosure (not a menu; unchanged), and
+`library.ts`'s `wireActionsMenu` is now a thin adapter over
+`wireMenu` (visibility `apply` + `isAlive` self-removal), so
+keyboard logic exists exactly once. Mouse behavior is untouched
+(click toggle, click-outside, hover/positioning, active-group
+underlines, mobile in-flow panels). Behavior: button
+Enter/Space/ArrowDown opens + focuses the first item, ArrowUp
+opens + focuses the last; in the panel ArrowDown/ArrowUp move
+with wrap-around, Home/End jump to first/last, Escape closes +
+returns focus to the button, Tab closes and lets focus move on
+(no trap, no return); disabled items (Actions Merge below two
+selections) are skipped. Nav links + Log out gained
+`role="menuitem"` (links keep `href` + `dataset.route`; Enter
+on a menuitem link navigates via the same document-level route
+interception — e2e-verified). Focus visibility uses the
+existing universal `:focus-visible` rule (tokens.css: 2px
+primary outline) — no new tokens, no CSS change. Type-ahead is
+deferred (1–4 items per menu; see `wireMenu` docs). DESIGN.md
+unchanged (no user-visible behavior description there covers
+keyboard interaction; Layout prose still describes the overlay
+menus accurately).
+
+### Verification
+
+- `npm run build` (tsc strict + vite) green; no `as any` /
+  `@ts-ignore`; no Rust changes.
+- Playwright: all pre-existing nav-shell + library specs pass
+  (selectors only: nav panel items + Log out re-queried as
+  `menuitem` after the role change — same visibility/click
+  assertions, mouse behavior unchanged) plus 3 new keyboard
+  tests (nav dropdown, user menu, Actions menu incl.
+  disabled-skip). Positive control: new keyboard tests fail on
+  the stashed pre-change tree.
