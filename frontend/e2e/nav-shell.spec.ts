@@ -263,6 +263,7 @@ test("nav dropdown keyboard: Enter opens + focuses first, arrows wrap, Home/End,
   const organize = page.getByRole("button", { name: "Organize", exact: true });
   const library = page.getByRole("menuitem", { name: "Library", exact: true });
   const shelves = page.getByRole("menuitem", { name: "Shelves", exact: true });
+  const search = page.getByRole("menuitem", { name: "Search", exact: true });
 
   // Enter on the closed button opens the menu and focuses the
   // first item (Library); the universal :focus-visible ring
@@ -273,18 +274,21 @@ test("nav dropdown keyboard: Enter opens + focuses first, arrows wrap, Home/End,
   await expect(library).toBeFocused();
   expect(await library.evaluate((el) => getComputedStyle(el).outlineWidth)).toBe("2px");
 
-  // ArrowDown moves Library -> Shelves, then wraps to Library;
-  // ArrowUp wraps back to Shelves. Home/End jump to first/last.
+  // ArrowDown moves Library -> Shelves -> Search, then wraps to
+  // Library; ArrowUp wraps back to Search. Home/End jump to
+  // first/last.
   await page.keyboard.press("ArrowDown");
   await expect(shelves).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(search).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(library).toBeFocused();
   await page.keyboard.press("ArrowUp");
-  await expect(shelves).toBeFocused();
+  await expect(search).toBeFocused();
   await page.keyboard.press("Home");
   await expect(library).toBeFocused();
   await page.keyboard.press("End");
-  await expect(shelves).toBeFocused();
+  await expect(search).toBeFocused();
 
   // Escape closes and returns focus to the group button.
   await page.keyboard.press("Escape");
@@ -295,7 +299,7 @@ test("nav dropdown keyboard: Enter opens + focuses first, arrows wrap, Home/End,
   // ArrowDown on the button opens and focuses the first.
   await page.keyboard.press("ArrowUp");
   await expect(browse).toHaveAttribute("aria-expanded", "true");
-  await expect(shelves).toBeFocused();
+  await expect(search).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(browse).toBeFocused();
   await page.keyboard.press("ArrowDown");
