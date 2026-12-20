@@ -70,19 +70,29 @@ export function infoBanner(message: string): HTMLElement {
 }
 
 /**
- * Thin reading-progress bar (DESIGN.md book-card: progress as a bar,
+ * Thin progress bar (DESIGN.md book-card: progress as a bar,
  * not text). The percent is exposed to assistive tech via
- * role="progressbar" + aria-valuenow (+ aria-label "42% read").
- * Shared by the Library and Shelf card renderers.
+ * role="progressbar" + aria-valuenow (+ aria-label "42% read"
+ * by default). Shared by the Library and Shelf card renderers;
+ * the upload dialog passes its own label ("42% uploaded").
+ * A `null` percent is indeterminate (total unknown): no
+ * aria-valuenow (never a made-up number), an animated fill,
+ * and the caller's label — never `NaN%`.
  */
-export function progressBar(percent: number): HTMLElement {
+export function progressBar(percent: number | null, ariaLabel?: string): HTMLElement {
   const bar = h("div", { class: "progress-bar", role: "progressbar" });
   bar.setAttribute("aria-valuemin", "0");
   bar.setAttribute("aria-valuemax", "100");
-  bar.setAttribute("aria-valuenow", String(Math.round(percent)));
-  bar.setAttribute("aria-label", formatPercentText(percent));
   const fill = h("div", { class: "progress-fill" });
-  fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+  if (percent === null) {
+    bar.classList.add("progress-indeterminate");
+    bar.setAttribute("aria-label", ariaLabel ?? "Uploading…");
+    fill.style.width = "40%";
+  } else {
+    bar.setAttribute("aria-valuenow", String(Math.round(percent)));
+    bar.setAttribute("aria-label", ariaLabel ?? formatPercentText(percent));
+    fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+  }
   bar.append(fill);
   return bar;
 }
