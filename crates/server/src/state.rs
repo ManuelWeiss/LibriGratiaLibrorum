@@ -230,6 +230,12 @@ pub struct AppState {
     /// config). `None` means "first writable managed collection
     /// for the caller" (see `crate::upload_import`).
     pub(crate) uploads_collection: Option<String>,
+    /// Local embedding provider for `/api/v1/search/text` semantic and
+    /// hybrid modes (Phase B). `None` when embeddings are disabled:
+    /// FTS-only behaviour, byte-identical to Phase A. Wired at startup
+    /// from `AppConfig::embeddings`; tests inject the deterministic
+    /// [`lgl_embed::MockProvider`] via `with_embedder`.
+    pub(crate) embedder: Option<Arc<dyn lgl_embed::EmbeddingProvider>>,
     sse_counters: Arc<SseCounters>,
     login_guard: Arc<LoginGuard>,
     /// Test-only provider origin override (a local mirror URL the
@@ -256,6 +262,7 @@ impl AppState {
             base_url: None,
             max_upload_bytes: crate::config::default_max_upload_bytes(),
             uploads_collection: None,
+            embedder: None,
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
@@ -303,6 +310,7 @@ impl AppState {
             base_url: None,
             max_upload_bytes: crate::config::default_max_upload_bytes(),
             uploads_collection: None,
+            embedder: None,
             sse_counters: Arc::new(SseCounters::default()),
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
@@ -371,6 +379,18 @@ impl AppState {
     ) -> Self {
         self.max_upload_bytes = max_upload_bytes;
         self.uploads_collection = uploads_collection;
+        self
+    }
+
+    /// Override the embedding provider (search text semantic/hybrid).
+    /// The server wires `AppConfig::embeddings` via
+    /// [`crate::main`-equivalent startup code]; tests inject
+    /// `MockProvider` so semantic searches never need a real model.
+    pub fn with_embedder(
+        mut self,
+        embedder: Option<Arc<dyn lgl_embed::EmbeddingProvider>>,
+    ) -> Self {
+        self.embedder = embedder;
         self
     }
 

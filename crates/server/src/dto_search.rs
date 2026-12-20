@@ -118,12 +118,19 @@ pub struct TextSearchQuery {
     pub q: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// Search strategy: `fulltext` (FTS5 only), `semantic` (vectors only),
+    /// or `hybrid` (Reciprocal Rank Fusion of both). Defaults to
+    /// `hybrid` when semantic vectors are available, else `fulltext`.
+    /// Never an error when embeddings are off: degrades to `fulltext`
+    /// (the response reports the effective mode).
+    pub mode: Option<String>,
 }
 
 /// One full-text hit. Snippet contract: the ONLY markup in `snippet` is
-/// the FTS5 `<b>` highlight; everything else is stored book content
-/// (data, never markup). The frontend must sanitize and render every
-/// other byte as literal text.
+/// the FTS5 `<b>` highlight (fulltext hits, and hybrid hits that matched
+/// FTS); semantic-only hits carry a plain content excerpt with no markup.
+/// Everything else is stored book content (data, never markup). The
+/// frontend must sanitize and render every other byte as literal text.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct TextSearchHitDto {
     pub book_uuid: String,
@@ -133,7 +140,15 @@ pub struct TextSearchHitDto {
     pub chapter_title: Option<String>,
     pub location: Option<String>,
     pub snippet: String,
+    /// Mode-dependent rank value (same semantics as Phase A): BM25 for
+    /// `fulltext` (lower = better), cosine for `semantic` (higher =
+    /// closer), RRF fusion score for `hybrid` (higher = better).
     pub rank: f64,
+    /// BM25 of this hit when it matched FTS (`None` for semantic-only hits).
+    pub fts_rank: Option<f64>,
+    /// Cosine similarity when this hit ranked by vector (`None` when it
+    /// did not, e.g. fulltext mode or pure FTS hybrid hit).
+    pub vec_score: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -142,4 +157,6 @@ pub struct TextSearchResponse {
     pub total: i64,
     pub limit: i64,
     pub offset: i64,
+    /// The effective mode used (after embeddings-off degradation).
+    pub mode: String,
 }

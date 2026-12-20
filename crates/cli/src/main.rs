@@ -92,11 +92,20 @@ pub(crate) enum Cmd {
     },
     /// (Re)build the full-text chunk index for present EPUB files
     /// (Phase A backfill; skips unchanged fingerprints; MOBI/AZW3 are
-    /// explicitly NOT indexed).
+    /// explicitly NOT indexed). With --embed-model, also embeds chunk
+    /// vectors (local model, e.g. nomic-embed-text-v1.5; needs the model
+    /// cache under <data_dir>/fastembed_cache, first run downloads).
     Index {
         /// Limit to one collection by name (default: all collections).
         #[arg(long)]
         collection: Option<String>,
+        /// Opt into semantic vectors with this model selector
+        /// (nomic-embed-text-v1.5, nomic-embed-text-v1.5-quantized).
+        #[arg(long = "embed-model")]
+        embed_model: Option<String>,
+        /// Embedding dimension (64..=768, default 512).
+        #[arg(long = "embed-dims", default_value_t = 512)]
+        embed_dims: usize,
     },
     /// Import Calibre metadata (read-only) into a scanned collection.
     Calibre {
@@ -210,3 +219,5 @@ mod cli_test_support;
 mod cli_tests;
 #[cfg(test)]
 mod cli_tests2;
+#[cfg(test)]
+mod index_cmd_tests;

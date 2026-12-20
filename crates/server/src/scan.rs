@@ -149,6 +149,7 @@ pub(crate) async fn trigger_scan(
     let opts = lgl_scanner::ScanOptions {
         deep: false,
         cache_dir: state.data_dir.join("cache"),
+        embedder: state.embedder.clone(),
         ..Default::default()
     };
     let rep = match lgl_scanner::scan_collection(&db, &name, &opts).await {

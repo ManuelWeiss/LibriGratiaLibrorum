@@ -35,6 +35,7 @@ mod storage_tests;
 #[cfg(test)]
 mod storage_tx_tests;
 mod suggestions;
+mod text_search;
 mod tx;
 mod tx_books;
 mod tx_files;
@@ -42,6 +43,9 @@ mod tx_lifecycle;
 mod tx_move;
 mod tx_shelf;
 mod users;
+mod vectors;
+#[cfg(test)]
+mod vectors_tests;
 mod visible;
 
 pub use db::Db;
@@ -52,14 +56,16 @@ pub use helpers::{
     provenance_with_merged_from, provenance_with_merged_into, transferred_from_with,
 };
 pub use rows::{
-    BookAssetRow, BookFileRow, BookRow, CollectionRow, DuplicateFileRow, DuplicateGroup,
-    FacetCount, FieldDefinitionRow, FieldValueRow, FileCopy, FileJoin, FileMove, JobRow, MemberRow,
-    MergeResolved, MissingRow, OutboxRow, ReadingRow, SearchFacets, SearchHit, SearchRow,
-    SessionRow, ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, SuggestionGroup,
-    SuggestionRow, TextChunk, TextHit, TokenRow, TransferredMark, UserBookStateRow, UserRow,
-    VisibleBookFileRow, VisibleBookRow, VisibleCollection, VisibleCoverRow, VisibleDownloadRow,
+    BookAssetRow, BookFileRow, BookRow, ChunkIndexState, CollectionRow, DuplicateFileRow,
+    DuplicateGroup, FacetCount, FieldDefinitionRow, FieldValueRow, FileCopy, FileJoin, FileMove,
+    JobRow, MemberRow, MergeResolved, MissingRow, OutboxRow, ReadingRow, SearchFacets, SearchHit,
+    SearchRow, SessionRow, ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, SuggestionGroup,
+    SuggestionRow, TextChunk, TextHit, TextSearchHit, TextSearchMode, TokenRow, TransferredMark,
+    UserBookStateRow, UserRow, VisibleBookFileRow, VisibleBookRow, VisibleCollection,
+    VisibleCoverRow, VisibleDownloadRow,
 };
 pub use suggestions::{IDENTIFIER_SCORE, TITLE_AUTHOR_SCORE};
+pub use text_search::{RRF_K, RRF_TOP};
 pub use tx::Tx;
 
 pub(crate) use error::db_err;

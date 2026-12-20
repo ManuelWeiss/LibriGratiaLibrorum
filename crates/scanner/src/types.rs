@@ -1,7 +1,9 @@
 use lgl_collfs::FsError;
+use lgl_embed::EmbeddingProvider;
 use lgl_formats::ParseLimits;
 use lgl_storage::StorageError;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ScanOutcome {
@@ -41,12 +43,32 @@ pub enum ScanError {
     LockHeld,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ScanOptions {
     pub deep: bool,
     pub ignore_patterns: Vec<String>,
     pub cache_dir: PathBuf,
     pub parse_limits: ParseLimits,
+    /// Optional embedding provider (Phase B). `None` reproduces Phase A
+    /// exactly: text chunks only, no vectors, no embedding work. `Some`
+    /// embeds every newly-indexed chunk (Documents) in the SAME
+    /// transaction as the chunks; identity drift re-embeds.
+    pub embedder: Option<Arc<dyn EmbeddingProvider>>,
+}
+
+impl std::fmt::Debug for ScanOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScanOptions")
+            .field("deep", &self.deep)
+            .field("ignore_patterns", &self.ignore_patterns)
+            .field("cache_dir", &self.cache_dir)
+            .field("parse_limits", &self.parse_limits)
+            .field(
+                "embedder",
+                &self.embedder.as_ref().map(|e| e.model_name().to_string()),
+            )
+            .finish()
+    }
 }
 
 impl Default for ScanOptions {
@@ -63,6 +85,7 @@ impl Default for ScanOptions {
             ],
             cache_dir: PathBuf::from("./data/cache"),
             parse_limits: ParseLimits::default(),
+            embedder: None,
         }
     }
 }

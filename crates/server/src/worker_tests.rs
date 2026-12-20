@@ -15,6 +15,7 @@ async fn handler() -> (tempfile::TempDir, lgl_storage::Db, ServerHandler) {
     let handler = ServerHandler {
         db: db.clone(),
         data_dir: dir.path().to_path_buf(),
+        embedder: None,
     };
     (dir, db, handler)
 }
