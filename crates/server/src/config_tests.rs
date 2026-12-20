@@ -90,3 +90,80 @@ fn uploads_validate_rejects_bad_caps() {
         .is_err()
     );
 }
+
+#[test]
+fn embeddings_defaults_off() {
+    let c = AppConfig::default();
+    assert!(!c.embeddings.enabled);
+    assert_eq!(c.embeddings.model, "nomic-embed-text-v1.5");
+    assert_eq!(c.embeddings.dims, 512);
+    assert!(c.validate().is_ok());
+}
+
+#[test]
+fn embeddings_validate_rejects_bad_dims_and_model() {
+    assert!(
+        AppConfig {
+            embeddings: crate::config::EmbeddingsConfig {
+                enabled: true,
+                model: "nomic-embed-text-v1.5".to_string(),
+                dims: 32,
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        AppConfig {
+            embeddings: crate::config::EmbeddingsConfig {
+                enabled: true,
+                model: "nomic-embed-text-v1.5".to_string(),
+                dims: 1000,
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        AppConfig {
+            embeddings: crate::config::EmbeddingsConfig {
+                enabled: true,
+                model: "some-other-model".to_string(),
+                dims: 512,
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_err()
+    );
+    // A valid enabled config validates (even with a feature-less build:
+    // validate checks the SELECTOR, not the linked session).
+    assert!(
+        AppConfig {
+            embeddings: crate::config::EmbeddingsConfig {
+                enabled: true,
+                model: "nomic-embed-text-v1.5".to_string(),
+                dims: 512,
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_ok()
+    );
+}
+
+#[test]
+fn embeddings_file_parses() {
+    let text =
+        "[embeddings]\nenabled = true\nmodel = \"nomic-embed-text-v1.5-quantized\"\ndims = 384\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    let cfg = AppConfig::from_file(Some(path.to_str().unwrap())).unwrap();
+    assert!(cfg.embeddings.enabled);
+    assert_eq!(cfg.embeddings.model, "nomic-embed-text-v1.5-quantized");
+    assert_eq!(cfg.embeddings.dims, 384);
+    assert!(cfg.validate().is_ok());
+}

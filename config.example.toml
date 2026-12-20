@@ -76,3 +76,20 @@ max_upload_bytes = 524288000
 # watched_dir = "/inbox"
 # watched_delete_on_import = false
 # watched_poll_secs = 60
+
+# Local semantic embeddings (Phase B full-text search). OFF by default
+# (Phase A FTS-only behaviour is byte-identical then). When enabled,
+# scanned/indexed chunks are embedded locally with the model below
+# (no API provider, ever) and GET /api/v1/search/text gains
+# semantic + hybrid (Reciprocal Rank Fusion) modes. Model weights
+# download on first use into <data_dir>/fastembed_cache (first run
+# needs network); the binary must have been built with
+# `--features fastembed` (otherwise embeddings are unavailable and
+# search degrades to fulltext with a warning). Init is lazy: the
+# server never blocks or downloads at startup.
+# Env overrides: LGL_EMBEDDINGS_ENABLED, LGL_EMBED_MODEL,
+# LGL_EMBED_DIMS.
+# [embeddings]
+# enabled = false
+# model = "nomic-embed-text-v1.5"      # or "...-quantized" (int8)
+# dims = 512                           # Matryoshka width 64..=768

@@ -12,6 +12,8 @@ mod parse;
 mod scan;
 mod scan_commit;
 #[cfg(test)]
+mod scan_fulltext_tests;
+#[cfg(test)]
 mod scan_state_tests;
 #[cfg(test)]
 mod scanner_hostile_tests;

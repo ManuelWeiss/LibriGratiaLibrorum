@@ -157,9 +157,31 @@ pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
             let db = open_db(&dir)?;
             rt().block_on(search_cmd(&db, dir.as_path(), &query, &collection, limit))?;
         }
-        Cmd::Index { collection } => {
+        Cmd::Index {
+            collection,
+            embed_model,
+            embed_dims,
+        } => {
             let db = open_db(&dir)?;
-            rt().block_on(index_cmd(&db, &collection))?;
+            let embedder = match embed_model.as_deref() {
+                Some(model) => {
+                    if !lgl_embed::FEATURE_ENABLED {
+                        println!(
+                            "warning: this binary was built without --features fastembed; embeddings unavailable"
+                        );
+                    }
+                    let cache = dir.join("fastembed_cache");
+                    Some(
+                        lgl_embed::FastEmbedProvider::new(model, embed_dims, Some(cache))
+                            .map_err(|e| anyhow::anyhow!("embedding provider: {e}"))?,
+                    )
+                }
+                None => None,
+            };
+            let as_dyn: Option<&dyn lgl_embed::EmbeddingProvider> = embedder
+                .as_ref()
+                .map(|e| e as &dyn lgl_embed::EmbeddingProvider);
+            rt().block_on(index_cmd(&db, &collection, as_dyn))?;
         }
         Cmd::Calibre { cmd } => match cmd {
             CalibreCmd::Import {

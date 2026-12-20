@@ -15,46 +15,16 @@ impl Db {
     /// existing chunks, INSERT new rows (triggers keep `chunks_fts` in
     /// sync), upsert `chunk_index_state`. Idempotent by fingerprint:
     /// callers skip when the stored fingerprint already matches.
+    /// Text-only pass: any prior vectors are dropped by the chunk
+    /// delete cascade and the embedding identity is reset to NULL.
     pub async fn index_file_chunks(
         &self,
         file_id: i64,
         fingerprint: &str,
         chunks: &[TextChunk],
     ) -> Result<(), StorageError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        sqlx::query("DELETE FROM chunks WHERE file_id = ?")
-            .bind(file_id)
-            .execute(&mut *tx)
+        self.index_file_chunks_with_vectors(file_id, fingerprint, chunks, None, None)
             .await
-            .map_err(db_err)?;
-        for c in chunks {
-            sqlx::query(
-                "INSERT INTO chunks (file_id, chapter_title, location, chunk_index, content)
-                 VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind(file_id)
-            .bind(c.chapter_title.as_deref())
-            .bind(&c.location)
-            .bind(c.chunk_index)
-            .bind(&c.content)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        }
-        sqlx::query(
-            "INSERT INTO chunk_index_state (file_id, fingerprint, chunk_count, indexed_at)
-             VALUES (?, ?, ?, datetime('now'))
-             ON CONFLICT (file_id) DO UPDATE SET fingerprint = excluded.fingerprint,
-                chunk_count = excluded.chunk_count, indexed_at = excluded.indexed_at",
-        )
-        .bind(file_id)
-        .bind(fingerprint)
-        .bind(chunks.len() as i64)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(())
     }
 
     /// Stored index fingerprint for one file (`None` = never indexed).
@@ -110,7 +80,7 @@ impl Db {
             .map_err(db_err)?;
 
         let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT b.uuid AS book_uuid, b.title AS book_title, bf.id AS file_id,
+            "SELECT c.id AS chunk_id, b.uuid AS book_uuid, b.title AS book_title, bf.id AS file_id,
                      bf.uuid AS file_uuid, c.chapter_title AS chapter_title,
                      c.location AS location,
                      snippet(chunks_fts, 0, '<b>', '</b>', ' … ', 24) AS snippet,

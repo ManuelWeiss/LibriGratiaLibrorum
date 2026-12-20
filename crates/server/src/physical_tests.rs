@@ -21,6 +21,7 @@ async fn run_move_job(db: &lgl_storage::Db, data_dir: &std::path::Path) {
     let handler = ServerHandler {
         db: db.clone(),
         data_dir: data_dir.to_path_buf(),
+        embedder: None,
     };
     let worker = Worker::new(db.clone(), vec!["move_files".to_string()], 60, handler);
     worker.run_until_idle().await.unwrap();

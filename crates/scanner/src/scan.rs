@@ -208,18 +208,20 @@ async fn run_scan(
         generation,
     )
     .await?;
-    // Full-text hook (Phase A): synchronous AFTER the scan commit
-    // transaction (the scanner context has no background executor;
-    // indexing inside the commit tx would bloat it and roll back the
-    // scan on an index failure). Only EPUB is indexed; MOBI/AZW3 are
-    // explicitly NOT indexed (no error, no stub). Failures warn with
-    // the file id only (never book text) and never fail the scan.
+    // Full-text hook (Phase A semantics, Phase B vectors when configured):
+    // synchronous AFTER the scan commit transaction (the scanner context
+    // has no background executor; indexing inside the commit tx would
+    // bloat it and roll back the scan on an index failure). Only EPUB is
+    // indexed; MOBI/AZW3 are explicitly NOT indexed (no error, no stub).
+    // Failures warn with the file id only (never book text) and never
+    // fail the scan.
     index_collection(coll.id, db, fs, opts, &mut rep).await;
     Ok(rep)
 }
 
 /// Index present EPUB files whose stored fingerprint differs from
-/// `chunk_index_state`. Failures warn (file id only) and are swallowed.
+/// `chunk_index_state` (or whose embedding identity differs from the
+/// configured provider's). Failures warn (file id only) and are swallowed.
 async fn index_collection(
     collection_id: i64,
     db: &Db,
@@ -240,8 +242,22 @@ async fn index_collection(
         .into_iter()
         .filter(|r| r.format == "epub" && r.status == "present")
     {
-        let state = db.chunk_state_fingerprint(row.id).await.unwrap_or_default();
-        if state.as_deref() == Some(row.fingerprint.as_str()) {
+        let identity = opts.embedder.as_ref().map(|e| e.embedding_identity());
+        let state = db.chunk_state(row.id).await.unwrap_or_default();
+        let fp_matches = state
+            .as_ref()
+            .and_then(|s| s.fingerprint.clone())
+            .as_deref()
+            == Some(row.fingerprint.as_str());
+        let id_matches = match (
+            &identity,
+            state.as_ref().and_then(|s| s.embedding_identity.clone()),
+        ) {
+            (None, _) => true,
+            (Some(want), Some(got)) => want == &got,
+            (Some(_), None) => false,
+        };
+        if fp_matches && id_matches {
             continue;
         }
         let rel = RelativePath {
@@ -273,8 +289,43 @@ async fn index_collection(
                 content: c.content,
             })
             .collect();
+        // Embed BEFORE the storage transaction (chunks + vectors land in
+        // one tx inside index_file_chunks_with_vectors). Inference or
+        // model-not-downloaded failures warn and fall back to text-only
+        // indexing (vectors absent, NULL identity, retried next scan).
+        let embeddings: Option<Vec<Vec<f32>>> = match (&opts.embedder, chunks.is_empty()) {
+            (Some(p), false) => {
+                let contents: Vec<String> = chunks.iter().map(|c| c.content.clone()).collect();
+                match p.embed_documents(&contents).await {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        rep.warnings.push(format!(
+                            "embedding failed for file {}: {e} (text-only index kept)",
+                            row.id
+                        ));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        let identity_ref = identity.as_deref();
+        let embeddings_ref = embeddings.as_deref();
+        // On embedding failure the identity must land as NULL (not the
+        // configured one) so the next scan retries the vectors instead
+        // of treating this text-only pass as complete.
+        let (embeddings_ref, identity_ref) = match embeddings {
+            Some(_) => (embeddings_ref, identity_ref),
+            None => (None, None),
+        };
         if let Err(e) = db
-            .index_file_chunks(row.id, &row.fingerprint, &chunks)
+            .index_file_chunks_with_vectors(
+                row.id,
+                &row.fingerprint,
+                &chunks,
+                embeddings_ref,
+                identity_ref,
+            )
             .await
         {
             rep.warnings
