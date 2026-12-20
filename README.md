@@ -9,43 +9,132 @@ static binary with an embedded web UI.
 
 ## Quick start
 
-Prerequisites: Rust toolchain (stable), Node 26+ (LTS, frontend build only).
+Prerequisites: Rust toolchain (stable), Node (for the frontend build; the
+Docker image uses Node 26), Docker (optional, for the compose variant).
 
 ```sh
 git clone https://github.com/ManuelWeiss/LibriGratiaLibrorum.git
 cd LibriGratiaLibrorum
-cd frontend && npm ci && npm run build && cd ..  # real SPA; skip for the placeholder page
-cargo build --release
-export LGL_DATA_DIR=~/.lgl-data
-./target/release/lgl --data-dir $LGL_DATA_DIR user add <name> --admin --password-stdin
-./target/release/lgl --data-dir $LGL_DATA_DIR collection-add /path/to/ebooks --name main --mode readonly
-./target/release/lgl --data-dir $LGL_DATA_DIR scan main
-LGL_BIND_ADDR=127.0.0.1:8080 ./target/release/lgl-server
+cd frontend && npm ci && npm run build && cd ..
+cargo build --release -p lgl-server -p lgl-cli
 ```
 
-Open `http://127.0.0.1:8080` and log in as the user just created.
-There is no default username/password — the first admin is created
-with `lgl user add` above (`--password-stdin` reads the password
-without echoing it into shell history; omit `--admin` for a regular
-user). Point `--mode readonly` (the default) at an existing library:
-the server never writes into readonly collections.
+The Rust binary embeds `frontend/dist/` at compile time (`rust-embed`),
+so the frontend build must run BEFORE `cargo build` — rebuild the Rust
+binaries after any frontend change, or the server keeps serving the old
+bundle (a clean checkout without `dist/` embeds only a placeholder page).
+
+`lgl` is the admin CLI, `lgl-server` the server. Both land in
+`target/release/`.
+
+Config — copy the example and set at least `bind_addr` and `data_dir`
+(loopback `127.0.0.1:8080` and `./data` by default; `LGL_BIND_ADDR` /
+`LGL_DATA_DIR` env vars override the file):
+
+```sh
+cp config.example.toml config.toml
+./target/release/lgl-server --config config.toml --check-config
+```
+
+`--check-config` validates and exits (also what the Docker entrypoint runs).
+`uploads_collection` (commented in the example) names the managed collection
+that receives uploads + watched imports; leave it unset to use the first
+writable managed collection by name.
+
+First admin, then a collection, then a scan (`--password-stdin` reads the
+password without echoing it into shell history):
+
+```sh
+export LGL_DATA_DIR=~/.lgl-data
+echo "secret-password" | ./target/release/lgl user add <name> --admin --password-stdin
+./target/release/lgl collection-add /path/to/ebooks --name main --mode readonly
+./target/release/lgl scan main
+```
+
+There is no default username/password — the first admin is created with
+`lgl user add` above (omit `--admin` for a regular user). `--mode readonly`
+is the default and fits an existing library: the server never writes into
+readonly collections.
+
+Run and log in (same data dir as above):
+
+```sh
+LGL_BIND_ADDR=127.0.0.1:8080 LGL_DATA_DIR=~/.lgl-data ./target/release/lgl-server
+```
+
+Open `http://127.0.0.1:8080` and log in as the user just created. The
+server reads an optional `--config config.toml` (see above); with no
+config it serves on `127.0.0.1:8080` with the data dir from `LGL_DATA_DIR`
+or `./data`.
 
 With Docker Compose (see `docker-compose.example.yml` and
 `docs/deployment.md`):
 
 ```sh
-cp config.example.toml config.toml  # adjust as needed
+cp config.example.toml config.toml
+cp docker-compose.example.yml docker-compose.yml  # adapt the collection path in it
 docker compose up -d --build
-# Create the first admin inside the container's /data:
 echo "secret-password" | docker compose run --rm --entrypoint lgl lgl \
   --data-dir /data user add <name> --admin --password-stdin
-# Then register + scan a mounted collection the same way:
 docker compose run --rm --entrypoint lgl lgl --data-dir /data \
   collection-add /collections/main --name main --mode readonly
 docker compose run --rm --entrypoint lgl lgl --data-dir /data scan main
 ```
 
-Then open the published port and log in as the created user.
+Then open the published port (`8080`) and log in as the created user.
+
+### Optional: semantic embeddings
+
+Off by default (full-text search then behaves exactly as Phase A). To
+enable semantic/hybrid search, the binaries must be rebuilt with the
+feature flag at BUILD time (the flag lives on the `lgl-embed` crate —
+a bare `--features fastembed` does not resolve on the binary crates):
+
+```sh
+cargo build --release -p lgl-server -p lgl-cli --features lgl-embed/fastembed
+```
+
+Then set in `config.toml`:
+
+```toml
+[embeddings]
+enabled = true
+model = "nomic-embed-text-v1.5-quantized"  # int8, ~137 MB; default fp32 is ~547 MB
+dims = 512                                  # Matryoshka width, 64..=768
+```
+
+Model weights download on first use into `<data_dir>/fastembed_cache`
+(first run needs network; init is lazy, the server never downloads at
+startup). Rebuild the chunk index with vectors via
+`lgl index --embed-model <model>` (indexed at scan time too, when
+embeddings are enabled). Search itself is `GET /api/v1/search/text` with
+`mode=fulltext|semantic|hybrid` (defaults to hybrid when vectors exist,
+else fulltext; degrades to fulltext when embeddings are off). There is no
+UI page for it yet — it is API + `lgl index` CLI only (`lgl search` is
+the metadata CLI, not this endpoint).
+
+### Development
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cd frontend && npm run build
+```
+
+Playwright e2e: build the frontend and the Rust binaries first, then run
+the specs (or just `npm --prefix frontend run test:e2e`, which does all
+three — `npm run build` + `cargo build -p lgl-server -p lgl-cli` +
+`npx playwright test`):
+
+```sh
+cargo build -p lgl-server -p lgl-cli
+cd frontend && npx playwright test
+```
+
+CI (`.github/workflows/ci.yml`) runs fmt, clippy, build+test, cargo-audit,
+cargo-deny, and the OpenAPI drift check. It does not run the Playwright
+e2e suite.
 
 Highlights of the design:
 
@@ -83,11 +172,16 @@ bytes), and the contract suite validates the document against the OpenAPI
 
 ## Status
 
-Planning / Phase 0. See [`docs/implementation-plan.md`](docs/implementation-plan.md)
-for the merged design (Draft v2 + critical security review), the phased
-roadmap, crate choices, and the security/consistency models that gate
-implementation.
+Shipped well past planning: Phases 0–2 complete, Phase 3 substantially
+complete with Phase 4 features landed, plus UI Phases 0–6 (dropdowns,
+upload UI + progress, menu keyboard) and full-text search Phases A+B
+(FTS5 body search + semantic/hybrid behind the API above). The living
+document is [`docs/STATUS.md`](docs/STATUS.md), which carries the dated
+current status at the top and the full slice log below it.
 
 ## License
 
-To be decided by the project owner.
+Dual-licensed under the MIT License and the Apache License 2.0 —
+see [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE)
+(`Cargo.toml`: `license = "MIT OR Apache-2.0"`). Copyright (c) 2026
+Manuel Weiss.
