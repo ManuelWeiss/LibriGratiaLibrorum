@@ -18,7 +18,7 @@ import { renderMissing } from "./views/missing.js";
 import { renderReader } from "./views/reader.js";
 import { renderShelfDetail, renderShelves } from "./views/shelves.js";
 import { renderUsers } from "./views/users.js";
-import { clear, errorBanner, h, loading } from "./ui.js";
+import { clear, errorBanner, h, loading, wireMenu, type MenuDisclosure } from "./ui.js";
 import "./tokens.css";
 import "./style.css";
 
@@ -92,11 +92,16 @@ function isAuthed(): boolean {
   return auth.current.status === "authenticated";
 }
 
-// Disclosure helper for the shell's toggle panels (mobile nav
-// panel, user menu, nav-group dropdowns): button click toggles,
+// Disclosure helper for the shell's toggle panels. The mobile
+// nav panel is a plain disclosure (button click toggles,
 // click-outside closes, Escape closes with focus returned to the
-// button. Document listeners are tied to an AbortController so
-// each shell render can dispose the previous shell's listeners.
+// button) and uses this helper. The three real menus (nav-group
+// dropdowns, user menu) are WAI-ARIA menus and use the shared
+// ui.ts `wireMenu`, which adds the menu keyboard model (arrows /
+// Home / End / Tab) on top of the same click / click-outside /
+// Escape behavior — no second copy of that logic lives here.
+// Document listeners are tied to an AbortController so each shell
+// render can dispose the previous shell's listeners.
 //
 // `options.isInside` scopes click-outside to THIS disclosure
 // only: the previous blanket `.main-nav` exemption meant a click
@@ -221,7 +226,7 @@ function renderShell(root: HTMLElement): HTMLElement {
   // per-dropdown isInside exemption below scopes click-outside
   // to each dropdown's own wrapper, so a click on a sibling
   // group also closes the open one.
-  const navDisclosures: Disclosure[] = [];
+  const navDisclosures: MenuDisclosure[] = [];
   for (const group of NAV_GROUPS) {
     // The Admin group (Users, Jobs) renders only for admins.
     if (group.label === "Admin" && user.role !== "admin") continue;
@@ -251,19 +256,25 @@ function renderShell(root: HTMLElement): HTMLElement {
       a.href = href;
       a.textContent = label;
       a.dataset.route = "";
+      // role="menuitem" overrides the implicit link role, so
+      // Playwright locates these as menuitem (nav-shell spec);
+      // the element stays an <a href> so Enter still fires the
+      // document-level route interception (e2e-verified).
+      a.setAttribute("role", "menuitem");
       if (isCurrent([label, href])) a.setAttribute("aria-current", "page");
       panel.append(a);
     }
     const section = h("div", { class: "nav-dropdown" }, groupBtn, panel);
     nav.append(section);
-    const disclosure = wireDisclosure(
+    const disclosure = wireMenu(
       groupBtn,
+      panel,
       (open) => {
         if (open) panel.removeAttribute("hidden");
         else panel.setAttribute("hidden", "");
       },
-      signal,
       {
+        signal,
         isInside: (target) => section.contains(target),
         onOpen: () => {
           for (const other of navDisclosures) other.close(false);
@@ -308,7 +319,7 @@ function renderShell(root: HTMLElement): HTMLElement {
     },
     buttonLabel,
   );
-  const logoutBtn = h("button", { type: "button", class: "btn" }, "Log out");
+  const logoutBtn = h("button", { type: "button", class: "btn", role: "menuitem" }, "Log out");
   logoutBtn.addEventListener("click", () => {
     void (async () => {
       await auth.logout(api);
@@ -323,14 +334,14 @@ function renderShell(root: HTMLElement): HTMLElement {
     logoutBtn,
   );
   const userMenu = h("div", { class: "user-menu" }, userBtn, menuPanel);
-  wireDisclosure(
+  wireMenu(
     userBtn,
+    menuPanel,
     (open) => {
       if (open) menuPanel.removeAttribute("hidden");
       else menuPanel.setAttribute("hidden", "");
     },
-    signal,
-    { isInside: (target) => target.closest(".user-menu-panel") !== null },
+    { signal, isInside: (target) => target.closest(".user-menu-panel") !== null },
   );
   const userArea = h("div", { class: "user-area" }, userMenu);
   header.append(userArea);
