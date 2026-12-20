@@ -83,9 +83,10 @@ max_upload_bytes = 524288000
 # (no API provider, ever) and GET /api/v1/search/text gains
 # semantic + hybrid (Reciprocal Rank Fusion) modes. Model weights
 # download on first use into <data_dir>/fastembed_cache (first run
-# needs network); the binary must have been built with
-# `--features fastembed` (otherwise embeddings are unavailable and
-# search degrades to fulltext with a warning). Init is lazy: the
+# needs network); the binaries must have been built with
+# `cargo build --release -p lgl-server -p lgl-cli --features lgl-embed/fastembed`
+# (otherwise embeddings are unavailable and search degrades to
+# fulltext with a warning). Init is lazy: the
 # server never blocks or downloads at startup.
 # Env overrides: LGL_EMBEDDINGS_ENABLED, LGL_EMBED_MODEL,
 # LGL_EMBED_DIMS.
