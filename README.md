@@ -109,9 +109,10 @@ startup). Rebuild the chunk index with vectors via
 `lgl index --embed-model <model>` (indexed at scan time too, when
 embeddings are enabled). Search itself is `GET /api/v1/search/text` with
 `mode=fulltext|semantic|hybrid` (defaults to hybrid when vectors exist,
-else fulltext; degrades to fulltext when embeddings are off). There is no
-UI page for it yet — it is API + `lgl index` CLI only (`lgl search` is
-the metadata CLI, not this endpoint).
+else fulltext; degrades to fulltext when embeddings are off). The SPA
+Search page at `/search` (Browse dropdown, third item) consumes
+`GET /api/v1/search/text` with a Full-text/Semantic/Hybrid mode selector.
+`lgl search` remains the metadata CLI, not this endpoint.
 
 ### Development
 
