@@ -16,6 +16,7 @@ import { renderLibrary } from "./views/library.js";
 import { renderLogin } from "./views/login.js";
 import { renderMissing } from "./views/missing.js";
 import { renderReader } from "./views/reader.js";
+import { renderSearch } from "./views/search.js";
 import { renderShelfDetail, renderShelves } from "./views/shelves.js";
 import { renderUsers } from "./views/users.js";
 import { clear, errorBanner, h, loading, wireMenu, type MenuDisclosure } from "./ui.js";
@@ -26,6 +27,7 @@ const router = new Router([
   { name: "login", pattern: "/login" },
   { name: "library", pattern: "/" },
   { name: "library", pattern: "/books" },
+  { name: "search", pattern: "/search" },
   { name: "book", pattern: "/books/:uuid" },
   { name: "reader", pattern: "/reader/:uuid" },
   { name: "collections", pattern: "/collections" },
@@ -75,7 +77,7 @@ interface NavGroup {
 // Admin group is admin-only (me.role); the server re-checks
 // authorization on every route regardless of these nav links.
 const NAV_GROUPS: NavGroup[] = [
-  { label: "Browse", items: [["Library", "/"], ["Shelves", "/shelves"]] },
+  { label: "Browse", items: [["Library", "/"], ["Shelves", "/shelves"], ["Search", "/search"]] },
   {
     label: "Organize",
     items: [
@@ -380,6 +382,9 @@ async function renderRoute(root: HTMLElement): Promise<void> {
     switch (match.name) {
       case "library":
         await renderLibrary(host, ctx);
+        break;
+      case "search":
+        await renderSearch(host, ctx);
         break;
       case "book":
         await renderBook(host, ctx);

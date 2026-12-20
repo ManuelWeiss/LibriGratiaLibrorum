@@ -218,7 +218,7 @@ session timestamps; absolute time as the title attribute.
   library grid is the only surface that benefits from 1280px, and only with
   5+ columns; keep 1100px until that is proven.
 - **Topbar:** 56px, sticky, one row: brand → dropdown nav → user menu.
-  Nav is three dropdowns, not flat links: **Browse** (Library, Shelves),
+  Nav is three dropdowns, not flat links: **Browse** (Library, Shelves, Search),
   **Organize** (Collections, Missing, Duplicates, Suggestions), **Admin**
   (Users, Jobs; admin only). Each group is a button opening its links as
   an overlay menu; the group containing the current page is marked

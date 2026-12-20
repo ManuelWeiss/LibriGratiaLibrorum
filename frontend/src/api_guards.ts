@@ -37,6 +37,9 @@ import type {
   SuggestionDto,
   SuggestionRefreshResponse,
   SuggestionsResponse,
+  TextSearchHitDto,
+  TextSearchMode,
+  TextSearchResponse,
   UploadResponse,
 } from "./api_dto.js";
 import {
@@ -414,6 +417,41 @@ function isAdminUserDto(value: unknown): value is AdminUserDto {
   );
 }
 
+function isTextSearchMode(value: unknown): value is TextSearchMode {
+  return value === "fulltext" || value === "semantic" || value === "hybrid";
+}
+
+function isTextSearchHitDto(value: unknown): value is TextSearchHitDto {
+  return (
+    isRecord(value) &&
+    isString(value["book_uuid"]) &&
+    isString(value["book_title"]) &&
+    isNumber(value["file_id"]) &&
+    isString(value["file_uuid"]) &&
+    isNullableString(value["chapter_title"]) &&
+    isNullableString(value["location"]) &&
+    isString(value["snippet"]) &&
+    isNumber(value["rank"]) &&
+    isNullableNumber(value["fts_rank"]) &&
+    isNullableNumber(value["vec_score"])
+  );
+}
+
+function isTextSearchResponse(value: unknown): value is TextSearchResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["items"]) &&
+    value["items"].every(isTextSearchHitDto) &&
+    isNumber(value["total"]) &&
+    isNumber(value["limit"]) &&
+    isNumber(value["offset"]) &&
+    // `mode` is the EFFECTIVE mode and a required field on every
+    // success path (search_text.rs reports it always); a missing
+    // or unexpected value fails closed, never a guessed mode.
+    isTextSearchMode(value["mode"])
+  );
+}
+
 /** Guard registry: path → validator, shared with the client. */
 export const guards = {
   isCurrentUser,
@@ -440,4 +478,5 @@ export const guards = {
   isJobDto,
   isReaderConfigDto,
   isUploadResponse,
+  isTextSearchResponse,
 };
