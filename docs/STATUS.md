@@ -3256,3 +3256,73 @@ only — byte-level progress would need an XHR/upload-progress
 transport change), and a destination-collection picker if
 `uploads_collection` is ever unset in deployments where the
 "first writable by name" default is surprising.
+
+## Upload progress (landed, `opencode/upload-progress`)
+
+Frontend-only: byte-level per-file progress for the Upload
+dialog. `uploadBook` (and only it) moved from fetch to
+`XMLHttpRequest` (`xhr.upload.onprogress` → `loaded/total`,
+`withCredentials` for the same-origin session cookie, no
+`Content-Type` so the browser keeps the multipart boundary,
+`xhr.timeout` never set). XHR was chosen over fetch
+`ReadableStream` upload streaming (`duplex: "half"`):
+browser/TS support for the latter is incomplete, while XHR
+progress works in every modern browser. `requestJson` is
+untouched; error semantics are preserved exactly (401 →
+`UnauthorizedError` + `onUnauthorized` before the body is
+read, problem+json → `ApiProblemError` title/detail,
+network error → `ApiProblemError(0, "network_error", …)`,
+`isUploadResponse` guard at the boundary, no timeout) —
+the only new outcome is caller abort → `UploadCancelledError`.
+The dialog reuses the `ui.ts` progress-bar helper (now with
+an optional caller label and a `null` indeterminate mode:
+no `aria-valuenow`, animated fill, never `NaN%`) showing
+percent + "x of y" (`formatSize`) per file; on complete the
+bar hits 100% then the existing imported/already-in-library
+line, on failure/cancel the bar is removed for the
+failed/cancelled line. A "Cancel upload" button aborts the
+in-flight XHR; that file reports "cancelled" (not "failed")
+and the queue STOPS (remaining files not attempted), dialog
+open, focus to the file input. Close/Escape while busy now
+also abort (previously ignored) since Close is no longer
+disabled mid-upload. Limitation: no unmount hook (Library
+teardown clears the host), so navigating away mid-upload
+cannot abort the current file — it finishes against
+detached DOM and the next file is not started.
+
+### Verification
+
+- `npm run build` (tsc + vite) green (node v22.24.0 on this
+  box, not v26 — reported, not worked around); `cargo
+  fmt --check` clean; `jscpd crates frontend/src` 2.94%
+  (exit 0). No Rust files touched, so `cargo clippy/test`
+  were out of scope for this slice (the server binary was
+  rebuilt only to embed the new bundle for e2e).
+- Playwright `upload.spec.ts` 11/11: the 6 pre-existing
+  tests pass unmodified (diff is additions-only in the
+  spec), plus 5 new: CDP-throttled real upload shows an
+  intermediate percent and records 100% before "imported"
+  (MutationObserver order log — polling can miss the
+  transient 100%; Playwright route interception was probed
+  and rejected for progress because intercepted bodies
+  never fire `xhr.upload` progress), cancel mid-upload →
+  "cancelled" + queue stopped + dialog open/focus, and 3
+  stubbed error-parity tests (problem detail verbatim,
+  network abort → "could not reach the server", 401 →
+  /login via the hook).
+- Full suite: 75/76 in two runs (one pre-existing flake:
+  `book-detail-phase3` "route already handled" — fails
+  intermittently on the stashed clean tree too, passes in
+  isolation; sibling suite running in parallel on the same
+  box). All upload tests green in every run.
+- File-size notes: `upload.ts` 292, `api_client.ts` 617
+  (XHR transport + `Api` surface, split by area as before).
+  Note: a bare `git stash pop` during the clean-tree check
+  popped a sibling worktree's stash (shared stack);
+  recovered as the "RECOVERY menu-keyboard WIP" stash
+  entry + `/tmp/menu-keyboard-wip-RECOVERY.patch` — no
+  stash use remains in this branch.
+
+Next slice: a destination-collection picker if
+`uploads_collection` is ever unset in deployments where the
+"first writable by name" default is surprising.

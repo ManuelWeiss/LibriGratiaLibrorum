@@ -27,6 +27,20 @@ export class ApiShapeError extends Error {
   }
 }
 
+/**
+ * The in-flight upload was aborted by the caller (Cancel button,
+ * dialog close, or navigation teardown). Distinct from a failure:
+ * the server never saw (or never finished seeing) this file, so
+ * the upload view reports "cancelled", not "failed", and the
+ * queue stops instead of continuing.
+ */
+export class UploadCancelledError extends Error {
+  override readonly name = "UploadCancelledError";
+  constructor() {
+    super("upload cancelled");
+  }
+}
+
 export interface ProblemDetails {
   type: string;
   title: string;
