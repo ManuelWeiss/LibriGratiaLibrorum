@@ -24,3 +24,27 @@ error; `allow_basic_over_http_lan` with `https_enforced=true` is an error;
 an error.
 
 Validate without starting: `lgl-server --config config.toml --check-config`.
+
+## Semantic embeddings (`[embeddings]`, Phase B)
+
+Local embeddings are opt-in. The `[embeddings]` table (`enabled`,
+`model`, `dims`) plus the `LGL_EMBEDDINGS_ENABLED` / `LGL_EMBED_MODEL` /
+`LGL_EMBED_DIMS` env overrides control them. With embeddings off,
+`/api/v1/search/text` behaves exactly as Phase A (FTS only).
+
+When `enabled = true`, scanned and `lgl index`ed chunks are embedded
+locally with nomic-embed-text-v1.5 via fastembed (local inference only;
+there are no API embedding providers). The server binary must have been
+built with `--features fastembed`; without it, the server still starts
+and search degrades to FTS with a startup warning.
+
+- Model weights download on first use into `<data_dir>/fastembed_cache`
+  (first run needs network). Initialization is lazy, so server startup
+  never blocks or downloads anything.
+- `model` is `nomic-embed-text-v1.5` (fp32, ~547 MB) or
+  `nomic-embed-text-v1.5-quantized` (int8, ~137 MB).
+- `dims` is the Matryoshka width (64..=768, default 512), applied as
+  truncate + L2-renormalize per the model's documented convention
+  (`search_document: ` / `search_query: ` prefixes are applied to
+  documents/queries). Changing `model` or `dims` re-embeds on the next
+  scan/`lgl index` (the stored identity invalidates).

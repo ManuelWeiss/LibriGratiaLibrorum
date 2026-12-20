@@ -161,10 +161,13 @@ pub(crate) fn read_password_stdin() -> anyhow::Result<String> {
 /// Backfill the full-text chunk index (Phase A): walk present EPUB files
 /// and index them, skipping unchanged fingerprints. Idempotent and
 /// resumable via `chunk_index_state`. MOBI/AZW3 are explicitly NOT
-/// indexed (skipped silently, counted separately nowhere).
+/// indexed (skipped silently, counted separately nowhere). With an
+/// embedder, chunks are semantically embedded too (Phase B) and a changed
+/// embedding identity re-embeds even when the fingerprint matches.
 pub(crate) async fn index_cmd(
     db: &Db,
     collection: &Option<String>,
+    embedder: Option<&dyn lgl_embed::EmbeddingProvider>,
 ) -> anyhow::Result<(usize, usize, usize)> {
     use lgl_formats::{ParseLimits, chunk_sections, extract_epub_text};
     let colls = match collection {
@@ -172,19 +175,28 @@ pub(crate) async fn index_cmd(
         None => db.list_collections().await?,
     };
     let limits = ParseLimits::default();
+    let identity = embedder.map(|e| e.embedding_identity());
     let (mut indexed, mut skipped, mut failed) = (0usize, 0usize, 0usize);
     for coll in &colls {
         for row in db.list_files_by_collection(coll.id).await? {
             if row.format != "epub" || row.status != "present" {
                 continue;
             }
-            if db
-                .chunk_state_fingerprint(row.id)
-                .await
-                .unwrap_or_default()
+            let state = db.chunk_state(row.id).await?;
+            let fp_ok = state
+                .as_ref()
+                .and_then(|s| s.fingerprint.clone())
                 .as_deref()
-                == Some(row.fingerprint.as_str())
-            {
+                == Some(row.fingerprint.as_str());
+            let id_ok = match (
+                &identity,
+                state.as_ref().and_then(|s| s.embedding_identity.clone()),
+            ) {
+                (None, _) => true,
+                (Some(want), Some(got)) => want == &got,
+                (Some(_), None) => false,
+            };
+            if fp_ok && id_ok {
                 skipped += 1;
                 continue;
             }
@@ -214,8 +226,37 @@ pub(crate) async fn index_cmd(
                     content: c.content,
                 })
                 .collect();
-            db.index_file_chunks(row.id, &row.fingerprint, &chunks)
-                .await?;
+            // Embed before the (single) storage transaction; failures
+            // warn (file id only) and fall back to text-only indexing,
+            // exactly like the scanner hook.
+            let embeddings: Option<Vec<Vec<f32>>> = match (embedder, chunks.is_empty()) {
+                (Some(p), false) => {
+                    let contents: Vec<String> = chunks.iter().map(|c| c.content.clone()).collect();
+                    match p.embed_documents(&contents).await {
+                        Ok(v) => Some(v),
+                        Err(e) => {
+                            println!(
+                                "warning: embedding failed for file {}: {e} (text-only index kept)",
+                                row.id
+                            );
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let (embeddings_ref, identity_ref) = match &embeddings {
+                Some(v) => (Some(v.as_slice()), identity.as_deref()),
+                None => (None, None),
+            };
+            db.index_file_chunks_with_vectors(
+                row.id,
+                &row.fingerprint,
+                &chunks,
+                embeddings_ref,
+                identity_ref,
+            )
+            .await?;
             indexed += 1;
         }
     }

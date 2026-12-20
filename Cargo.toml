@@ -11,6 +11,7 @@ members = [
     "crates/server",
     "crates/cli",
     "crates/calibre",
+    "crates/embed",
 ]
 resolver = "2"
 
@@ -43,6 +44,7 @@ infer = "0.22"
 unicode-normalization = "0.1"
 ignore = "0.4"
 sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "macros", "migrate", "derive"] }
+async-trait = "0.1"
 tempfile = "3"
 proptest = "1"
 axum = { version = "0.8", features = ["multipart"] }
@@ -64,6 +66,15 @@ rcgen = "0.14"
 # `#/components/schemas/...` pointers, so no HTTP/file retrieval is
 # needed (validators are built `.offline()` in tests).
 jsonschema = { version = "0.65", default-features = false }
+# Local embedding inference (Phase B full-text search). Deliberately NOT a
+# default feature of `lgl-embed`: the default (rustls) feature set below
+# downloads prebuilt ONNX Runtime binaries at build time, which would break
+# the repo's documented offline contract-test workflow
+# (`cargo test --offline` after `cargo fetch`). Build with
+# `--features fastembed` to enable the real model; tests and default
+# builds use the deterministic `MockProvider` only. rustls is used in
+# preference to native TLS so no OpenSSL toolchain is needed.
+fastembed = { version = "8", default-features = false, features = ["onnx", "hf-hub-rustls-tls", "ort-download-binaries-rustls-tls"] }
 
 argon2 = "0.6"
 password-hash = "0.6"
@@ -82,6 +93,7 @@ lgl-auth = { version = "0.1.0", path = "crates/auth" }
 lgl-jobs = { version = "0.1.0", path = "crates/jobs" }
 lgl-calibre = { version = "0.1.0", path = "crates/calibre" }
 lgl-api = { version = "0.1.0", path = "crates/api" }
+lgl-embed = { version = "0.1.0", path = "crates/embed" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

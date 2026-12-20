@@ -23,10 +23,12 @@ lgl-scanner.workspace = true
 lgl-auth.workspace = true
 lgl-jobs.workspace = true
 lgl-calibre.workspace = true
+lgl-embed.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 sqlx.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

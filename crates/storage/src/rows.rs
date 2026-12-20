@@ -532,6 +532,7 @@ pub struct TextChunk {
 /// treat every other byte as literal text).
 #[derive(Debug, Clone, FromRow)]
 pub struct TextHit {
+    pub chunk_id: i64,
     pub book_uuid: String,
     pub book_title: String,
     pub file_id: i64,
@@ -540,6 +541,62 @@ pub struct TextHit {
     pub location: Option<String>,
     pub snippet: String,
     pub rank: f64,
+}
+
+/// Full text row search result (Phase B): Phase A-shaped metadata plus
+/// per-source scores and the fused score. `fts_rank` is the BM25 value
+/// (lower = better) when the chunk matched FTS; `vec_score` is the cosine
+/// (higher = closer) when it ranked by vector; `fused_score` is the value
+/// in the `rank` field of the API response for the active mode (BM25 for
+/// `fulltext`, cosine for `semantic`, RRF for `hybrid`). When embeddings
+/// are disabled `vec_score` is always `None`.
+#[derive(Debug, Clone, FromRow)]
+pub struct TextSearchHit {
+    pub chunk_id: i64,
+    pub book_uuid: String,
+    pub book_title: String,
+    pub file_id: i64,
+    pub file_uuid: String,
+    pub chapter_title: Option<String>,
+    pub location: Option<String>,
+    pub snippet: String,
+    pub fts_rank: Option<f64>,
+    pub vec_score: Option<f64>,
+    pub fused_score: f64,
+}
+
+/// Search mode requested on (and reported back by) `GET /api/v1/search/text`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextSearchMode {
+    Fulltext,
+    Semantic,
+    Hybrid,
+}
+
+impl TextSearchMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TextSearchMode::Fulltext => "fulltext",
+            TextSearchMode::Semantic => "semantic",
+            TextSearchMode::Hybrid => "hybrid",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "fulltext" => Some(Self::Fulltext),
+            "semantic" => Some(Self::Semantic),
+            "hybrid" => Some(Self::Hybrid),
+            _ => None,
+        }
+    }
+}
+
+/// Index state of one file: text fingerprint + embedding identity.
+#[derive(Debug, Clone)]
+pub struct ChunkIndexState {
+    pub fingerprint: Option<String>,
+    pub embedding_identity: Option<String>,
 }
 #[derive(Debug, Clone, FromRow)]
 pub struct UserRow {

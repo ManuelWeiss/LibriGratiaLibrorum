@@ -1933,7 +1933,7 @@
         "type": "object"
       },
       "TextSearchHitDto": {
-        "description": "One full-text hit. Snippet contract: the ONLY markup in `snippet` is\nthe FTS5 `<b>` highlight; everything else is stored book content\n(data, never markup). The frontend must sanitize and render every\nother byte as literal text.",
+        "description": "One full-text hit. Snippet contract: the ONLY markup in `snippet` is\nthe FTS5 `<b>` highlight (fulltext hits, and hybrid hits that matched\nFTS); semantic-only hits carry a plain content excerpt with no markup.\nEverything else is stored book content (data, never markup). The\nfrontend must sanitize and render every other byte as literal text.",
         "properties": {
           "book_title": {
             "type": "string"
@@ -1954,6 +1954,14 @@
           "file_uuid": {
             "type": "string"
           },
+          "fts_rank": {
+            "description": "BM25 of this hit when it matched FTS (`None` for semantic-only hits).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "location": {
             "type": [
               "string",
@@ -1961,11 +1969,20 @@
             ]
           },
           "rank": {
+            "description": "Mode-dependent rank value (same semantics as Phase A): BM25 for\n`fulltext` (lower = better), cosine for `semantic` (higher =\ncloser), RRF fusion score for `hybrid` (higher = better).",
             "format": "double",
             "type": "number"
           },
           "snippet": {
             "type": "string"
+          },
+          "vec_score": {
+            "description": "Cosine similarity when this hit ranked by vector (`None` when it\ndid not, e.g. fulltext mode or pure FTS hybrid hit).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1990,6 +2007,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "mode": {
+            "description": "The effective mode used (after embeddings-off degradation).",
+            "type": "string"
+          },
           "offset": {
             "format": "int64",
             "type": "integer"
@@ -2003,7 +2024,8 @@
           "items",
           "total",
           "limit",
-          "offset"
+          "offset",
+          "mode"
         ],
         "type": "object"
       },
@@ -4624,7 +4646,7 @@
     },
     "/api/v1/search/text": {
       "get": {
-        "description": "Full-text search over indexed EPUB body text (FTS5 chunks): only hits whose book has a present file in a collection the caller may read match. `q` is required and must be non-empty after trimming (else 400 `invalid_input`). Pagination is limit/offset like `/search`.",
+        "description": "Full-text search over indexed EPUB body text: only hits whose book has a present file in a collection the caller may read match. `q` is required and must be non-empty after trimming (else 400 `invalid_input`). Pagination is limit/offset like `/search`. `mode` is `fulltext` (FTS5 only), `semantic` (vectors only), or `hybrid` (Reciprocal Rank Fusion of both, k=60, top-40 per source); when absent it defaults to `hybrid` when semantic vectors are available and `fulltext` otherwise. Never an error when embeddings are off: the request degrades to `fulltext` and the response `mode` reports the effective mode.",
         "operationId": "search_text_endpoint",
         "parameters": [
           {
@@ -4632,6 +4654,15 @@
             "in": "query",
             "name": "q",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Search mode: fulltext | semantic | hybrid (default hybrid when vectors exist, else fulltext)",
+            "in": "query",
+            "name": "mode",
+            "required": false,
             "schema": {
               "type": "string"
             }
@@ -4676,7 +4707,7 @@
                 }
               }
             },
-            "description": "Missing/empty/oversized query"
+            "description": "Missing/empty/oversized query or unknown mode"
           },
           "401": {
             "content": {

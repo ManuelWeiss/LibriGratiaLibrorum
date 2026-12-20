@@ -72,6 +72,8 @@ mod watched;
 mod worker;
 
 #[cfg(test)]
+mod search_text_vec_tests;
+#[cfg(test)]
 mod test_build;
 #[cfg(test)]
 mod test_extra;
@@ -292,6 +294,33 @@ async fn main() -> anyhow::Result<()> {
 
     std::fs::create_dir_all(&cfg.data_dir)?;
     let db = lgl_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
+    // Local embeddings (Phase B; OFF by default). Construction never
+    // touches the network (lazy model init on first use); an
+    // unusable provider degrades to FTS-only with a warning, never an
+    // error — the server must always start.
+    let embedder: Option<std::sync::Arc<dyn lgl_embed::EmbeddingProvider>> = if cfg
+        .embeddings
+        .enabled
+    {
+        if !lgl_embed::FEATURE_ENABLED {
+            tracing::warn!(
+                "embeddings enabled but this binary was built without --features fastembed; FTS-only search"
+            );
+        }
+        match lgl_embed::FastEmbedProvider::new(
+            &cfg.embeddings.model,
+            cfg.embeddings.dims,
+            Some(cfg.data_dir.join("fastembed_cache")),
+        ) {
+            Ok(p) => Some(std::sync::Arc::new(p)),
+            Err(e) => {
+                tracing::warn!(error = %e, "embeddings disabled (provider rejected); FTS-only search");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let state = state::AppState::with_db_roots_and_basic(
         cfg.data_dir.clone(),
         db.clone(),
@@ -302,13 +331,19 @@ async fn main() -> anyhow::Result<()> {
     .with_sse_caps(cfg.sse_max_connections, cfg.sse_max_connections_per_user)
     .with_reader_base_url(cfg.reader_base_url.clone())
     .with_base_url(cfg.base_url.clone())
-    .with_upload_limits(cfg.max_upload_bytes, cfg.uploads_collection.clone());
+    .with_upload_limits(cfg.max_upload_bytes, cfg.uploads_collection.clone())
+    .with_embedder(embedder.clone());
     // Background worker (scan_collection + reindex + move_files). Spawned only
     // here, at real server startup — not in `AppState` construction,
     // so in-process test fixtures never run a claim loop against
     // their scratch DB. No graceful-shutdown wiring (see
     // `crate::worker`): the task runs until process exit.
-    let _worker = worker::spawn_worker(db.clone(), cfg.data_dir.clone(), cfg.outbox_retention_days);
+    let _worker = worker::spawn_worker(
+        db.clone(),
+        cfg.data_dir.clone(),
+        cfg.outbox_retention_days,
+        embedder.clone(),
+    );
     // Watched import folder (optional, off by default). Spawned
     // only here at real startup, like the worker — test fixtures
     // drive `watched::poll_once` directly. `None` when disabled.

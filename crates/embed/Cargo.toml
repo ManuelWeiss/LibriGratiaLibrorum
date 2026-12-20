@@ -1,0 +1,29 @@
+[package]
+name = "lgl-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local embedding providers for semantic full-text search (lgl-embed): trait, deterministic mock, fastembed (nomic-embed-text-v1.5) behind the `fastembed` feature. Local inference only, never an API provider."
+
+[features]
+default = []
+# Real model via fastembed + ONNX Runtime. Off by default: it downloads
+# ~100 MB of prebuilt onnxruntime binaries at build time, which would break
+# the repo's offline contract-test workflow. The model weights themselves
+# (~137-547 MB depending on quantization) download on first use.
+fastembed = ["dep:fastembed"]
+
+[dependencies]
+thiserror.workspace = true
+async-trait.workspace = true
+# CPU-bound inference; the trait is async so callers can await it, but the
+# concrete providers run synchronously (documented, tokio runtime not
+# required by this crate).
+fastembed = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true
