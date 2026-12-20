@@ -1,0 +1,18 @@
+# cargo-audit configuration (read by `cargo audit` from `./.cargo/audit.toml`;
+# a repo-root `audit.toml` is NOT read by cargo-audit).
+#
+# Ignored advisories — each entry needs a justification. Do not add entries
+# without one; prefer upgrading the affected crate.
+[advisories]
+ignore = [
+    # RUSTSEC-2025-0057: fxhash 0.2.1 is unmaintained (informational, no
+    # vulnerability; no fixed upgrade is available).
+    #   * Transitive only: fxhash <- ptr_hash <- tk-encode <- tokenizers <-
+    #     fastembed <- lgl-embed, inside the OPTIONAL `lgl-embed/fastembed`
+    #     feature tree. Default builds never link it.
+    #   * No maintained drop-in replacement at the same API: ptr_hash is
+    #     built on fxhash's API, and rustc-hash is not a drop-in for it.
+    # Revisit if fastembed ever becomes a default feature, or if
+    # tokenizers/ptr_hash migrate off fxhash (then remove this entry).
+    "RUSTSEC-2025-0057",
+]

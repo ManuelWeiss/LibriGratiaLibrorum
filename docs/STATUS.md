@@ -3476,3 +3476,38 @@ Next slice: frontend search-text consumption of `mode` +
 no `search/text` UI does yet), and int8 vector quantization for
 the 4 GB/s→1 GB/s fetch-bound brute-force scan (parallel range
 streams or int8 would cut the measured ~0.35 GB/s scan by ~4×).
+
+## CI audit fix — fxhash unmaintained ignored (landed, `opencode/audit-fxhash`)
+
+Config-only slice, no Rust touched. CI job `audit`
+(`rustsec/audit-check@v2`) failed on main HEAD `1f177c7`:
+"no vulnerabilities" but one informational warning (fxhash 0.2.1
+unmaintained, RUSTSEC-2025-0057), and audit-check fails on any
+warning while plain `cargo audit` exits 0 — which is why the
+Phase B gates missed it. New `.cargo/audit.toml` (the only
+location cargo-audit reads — a repo-root `audit.toml` is ignored,
+verified empirically) ignores RUSTSEC-2025-0057 with the
+justification inline: informational/no vulnerability, transitive
+via `fxhash ← ptr_hash ← tk-encode ← tokenizers ← fastembed ←
+lgl-embed` inside the OPTIONAL `lgl-embed/fastembed` feature
+tree only (never linked in default builds), no maintained
+drop-in replacement (rustc-hash is not a drop-in for ptr_hash);
+revisit if fastembed becomes a default feature. No fastembed
+bump/removal, no `Cargo.lock` change, no CI weakening (no
+severity filter, no ignore-all). audit-check runs `cargo audit
+--json --file ./Cargo.lock` from the repo root, so it picks up
+the same config (JSON `settings.ignore` carries the id).
+
+### Verification
+
+- `cargo audit` → exit 0, no fxhash warning printed (was `warning: 1
+  allowed warning found`). Simulated audit-check exactly (`cargo
+  audit --json --file ./Cargo.lock` from repo root) → exit 0,
+  `vulnerabilities.found: false`, `settings.ignore:
+  ['RUSTSEC-2025-0057']`, 0 warnings — the exact pass condition.
+  Negative control: config moved to repo-root `./audit.toml` →
+  warning reappears (root file unread).
+- `cargo deny check` still passes (advisories/bans/licenses/sources
+  ok; pre-existing duplicate-version warnings only), `cargo
+  fmt --check` clean. No Rust files changed (`git status` shows
+  only `.cargo/audit.toml` + this entry).
