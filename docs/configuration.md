@@ -34,8 +34,9 @@ Local embeddings are opt-in. The `[embeddings]` table (`enabled`,
 
 When `enabled = true`, scanned and `lgl index`ed chunks are embedded
 locally with nomic-embed-text-v1.5 via fastembed (local inference only;
-there are no API embedding providers). The server binary must have been
-built with `--features fastembed`; without it, the server still starts
+there are no API embedding providers). The binaries must have been built
+with `cargo build --release -p lgl-server -p lgl-cli --features lgl-embed/fastembed`;
+without it, the server still starts
 and search degrades to FTS with a startup warning.
 
 - Model weights download on first use into `<data_dir>/fastembed_cache`
