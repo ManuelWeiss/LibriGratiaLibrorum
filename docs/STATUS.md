@@ -3366,3 +3366,113 @@ menus accurately).
   tests (nav dropdown, user menu, Actions menu incl.
   disabled-skip). Positive control: new keyboard tests fail on
   the stashed pre-change tree.
+
+## Full-text search Phase B — semantic vectors + hybrid RRF (landed, `opencode/fulltext-search-b`)
+
+Semantic search over the Phase A chunks: local embeddings
+(`lgl-embed`, local-only — no API provider, ever), vectors as a plain
+BLOB keyed by `chunks.id`, scored in Rust (cosine = dot of
+L2-normalized vectors), fused with FTS by Reciprocal Rank Fusion in
+Rust (never a FULL OUTER JOIN). `GET /api/v1/search/text` gains
+`mode=fulltext|semantic|hybrid`; embeddings are OFF by default
+(Phase A behaviour is then byte-identical).
+
+**Step 0 spike verdict (compat with sqlx 0.9 / libsqlite3-sys 0.40):
+sqlite-vec NOT adopted; BLOB fallback chosen.** Evidence, compiled +
+run, not read: `sqlite-vec` 0.1.9 (and 0.1.10-alpha.4) compiles
+alongside `sqlx 0.9.1` / `libsqlite3-sys 0.40.0` with a unified link
+(spike build green; sqlite-vec ships NO `links = "sqlite3"` and NO
+libsqlite3-sys dependency — it `cc`-compiles `sqlite-vec.c` into a
+static lib with `#[link(name = "sqlite_vec0")]` only). BUT
+registration requires `sqlite3_auto_extension(vec_init)` — an
+`unsafe` FFI call that `unsafe_code = "forbid"` blocks, with no safe
+wrapper in 0.1.10-alpha.4 and no auto-extension hook in sqlx 0.9 (only
+`load_extension(path)` for on-disk `.so` files, which sqlite-vec does
+not ship; vendoring its ~250 KB C source to build one was rejected as
+fragile/fragile distribution). `toolu-orm-sqlite-vec-register`
+(rusqlite-based) was rejected: extra `libsqlite3-sys` link + process-
+global registration. Fallback cost measured on the reference box
+(2 cores): pure dot 3.3 GB/s (1T), 6.3 GB/s (2T) from Vec<f32> — but
+end-to-end SQLite BLOB stream (200k × 512-dim): ~0.35 GB/s
+(fetch-bound, ~10× arithmetic), i.e. 200k visible vectors ≈ 1.2 s,
+2M ≈ 12 s. With the collection ACL applied in SQL as part of the
+candidate fetch (never after LIMIT), the scan covers visible chunks
+only; FTS stays instant. Verdict: viable at personal-library scale,
+zero native deps, zero `unsafe` — chosen.
+
+| Surface | Behaviour |
+|---|---|
+| Migration `0010_chunk_vectors` | `chunk_vectors(chunk_id INTEGER PK → chunks ON DELETE CASCADE, embedding BLOB)` (vectors keyed by `chunks.id`, no second chunk identity), `chunk_index_state.embedding_identity TEXT` (opaque `model:dims:provider` string), `chunks_ad` recreated to also `DELETE FROM chunk_vectors`. Cascade test: delete `book_files` row → chunks + FTS + vectors gone |
+| `lgl-embed` (new crate) | `EmbeddingProvider` trait (`async embed_batch(&[String], EmbedInputType) -> Result<Vec<Vec<f32>>>`, `dimensions()`, `model_name()`, `embedding_identity()`, `embed_documents` batch-sliced at 64; `Send + Sync + Debug`, object-safe via `async-trait`; CPU-bound providers do their work synchronously inside the async method). `MockProvider` (deterministic bag-of-words hashing, model-free, tests only). `FastEmbedProvider` behind `--features lgl-embed/fastembed` (off by default: it downloads ~100 MB of prebuilt ONNX Runtime binaries at build time, which would break the documented offline `cargo test --offline` flow). nomic-embed-text-v1.5 (768-dim) via fastembed 8.0 (`hf-hub-rustls-tls`, `ort-download-binaries-rustls-tls` — no OpenSSL toolchain needed, openssl-sys build fails on this box otherwise). Model card convention verified (official HF README): `search_document: `/`search_query: ` prefixes + Matryoshka truncate-to-512 then L2-renormalize. fastembed 8.0 provides neither (spike-grep + runtime proof), so the provider does both. Lazy init: construction never downloads/networks (`is_ready()` false until first `embed_batch`); weights land in `<data_dir>/fastembed_cache` (first run needs network) — never at server startup nor in tests |
+| Indexing | `Db::index_file_chunks_with_vectors(file, fp, chunks, embeddings, identity)`: chunks + vectors in the SAME transaction, delete-then-insert per file. `index_file_chunks` delegates with `None` (its existing callers/tests unchanged). Scanner hook + `lgl index` both compare `(fingerprint, identity-or-emb-off)`: fingerprint match with a different identity re-embeds (spec §8 (6)). Embed-before-tx in chunks of 64 (Document); inference/download errors warn (file id only) and write text-only with NULL identity (retried next pass) — never fail the scan, Phase A semantics. `lgl index [--collection NAME] [--embed-model MODEL] [--embed-dims N]` opts into vectors |
+| `GET /api/v1/search/text` | `mode` param: `fulltext` (Phase A path, unchanged), `semantic` (vec top-40), `hybrid` (RRF k=60 over per-source top-40, Rust-side UNION fusion). `TextSearchMode` + effective-mode resolution in the handler: default = hybrid iff embedder configured AND vectors exist, else fulltext; explicit semantic/hybrid without provider/vectors or with embed failure degrades to fulltext (warn-logged, never 500 — the response `mode` reports the effective mode). Unknown mode → 400 `invalid_input`. Authz: vector candidates are filtered INSIDE the SQL by the Phase A `EXISTS collection_access` policy before scoring/limit — a one-collection user gets that collection's hits (never a post-LIMIT empty page). Per-hit: `rank` (mode-dependent, Phase A field preserved), plus `fts_rank` (BM25, `None` for semantic-only), `vec_score` (cosine, `None` for FTS-only). Snippet: FTS `<b>` highlight when the hit matched FTS (Phase A contract intact), plain 240-char excerpt with no markup for semantic-only hits. `mode` reported in the response (required field; additive otherwise) |
+| Config | `[embeddings]` table (`enabled`, `model`, `dims`) + `LGL_EMBEDDINGS_ENABLED`/`LGL_EMBED_MODEL`/`LGL_EMBED_DIMS` env. Validation: enabled + `dims` outside 64..=768 or an unknown model selector is a startup error (typos fail fast); the selector check runs even in feature-less builds. Without the `fastembed` feature, embeddings are unavailable and the server prints a loud startup warning + degrades to FTS (see `FEATURE_ENABLED`). `config.example.toml` + `docs/configuration.md` updated |
+
+### Verification
+
+- 472 workspace tests passing (api 2, auth 7, calibre 10, cli 10,
+  collfs 15, core 2, embed 8, formats 47, jobs 4, scanner 40,
+  server 288, storage 39 — +28 over 444: embed 8, storage 8, server
+  7 (4 search-text vec + 3 config), scanner 3, cli 2).
+  `cargo clippy --workspace --all-targets -- -D warnings` clean,
+  `cargo fmt --check` clean, `jscpd crates frontend/src`
+  (2.98%, exit 0; the same pre-existing pairs, tests relocated —
+  my new test files share a few rows), `cargo deny check`
+  (advisories/bans/licenses/sources ok; pre-existing duplicate-version
+  warnings only), `cargo audit` (0 vulnerabilities; 1 allowed
+  warning: `fxhash 0.2.1` unmaintained — only in the optional
+  `fastembed` feature tree, never linked by default builds).
+  New tests: lgl-embed (mock determinism/norm, shared-word
+  proximity, MRL truncate/normalize math, prefix strings vs model
+  card, provider validation without a model, feature-disabled
+  error, batching lossless, identity format); storage (BLOB
+  round-trip + `has_vectors`, semantic top-40 by cosine with
+  snippet/order, hybrid RRF overlap-first with FTS highlight
+  kept + excerpt markup-free, cascade delete (vectors gone),
+  FTS injection strings in hybrid+semantic, one-collection-user
+  semantic authz, identity-change vector replacement + width
+  mismatch skip, embedding-count mismatch rolls back); scanner
+  (scan with mock embeds; width change re-embeds; no embedder is
+  text-only); cli (`index_cmd` text-only preserves Phase A +
+  skip idempotence, mock backfill + width-change re-embed);
+  server (default hybrid-with-vectors vs fulltext-off, explicit
+  modes, unknown mode 400, hybrid-falls-back-when-off, bob
+  semantic isolation, injection strings never 500, config
+  defaults/parse/validate). OpenAPI regenerated
+  (`LGL_WRITE_SPEC=1 cargo test -p lgl-server spec_export`;
+  additive diff: `mode` query param, `mode`/`fts_rank`/`vec_score`
+  fields).
+- Live run WITH THE REAL MODEL (built with
+  `--features lgl-embed/fastembed`): seeded 2 EPUBs (River
+  Chemistry — river-water-sample analysis; Market Day — copper
+  coins/beets), `lgl scan` (both Completed), then
+  `lgl index --embed-model nomic-embed-text-v1.5-quantized
+  --embed-dims 512` → `indexed=2 skipped=0` in 24s incl. the
+  137 MB model download (fp32 path untested — too large for this
+  box). `chunk_vectors`: 2 rows, 2048 bytes (512×f32) each,
+  unit norm (verified in Python: norm 1.0000, cos(river,beets)
+  0.7207), identity `nomic-embed-text-v1.5-quantized:512:
+  lgl-embed/0.1.0`. Server with embeddings enabled, paraphrase
+  query "experimenter stirring chemical solution hue" (ZERO words
+  present in either book — verified lexically disjoint):
+  fulltext `total:0`; semantic `River Chemistry (0.664) > Market
+  Day (0.562)` in ~1.5s; hybrid `River (0.0328 = 1/61 two-source)
+  > Market (0.0161 = 1/62)`. Default (no `mode`) → hybrid.
+  Keyword hybrid "reagent": River first with both scores +
+  `<b>reagent</b>` snippet. bob (no access) semantic `total:0`.
+  `mode=bogus` → 400 `invalid_input`. Embeddings-off instance:
+  explicit hybrid → `mode: fulltext`, Phase A items identical.
+  RRF fused values in the live output match the k=60 formula.
+- Skipped-vs-new note for reviewers: `cargo clippy` initially
+  flagged `crates/calibre/src/calibre_tests.rs` `test_opts`
+  (ScanOptions gained the `embedder` field; fixed with
+  `embedder: None`).
+- The embeddings-off default is exercised in the unit tests with
+  the mock provider injected via `AppState::with_embedder` —
+  no test constructs `FastEmbedProvider` or touches the network.
+
+Next slice: frontend search-text consumption of `mode` +
+`fts_rank`/`vec_score` (the `/search` UI exists in the SPA, but
+no `search/text` UI does yet), and int8 vector quantization for
+the 4 GB/s→1 GB/s fetch-bound brute-force scan (parallel range
+streams or int8 would cut the measured ~0.35 GB/s scan by ~4×).

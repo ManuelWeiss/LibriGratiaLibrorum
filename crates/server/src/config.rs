@@ -79,6 +79,47 @@ pub struct AppConfig {
     /// plan's 1-minute poll; lower it for tests).
     #[serde(default = "default_watched_poll_secs")]
     pub watched_poll_secs: u64,
+    /// Local semantic embeddings (Phase B full-text search). OFF by
+    /// default: FTS-only behaviour is byte-identical to Phase A. When
+    /// enabled, indexing embeddings run locally via the configured
+    /// model and `/api/v1/search/text` gains `semantic`/`hybrid` modes.
+    /// Model weights download on first use into
+    /// `<data_dir>/fastembed_cache` (first run needs network).
+    #[serde(default)]
+    pub embeddings: EmbeddingsConfig,
+}
+
+/// `[embeddings]` table of `config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingsConfig {
+    /// Opt-in switch (default false).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Model selector: `nomic-embed-text-v1.5` (fp32) or
+    /// `nomic-embed-text-v1.5-quantized` (int8). Anything else is
+    /// rejected at startup when embeddings are enabled.
+    #[serde(default = "default_embedding_model")]
+    pub model: String,
+    /// Vector width after Matryoshka truncation (64..=768, default 512).
+    #[serde(default = "default_embedding_dims")]
+    pub dims: usize,
+}
+
+fn default_embedding_model() -> String {
+    "nomic-embed-text-v1.5".to_string()
+}
+fn default_embedding_dims() -> usize {
+    512
+}
+
+impl Default for EmbeddingsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: default_embedding_model(),
+            dims: default_embedding_dims(),
+        }
+    }
 }
 
 fn default_bind() -> String {
@@ -125,6 +166,7 @@ impl Default for AppConfig {
             watched_dir: None,
             watched_delete_on_import: false,
             watched_poll_secs: default_watched_poll_secs(),
+            embeddings: EmbeddingsConfig::default(),
         }
     }
 }
@@ -191,6 +233,21 @@ impl AppConfig {
                 .parse()
                 .map_err(|e| anyhow::anyhow!("LGL_WATCHED_POLL_SECS: {e}"))?;
         }
+        if let Ok(v) = std::env::var("LGL_EMBEDDINGS_ENABLED") {
+            cfg.embeddings.enabled = matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Ok(v) = std::env::var("LGL_EMBED_MODEL") {
+            cfg.embeddings.model = v.trim().to_string();
+        }
+        if let Ok(v) = std::env::var("LGL_EMBED_DIMS") {
+            cfg.embeddings.dims = v
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("LGL_EMBED_DIMS: {e}"))?;
+        }
         Ok(cfg)
     }
 
@@ -211,6 +268,20 @@ impl AppConfig {
         }
         if self.watched_poll_secs == 0 {
             anyhow::bail!("watched_poll_secs must be > 0");
+        }
+        if self.embeddings.enabled {
+            if !lgl_embed::clamp_dims(self.embeddings.dims) {
+                anyhow::bail!(
+                    "embeddings.dims must be {}..={}",
+                    lgl_embed::MIN_DIMS,
+                    lgl_embed::MAX_DIMS
+                );
+            }
+            if lgl_embed::FastEmbedProvider::new(&self.embeddings.model, self.embeddings.dims, None)
+                .is_err()
+            {
+                anyhow::bail!("unknown embeddings.model: {}", self.embeddings.model);
+            }
         }
         Ok(())
     }

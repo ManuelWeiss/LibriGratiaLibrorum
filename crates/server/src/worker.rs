@@ -54,6 +54,9 @@ pub(crate) fn prune_due(last_run: Option<Instant>, now: Instant) -> bool {
 pub(crate) struct ServerHandler {
     pub(crate) db: Db,
     pub(crate) data_dir: PathBuf,
+    /// Local embedding provider for scan hooks (Phase B); `None` when
+    /// embeddings are disabled (Phase A behaviour).
+    pub(crate) embedder: Option<std::sync::Arc<dyn lgl_embed::EmbeddingProvider>>,
 }
 
 impl JobHandler for ServerHandler {
@@ -71,6 +74,7 @@ impl JobHandler for ServerHandler {
                 let opts = lgl_scanner::ScanOptions {
                     deep,
                     cache_dir: self.data_dir.join("cache"),
+                    embedder: self.embedder.clone(),
                     ..Default::default()
                 };
                 let rep = lgl_scanner::scan_collection(&self.db, &collection, &opts)
@@ -118,6 +122,7 @@ pub(crate) fn spawn_worker(
     db: Db,
     data_dir: PathBuf,
     outbox_retention_days: u32,
+    embedder: Option<std::sync::Arc<dyn lgl_embed::EmbeddingProvider>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // Startup recovery mirrors the CLI worker (`worker_run`):
@@ -129,6 +134,7 @@ pub(crate) fn spawn_worker(
         let handler = ServerHandler {
             db: db.clone(),
             data_dir,
+            embedder,
         };
         let prune_db = db.clone();
         let worker = Worker::new(

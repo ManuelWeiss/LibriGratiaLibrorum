@@ -37,6 +37,7 @@ async fn move_contract() {
     let handler = crate::worker::ServerHandler {
         db: fx.db.clone(),
         data_dir: fx._dir.path().to_path_buf(),
+        embedder: None,
     };
     let worker = lgl_jobs::Worker::new(fx.db.clone(), vec!["move_files".to_string()], 60, handler);
     assert_eq!(worker.run_until_idle().await.unwrap(), 1);
