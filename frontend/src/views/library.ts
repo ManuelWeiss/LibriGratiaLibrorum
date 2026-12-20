@@ -50,7 +50,7 @@ import { describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, progressBar, relativeTime, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, progressBar, relativeTime, seriesLabel, wireMenu } from "../ui.js";
 import { formatPercent } from "./book.js";
 import { mountMovePanel } from "./move.js";
 import { createUploadControl } from "./upload.js";
@@ -438,46 +438,27 @@ function pagination(
 }
 
 /**
- * Disclosure wiring for the bulk-bar Actions menu, in the shape of
- * the shell's user-menu disclosure (main.ts): the button toggles,
- * click-outside closes, Escape closes with focus returned to the
- * button. Document listeners self-remove once the button unmounts
- * (the isAlive pattern from sse_consume.ts), since this view has no
- * unmount hook. Returns the close used by menu-item click handlers.
+ * Disclosure wiring for the bulk-bar Actions menu. The menu
+ * behavior itself (click toggles, click-outside closes, Escape
+ * with focus returned to the button, plus the full arrow/Home/
+ * End/Tab keyboard model) lives in the shared ui.ts `wireMenu`;
+ * this adapter supplies that menu's visibility `apply` and its
+ * liveness predicate (document listeners self-remove once the
+ * button unmounts — the isAlive pattern from sse_consume.ts —
+ * since this view has no unmount hook). Returns the close used
+ * by menu-item click handlers.
  */
 function wireActionsMenu(host: HTMLElement, button: HTMLButtonElement, panel: HTMLElement): () => void {
-  let open = false;
-  const setOpen = (next: boolean): void => {
-    open = next;
-    button.setAttribute("aria-expanded", String(next));
-    if (next) panel.removeAttribute("hidden");
-    else panel.setAttribute("hidden", "");
-  };
-  const onDocClick = (event: MouseEvent): void => {
-    if (!host.isConnected || !button.isConnected) {
-      document.removeEventListener("click", onDocClick);
-      return;
-    }
-    if (!open) return;
-    const target = event.target;
-    if (target instanceof HTMLElement && (button.contains(target) || panel.contains(target))) return;
-    setOpen(false);
-  };
-  const onKey = (event: KeyboardEvent): void => {
-    if (!host.isConnected || !button.isConnected) {
-      document.removeEventListener("keydown", onKey);
-      return;
-    }
-    if (event.key === "Escape" && open) {
-      event.preventDefault();
-      setOpen(false);
-      button.focus();
-    }
-  };
-  button.addEventListener("click", () => setOpen(!open));
-  document.addEventListener("click", onDocClick);
-  document.addEventListener("keydown", onKey);
-  return () => setOpen(false);
+  const disclosure = wireMenu(
+    button,
+    panel,
+    (open) => {
+      if (open) panel.removeAttribute("hidden");
+      else panel.setAttribute("hidden", "");
+    },
+    { isAlive: () => host.isConnected && button.isConnected },
+  );
+  return () => disclosure.close(false);
 }
 
 interface BulkBar {
