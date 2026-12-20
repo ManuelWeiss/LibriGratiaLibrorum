@@ -1,5 +1,34 @@
 # Implementation status
 
+## Current status (main @ 92448b8, 2026-12-20)
+
+- **What main contains today:** Phases 0–2 complete, Phase 3 substantially
+  complete + Phase 4 features; UI Phases 0–6; topbar nav dropdowns (Browse/Organize/Admin);
+  upload UI (Library dialog, sequential multipart) + byte-level upload
+  progress with cancel; shared `wireMenu` keyboard model for nav/user/
+  Actions menus; full-text search Phase A (FTS5 chunk index +
+  `GET /api/v1/search/text`) and Phase B (semantic vectors + hybrid
+  RRF, local embeddings, off by default); CI audit fix (fxhash ignore,
+  `.cargo/audit.toml`).
+- **Test counts:** 472 workspace tests passing (source: the Phase B
+  slice entry below — api 2, auth 7, calibre 10, cli 10, collfs 15,
+  core 2, embed 8, formats 47, jobs 4, scanner 40, server 288,
+  storage 39; the only slice since, audit-fxhash, touched no Rust).
+  Latest CI on main is green (source: `gh run list --branch main` —
+  run 50584068234 on `92448b8`, success, 2026-12-20; details below).
+  Playwright e2e suite lives in `frontend/e2e` (no exact count stated:
+  slice entries report 75/76 with one pre-existing flake).
+- **How to run:** see the Quick start in [`README.md`](../README.md)
+  (frontend build → `cargo build --release` → config → first admin →
+  `lgl-server`).
+- **Standing queue (NOT on main — do not claim):** frontend search page
+  for `/api/v1/search/text` (reviewed-pending branch `opencode/search-ui`,
+  not merged); int8 vector quantization (Phase B measured the brute-force
+  BLOB scan fetch-bound at ~0.35 GB/s, int8 would cut it ~4×); type-ahead
+  for the disclosure menus (deferred in menu-keyboard: 1–4 items per menu).
+
+---
+
 Phases 0–2 are complete; the Phase 3 backend + UI are substantially complete
 (edit UI single + bulk, move/copy transfer + physical + copy with UI, outbox
 retention, SSE caps + visibility + live views, Playwright e2e suite, plus the
