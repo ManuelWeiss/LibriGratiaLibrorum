@@ -15,10 +15,10 @@ test("login happy path lands on library", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
   // Log out lives inside the user dropdown now: open it first.
   await page.getByRole("button", { name: /^alice/ }).click();
-  await expect(page.getByRole("button", { name: "Log out" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Log out" })).toBeVisible();
   await expect(page.getByText("alice · Admin")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Log out" })).toBeHidden();
+  await expect(page.getByRole("menuitem", { name: "Log out" })).toBeHidden();
   await expect(
     page.getByRole("button", { name: "alice (Admin)", exact: true }),
   ).toBeVisible();
@@ -33,6 +33,6 @@ test("wrong password stays on login", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("Invalid credentials.");
   await expect(page).toHaveURL(/\/login/);
   await expect(page.getByRole("heading", { name: "Log in" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Log out" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Log out" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Library" })).toHaveCount(0);
 });
