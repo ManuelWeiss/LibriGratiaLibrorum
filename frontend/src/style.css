@@ -982,6 +982,20 @@ a {
   background: var(--color-primary);
 }
 
+/* Indeterminate upload progress (total unknown): a fill
+ * travelling across the track, with no percent claimed. */
+@keyframes upload-indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(275%);
+  }
+}
+.progress-indeterminate .progress-fill {
+  animation: upload-indeterminate 1.2s linear infinite;
+}
+
 /* Missing-cover placeholder text (DESIGN.md Shapes): title +
  * author on the border color, never a bare grey box. */
 .cover-fallback {
@@ -1275,6 +1289,15 @@ a {
 }
 .upload-result {
   font-size: var(--font-size-body-sm);
+}
+/* Per-file upload progress: the bar takes the row's width and
+ * the percent/size text sits beside it (upload.ts). */
+.upload-result .progress-bar {
+  max-width: 16rem;
+  margin: 0.15rem 0;
+}
+.upload-progress-text {
+  color: var(--color-muted);
 }
 
 /* Expandable per-user session list (Users). */

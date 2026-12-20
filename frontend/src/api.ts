@@ -52,7 +52,8 @@ export {
   ApiShapeError,
   isProblemDetails,
   UnauthorizedError,
+  UploadCancelledError,
 } from "./api_errors.js";
 export type { ProblemDetails } from "./api_errors.js";
-export type { Api, ApiClientHooks } from "./api_client.js";
+export type { Api, ApiClientHooks, UploadOptions, UploadProgress } from "./api_client.js";
 export { createApi, describeError } from "./api_client.js";

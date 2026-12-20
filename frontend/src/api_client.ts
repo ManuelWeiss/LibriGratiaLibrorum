@@ -31,6 +31,7 @@ import {
   ApiShapeError,
   isProblemDetails,
   UnauthorizedError,
+  UploadCancelledError,
 } from "./api_errors.js";
 import { guards } from "./api_guards.js";
 import { isNullableString, isRecord, isString } from "./api_primitives.js";
@@ -179,17 +180,50 @@ async function requestJson(
   return data;
 }
 
+/** One `xhr.upload.onprogress` sample for an in-flight upload. */
+export interface UploadProgress {
+  loaded: number;
+  total: number;
+  lengthComputable: boolean;
+}
+
+/** Optional progress/cancellation controls for `uploadBook`. */
+export interface UploadOptions {
+  onProgress?: (progress: UploadProgress) => void;
+  /** Aborting this signal aborts the XHR (rejects with `UploadCancelledError`). */
+  signal?: AbortSignal;
+}
+
+function parseXhrJson(text: string): unknown {
+  if (text.length === 0) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new ApiShapeError("$");
+  }
+}
+
 /**
  * Multipart transport for the one non-JSON endpoint
- * (`POST /api/v1/uploads`). Deliberately NOT `requestJson`: that
- * helper stamps `Content-Type: application/json` on any body,
- * which would destroy the multipart boundary the browser must
- * generate for `FormData`. Everything else mirrors `requestJson`
- * exactly — same-origin credentials, 401 → `UnauthorizedError`,
- * problem+json errors → `ApiProblemError`, guard at the
- * boundary — and, like the rest of this client, no timeout or
- * abort signal (uploads can be large; a client-side timeout
- * would break them).
+ * (`POST /api/v1/uploads`), via `XMLHttpRequest` (NOT `fetch`):
+ * `fetch` cannot report upload byte progress, while
+ * `xhr.upload.onprogress` gives `loaded/total` in every modern
+ * browser. `ReadableStream` upload streaming (`duplex: "half"`)
+ * was rejected: browser/TS support is incomplete, and XHR
+ * keeps same-origin credentials (`withCredentials`) and the
+ * browser-generated multipart boundary for free. Deliberately
+ * NOT `requestJson`: that helper stamps
+ * `Content-Type: application/json` on any body, which would
+ * destroy the boundary. Everything else mirrors both
+ * `requestJson` and the former fetch implementation exactly —
+ * same-origin credentials, 401 → `UnauthorizedError` (+ hook,
+ * before the body is read), problem+json errors →
+ * `ApiProblemError` with the same title/detail mapping,
+ * network error → `ApiProblemError(0, "network_error", …)`,
+ * guard at the boundary — and NO timeout (`xhr.timeout`
+ * stays the default `0`; uploads can be 500 MiB). The only
+ * new outcome is caller-initiated abort →
+ * `UploadCancelledError`.
  */
 async function requestMultipart<T>(
   hooks: ApiClientHooks,
@@ -197,31 +231,77 @@ async function requestMultipart<T>(
   form: FormData,
   guard: (value: unknown) => value is T,
   guardPath: string,
+  options: UploadOptions = {},
 ): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: "POST",
-      body: form,
-      credentials: "same-origin",
-      headers: { Accept: "application/json" },
-    });
-  } catch {
-    throw new ApiProblemError(0, "network_error", "could not reach the server");
-  }
-  if (response.status === 401) {
-    hooks.onUnauthorized?.();
-    throw new UnauthorizedError();
-  }
-  const data = await readJson(response);
-  if (!response.ok) {
-    if (isProblemDetails(data)) {
-      throw new ApiProblemError(response.status, data.title, data.detail);
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    const onAbortSignal = (): void => {
+      xhr.abort();
+    };
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener("abort", onAbortSignal);
+      fn();
+    };
+
+    xhr.upload.onprogress = (event) => {
+      options.onProgress?.({
+        loaded: event.loaded,
+        total: event.total,
+        lengthComputable: event.lengthComputable,
+      });
+    };
+    xhr.onload = () => {
+      settle(() => {
+        if (xhr.status === 401) {
+          hooks.onUnauthorized?.();
+          reject(new UnauthorizedError());
+          return;
+        }
+        let data: unknown;
+        try {
+          data = parseXhrJson(xhr.responseText);
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          if (isProblemDetails(data)) {
+            reject(new ApiProblemError(xhr.status, data.title, data.detail));
+          } else {
+            reject(new ApiProblemError(xhr.status, "error", `request failed (${xhr.status})`));
+          }
+          return;
+        }
+        if (!guard(data)) {
+          reject(new ApiShapeError(guardPath));
+          return;
+        }
+        resolve(data);
+      });
+    };
+    xhr.onerror = () => {
+      settle(() => reject(new ApiProblemError(0, "network_error", "could not reach the server")));
+    };
+    xhr.onabort = () => {
+      settle(() => reject(new UploadCancelledError()));
+    };
+
+    xhr.open("POST", path);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Accept", "application/json");
+    // Never set Content-Type: the browser generates the
+    // multipart boundary for FormData. Never set xhr.timeout.
+    if (options.signal?.aborted) {
+      xhr.abort();
+      settle(() => reject(new UploadCancelledError()));
+      return;
     }
-    throw new ApiProblemError(response.status, "error", `request failed (${response.status})`);
-  }
-  if (!guard(data)) throw new ApiShapeError(guardPath);
-  return data;
+    options.signal?.addEventListener("abort", onAbortSignal, { once: true });
+    xhr.send(form);
+  });
 }
 
 function paginationQuery(limit: number, offset: number): string {
@@ -260,7 +340,7 @@ export interface Api {
   mergeBooks(bookUuids: string[], into?: string): Promise<MergeResponse>;
   moveBooks(bookUuids: string[], destCollection: string, mode: string): Promise<MoveResponse>;
   splitBook(uuid: string, fileIds: number[]): Promise<SplitResponse>;
-  uploadBook(file: File): Promise<UploadResponse>;
+  uploadBook(file: File, options?: UploadOptions): Promise<UploadResponse>;
   listUsers(): Promise<AdminUserDto[]>;
   createUser(username: string, password: string, displayName: string | null, admin: boolean): Promise<AdminUserDto>;
   setUserDisabled(username: string, disabled: boolean): Promise<AdminUserDto>;
@@ -445,13 +525,13 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         guards.isSplitResponse,
         "$",
       ),
-    uploadBook: (file) => {
+    uploadBook: (file, options) => {
       // Exactly one file part per request (the endpoint rejects a
       // second file part 400); the field name is ignored by the
       // server, `file` is the existing e2e convention.
       const form = new FormData();
       form.append("file", file);
-      return requestMultipart(hooks, "/api/v1/uploads", form, guards.isUploadResponse, "$");
+      return requestMultipart(hooks, "/api/v1/uploads", form, guards.isUploadResponse, "$", options ?? {});
     },
     listUsers: () =>
       json("/api/v1/admin/users", { method: "GET" }, (value): value is AdminUserDto[] => Array.isArray(value) && value.every(guards.isAdminUserDto), "$"),
@@ -529,6 +609,7 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
 /** Human-readable text for any client error (problem detail verbatim). */
 export function describeError(error: unknown): string {
   if (error instanceof UnauthorizedError) return "Your session has expired. Please log in again.";
+  if (error instanceof UploadCancelledError) return "Upload cancelled.";
   if (error instanceof ApiProblemError) return error.detail || error.title;
   if (error instanceof ApiShapeError) return "The server returned an unexpected response.";
   if (error instanceof Error) return error.message;
