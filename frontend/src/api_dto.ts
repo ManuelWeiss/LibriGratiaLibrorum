@@ -332,6 +332,19 @@ export interface ProgressDto {
   updated_at: string | null;
 }
 
+/**
+ * Managed-upload result. Mirrors the server `UploadResponse`
+ * (`dto_uploads.rs`): `book_uuid` / `file_id` identify the
+ * imported (or already-present) book, `deduplicated` is true when
+ * the content hash was already in the destination collection
+ * (201 with the existing ids, no overwrite, no duplicate bytes).
+ */
+export interface UploadResponse {
+  book_uuid: string;
+  file_id: number;
+  deduplicated: boolean;
+}
+
 export interface JobDto {
   id: number;
   kind: string;

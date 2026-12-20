@@ -45,6 +45,7 @@ export type {
   SuggestionDto,
   SuggestionRefreshResponse,
   SuggestionsResponse,
+  UploadResponse,
 } from "./api_dto.js";
 export {
   ApiProblemError,

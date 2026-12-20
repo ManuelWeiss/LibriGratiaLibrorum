@@ -24,6 +24,7 @@ import type {
   SplitResponse,
   SuggestionRefreshResponse,
   SuggestionsResponse,
+  UploadResponse,
 } from "./api_dto.js";
 import {
   ApiProblemError,
@@ -178,6 +179,51 @@ async function requestJson(
   return data;
 }
 
+/**
+ * Multipart transport for the one non-JSON endpoint
+ * (`POST /api/v1/uploads`). Deliberately NOT `requestJson`: that
+ * helper stamps `Content-Type: application/json` on any body,
+ * which would destroy the multipart boundary the browser must
+ * generate for `FormData`. Everything else mirrors `requestJson`
+ * exactly — same-origin credentials, 401 → `UnauthorizedError`,
+ * problem+json errors → `ApiProblemError`, guard at the
+ * boundary — and, like the rest of this client, no timeout or
+ * abort signal (uploads can be large; a client-side timeout
+ * would break them).
+ */
+async function requestMultipart<T>(
+  hooks: ApiClientHooks,
+  path: string,
+  form: FormData,
+  guard: (value: unknown) => value is T,
+  guardPath: string,
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      body: form,
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+  } catch {
+    throw new ApiProblemError(0, "network_error", "could not reach the server");
+  }
+  if (response.status === 401) {
+    hooks.onUnauthorized?.();
+    throw new UnauthorizedError();
+  }
+  const data = await readJson(response);
+  if (!response.ok) {
+    if (isProblemDetails(data)) {
+      throw new ApiProblemError(response.status, data.title, data.detail);
+    }
+    throw new ApiProblemError(response.status, "error", `request failed (${response.status})`);
+  }
+  if (!guard(data)) throw new ApiShapeError(guardPath);
+  return data;
+}
+
 function paginationQuery(limit: number, offset: number): string {
   return `limit=${encodeURIComponent(String(limit))}&offset=${encodeURIComponent(String(offset))}`;
 }
@@ -214,6 +260,7 @@ export interface Api {
   mergeBooks(bookUuids: string[], into?: string): Promise<MergeResponse>;
   moveBooks(bookUuids: string[], destCollection: string, mode: string): Promise<MoveResponse>;
   splitBook(uuid: string, fileIds: number[]): Promise<SplitResponse>;
+  uploadBook(file: File): Promise<UploadResponse>;
   listUsers(): Promise<AdminUserDto[]>;
   createUser(username: string, password: string, displayName: string | null, admin: boolean): Promise<AdminUserDto>;
   setUserDisabled(username: string, disabled: boolean): Promise<AdminUserDto>;
@@ -398,6 +445,14 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
         guards.isSplitResponse,
         "$",
       ),
+    uploadBook: (file) => {
+      // Exactly one file part per request (the endpoint rejects a
+      // second file part 400); the field name is ignored by the
+      // server, `file` is the existing e2e convention.
+      const form = new FormData();
+      form.append("file", file);
+      return requestMultipart(hooks, "/api/v1/uploads", form, guards.isUploadResponse, "$");
+    },
     listUsers: () =>
       json("/api/v1/admin/users", { method: "GET" }, (value): value is AdminUserDto[] => Array.isArray(value) && value.every(guards.isAdminUserDto), "$"),
     createUser: (username, password, displayName, admin) =>
