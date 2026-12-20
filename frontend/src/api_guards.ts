@@ -37,6 +37,7 @@ import type {
   SuggestionDto,
   SuggestionRefreshResponse,
   SuggestionsResponse,
+  UploadResponse,
 } from "./api_dto.js";
 import {
   isBoolean,
@@ -372,6 +373,15 @@ function isProgressDto(value: unknown): value is ProgressDto {
   );
 }
 
+function isUploadResponse(value: unknown): value is UploadResponse {
+  return (
+    isRecord(value) &&
+    isString(value["book_uuid"]) &&
+    isNumber(value["file_id"]) &&
+    isBoolean(value["deduplicated"])
+  );
+}
+
 function isJobDto(value: unknown): value is JobDto {
   return (
     isRecord(value) &&
@@ -429,4 +439,5 @@ export const guards = {
   isAdminUserDto,
   isJobDto,
   isReaderConfigDto,
+  isUploadResponse,
 };
