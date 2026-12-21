@@ -8,11 +8,14 @@ description = "Local embedding providers for semantic full-text search (lgl-embe
 
 [features]
 default = []
-# Real model via fastembed + ONNX Runtime. Off by default: it downloads
-# ~100 MB of prebuilt onnxruntime binaries at build time, which would break
-# the repo's offline contract-test workflow. The model weights themselves
-# (~137-547 MB depending on quantization) download on first use.
-fastembed = ["dep:fastembed"]
+# Real model via fastembed + ONNX Runtime, loaded dynamically: the
+# binaries link only ort's Rust shim; `libonnxruntime.so` (ONNX Runtime
+# 1.31.0) is dlopened at runtime from `lib/` next to the binaries
+# (or from `$ORT_DYLIB_PATH`). Off by default: it pulls the optional
+# fastembed + ort tree into the build (and dlopens a `.so` at first
+# use). The model weights themselves (~137-547 MB depending on
+# quantization) still download on first use.
+fastembed = ["dep:fastembed", "dep:ort"]
 
 [dependencies]
 thiserror.workspace = true
@@ -21,6 +24,7 @@ async-trait.workspace = true
 # concrete providers run synchronously (documented, tokio runtime not
 # required by this crate).
 fastembed = { workspace = true, optional = true }
+ort = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio.workspace = true

@@ -16,6 +16,20 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.ref_name }}
+      # ONNX Runtime pin for the fastembed tarball. Must track the ort
+      # crate version linked by the fastembed build (workspace `Cargo.toml`
+      # pins `ort = "=2.0.0-rc.15"`, whose ort-sys `dist.tsv` names the
+      # `ms@1.31.0` builds): the loaded `.so` must report a runtime
+      # >= the API level the shim was compiled against (`api-24` ->
+      # ONNX Runtime 1.24+). 1.31.0 is the exact upstream build that
+      # `ort/download-binaries` would have embedded, so behaviour is
+      # identical to the static build, minus the bytes in the binaries.
+      ONNX_VERSION: 1.31.0
+      ONNX_TARBALL: onnxruntime-linux-x64-1.31.0.tgz
+      ONNX_URL: https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/onnxruntime-linux-x64-1.31.0.tgz
+      # Digest of the GitHub release asset above (GitHub's own asset
+      # digest; verified again against this value at fetch time).
+      ONNX_SHA256: cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57
     steps:
       - uses: actions/checkout@v7
 
@@ -46,13 +60,13 @@ jobs:
             exit 1
           fi
 
-      - name: Build release binaries
+      - name: Build release binaries (default features)
         run: cargo build --release --locked
 
       # Minimal package: the two binaries + the example config +
       # SHA256SUMS (hashes of the three files above, so the hashes
       # are verifiable after extraction). No INSTALL.txt / README.md.
-      - name: Package tarball
+      - name: Package default tarball
         run: |
           set -euo pipefail
           asset="lgl-${TAG}-linux-x86_64.tar.gz"
@@ -63,19 +77,179 @@ jobs:
           ls -lh "$asset"
           tar -tzf "$asset"
 
+      # Second build: embeddings enabled, ONNX Runtime loaded
+      # dynamically at runtime. Nothing of ONNX is linked into these
+      # binaries (see workspace Cargo.toml); the `.so` ships in the
+      # fastembed tarball's `lib/` below. Separate target dir so the default
+      # binaries packaged above are never overwritten.
+      - name: Build release binaries (fastembed, dynamic ONNX)
+        run: cargo build --release --locked -p lgl-server -p lgl-cli --features lgl-embed/fastembed --target-dir target-fastembed
+
+      # Fetch the pinned official ONNX Runtime release (CPU build; its
+      # glibc-only DT_NEEDED list needs no CUDA stack) and keep just
+      # its runtime `lib/` files: the versioned `.so` chain plus the
+      # providers-shared sibling the `.so` finds via its own $ORIGIN
+      # RUNPATH. The digest check runs BEFORE extraction.
+      - name: Fetch ONNX Runtime shared libraries
+        run: |
+          set -euo pipefail
+          curl -fL "${ONNX_URL}" -o onnx.tgz
+          echo "${ONNX_SHA256}  onnx.tgz" | sha256sum -c -
+          mkdir -p /tmp/onnx
+          tar -xzf onnx.tgz -C /tmp/onnx
+          mkdir -p onnx-lib
+          cp -a "/tmp/onnx/onnxruntime-linux-x64-${ONNX_VERSION}/lib/libonnxruntime.so"* onnx-lib/
+          cp -a "/tmp/onnx/onnxruntime-linux-x64-${ONNX_VERSION}/lib/libonnxruntime_providers_shared.so" onnx-lib/
+          test -f onnx-lib/libonnxruntime.so
+          ls -la onnx-lib/
+
+      # Fastembed tarball layout: lgl, lgl-server, lib/ (the .so),
+      # config.example.toml, SHA256SUMS covering everything.
+      - name: Package fastembed tarball
+        run: |
+          set -euo pipefail
+          asset="lgl-${TAG}-linux-x86_64-fastembed.tar.gz"
+          stage="$(mktemp -d)"
+          cp target-fastembed/release/lgl target-fastembed/release/lgl-server config.example.toml "$stage/"
+          mkdir -p "$stage/lib"
+          cp -a onnx-lib/* "$stage/lib/"
+          (cd "$stage" && sha256sum lgl lgl-server config.example.toml "lib/libonnxruntime.so.${ONNX_VERSION}" lib/libonnxruntime_providers_shared.so > SHA256SUMS)
+          tar -czf "$asset" -C "$stage" lgl lgl-server lib config.example.toml SHA256SUMS
+          ls -lh "$asset"
+          tar -tzf "$asset"
+
+      # Extracted-tree verification. The fastembed tree must PROVE the
+      # `.so` loads from the tarball layout (no env vars, foreign cwd)
+      # by running a real embedding via `lgl index` against a scratch
+      # collection, and must degrade (not crash) when `lib/` is gone.
+      - name: Verify extracted tarballs
+        run: |
+          set -euo pipefail
+          missing_so_warn() {
+            # The EmbedError is surfaced by `lgl index` as
+            # "embedding failed for file <id>: ... (text-only index
+            # kept)" on stdout while the process still exits 0. A
+            # panic would instead print "panicked" and exit 101.
+            echo "$1" | grep -q "embedding failed"
+            echo "$1" | grep -q "ONNX Runtime not loadable"
+            ! echo "$1" | grep -q "panicked"
+          }
+
+          # --- Default tarball: checksums + config validation + live
+          # SPA smoke (the README contract): the extracted server
+          # boots on a scratch data dir and serves the real app.
+          vdef="$(mktemp -d)"
+          tar -xzf "lgl-${TAG}-linux-x86_64.tar.gz" -C "$vdef"
+          (cd "$vdef" && sha256sum -c SHA256SUMS)
+          "$vdef/lgl-server" --config "$vdef/config.example.toml" --check-config
+          cat > "$RUNNER_TEMP/spa-config.toml" <<EOF
+          bind_addr = "127.0.0.1:18080"
+          data_dir = "$RUNNER_TEMP/verify-spa/data"
+          https_enforced = false
+          EOF
+          "$vdef/lgl-server" --config "$RUNNER_TEMP/spa-config.toml" > "$RUNNER_TEMP/spa.log" 2>&1 &
+          srv=$!
+          trap 'kill "$srv" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:18080/healthz > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:18080/healthz | grep -q '"status":"ok"'
+          curl -fs http://127.0.0.1:18080/ -o "$RUNNER_TEMP/spa.html"
+          grep -q '<title>Libri gratia librorum</title>' "$RUNNER_TEMP/spa.html"
+          grep -q 'type="module"' "$RUNNER_TEMP/spa.html"
+          grep -q '/assets/' "$RUNNER_TEMP/spa.html"
+          ! grep -q 'The library web app is not built' "$RUNNER_TEMP/spa.html"
+          kill "$srv" 2>/dev/null || true
+          trap - EXIT
+
+          # --- Fastembed tarball: checksums + real embedding. ---
+          vfe="$(mktemp -d)"
+          tar -xzf "lgl-${TAG}-linux-x86_64-fastembed.tar.gz" -C "$vfe"
+          (cd "$vfe" && sha256sum -c SHA256SUMS)
+          test -f "$vfe/lib/libonnxruntime.so"
+          "$vfe/lgl-server" --config "$vfe/config.example.toml" --check-config
+          # No link-time ONNX: the shipped binaries must not carry a
+          # DT_NEEDED on libonnxruntime (the .so is dlopened).
+          if ldd "$vfe/lgl-server" | grep -q libonnxruntime; then
+            echo 'unexpected DT_NEEDED on libonnxruntime in dynamic build' >&2
+            exit 1
+          fi
+
+          # Scratch collection with ONE tiny EPUB (mirrors the formats
+          # crate's test fixture shape: mimetype + container + OPF +
+          # spine xhtml with a real paragraph, which is what gets
+          # chunked and embedded).
+          make_books() {
+            mkdir -p "$1"
+            python3 - "$1/sample.epub" <<'PYEOF'
+          import sys, zipfile
+          out = sys.argv[1]
+          container = """<?xml version="1.0"?>
+          <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+            <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+          </container>"""
+          opf = """<?xml version="1.0" encoding="utf-8"?>
+          <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:title>Verify Book</dc:title>
+              <dc:creator>Release CI</dc:creator>
+              <dc:language>en</dc:language>
+              <dc:identifier opf:scheme="isbn">978-0-00-000000-0</dc:identifier>
+            </metadata>
+            <manifest><item id="t" href="t.xhtml" media-type="application/xhtml+xml"/></manifest>
+            <spine><itemref idref="t"/></spine>
+          </package>"""
+          xhtml = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Verify</title></head><body><p>The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. How vexingly quick daft zebras jump.</p></body></html>"""
+          with zipfile.ZipFile(out, "w") as z:
+              z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+              z.writestr("META-INF/container.xml", container)
+              z.writestr("OEBPS/content.opf", opf)
+              z.writestr("OEBPS/t.xhtml", xhtml)
+          PYEOF
+          }
+          setup_data() {
+            make_books "$1/books"
+            "$vfe/lgl" --data-dir "$1/data" collection-add "$1/books" --name main --mode readonly
+            "$vfe/lgl" --data-dir "$1/data" scan main
+          }
+
+          # Positive: `lib/` present, no ORT_DYLIB_PATH, run from an
+          # unrelated cwd. Expect a real embedding of the sample book:
+          # no degrade warning, and the model cache got populated.
+          ok="$RUNNER_TEMP/verify-ok"
+          setup_data "$ok"
+          out="$(cd "$RUNNER_TEMP" && env -u ORT_DYLIB_PATH "$vfe/lgl" --data-dir "$ok/data" index --embed-model nomic-embed-text-v1.5-quantized 2>&1)"
+          echo "$out"
+          echo "$out" | grep -Eq "indexed=[1-9]"
+          ! echo "$out" | grep -q "embedding failed"
+          test -d "$ok/data/fastembed_cache"
+
+          # Negative: `lib/` removed. Same command must degrade to the
+          # text-only warning with exit code 0 (never a panic/crash),
+          # and the indexing itself must still succeed.
+          bad="$RUNNER_TEMP/verify-bad"
+          setup_data "$bad"
+          mv "$vfe/lib" "$vfe/lib.gone"
+          out="$(cd "$RUNNER_TEMP" && env -u ORT_DYLIB_PATH "$vfe/lgl" --data-dir "$bad/data" index --embed-model nomic-embed-text-v1.5-quantized 2>&1)"
+          rc=$?
+          echo "$out"
+          test "$rc" -eq 0
+          missing_so_warn "$out"
+          echo "$out" | grep -Eq "indexed=[1-9]"
+
       # Create the GitHub Release if missing (auto-generated notes
-      # only), then upload the asset. No `--clobber`: a re-run for
+      # only), then upload both assets. No `--clobber`: a re-run for
       # an already-published tag fails at this upload instead of
-      # silently replacing the asset (see Concurrency above).
+      # silently replacing an asset (see Concurrency above).
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          asset="lgl-${TAG}-linux-x86_64.tar.gz"
           if gh release view "$TAG" > /dev/null 2>&1; then
             echo "Release $TAG already exists; uploading without --clobber."
           else
             gh release create "$TAG" --generate-notes
           fi
-          gh release upload "$TAG" "$asset"
+          gh release upload "$TAG" "lgl-${TAG}-linux-x86_64.tar.gz" "lgl-${TAG}-linux-x86_64-fastembed.tar.gz"

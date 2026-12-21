@@ -88,6 +88,19 @@ max_upload_bytes = 524288000
 # (otherwise embeddings are unavailable and search degrades to
 # fulltext with a warning). Init is lazy: the
 # server never blocks or downloads at startup.
+#
+# ONNX Runtime is loaded dynamically: the binaries link only ort's
+# Rust shim, and libonnxruntime.so (ONNX Runtime 1.31.0) is shipped
+# separately in lib/ next to the binaries (or use the pre-built
+# lgl-<tag>-linux-x86_64-fastembed.tar.gz tarball, which lays out
+# exactly that way) and dlopened on first use. No environment
+# variables are needed in the standard layout — the location is
+# resolved relative to the binaries themselves. Set ORT_DYLIB_PATH
+# only to point at a system ONNX install instead. If the .so cannot
+# be loaded, embeddings are unavailable and search degrades to
+# fulltext with a warning — the server still starts. For a
+# from-source build, put the official .so (see README,
+# "Optional: semantic embeddings") into target/release/lib/.
 # Env overrides: LGL_EMBEDDINGS_ENABLED, LGL_EMBED_MODEL,
 # LGL_EMBED_DIMS.
 # [embeddings]

@@ -89,15 +89,18 @@ Releases are built only from version tags. Pushing a tag matching
 `v*` (for example `git tag v1.2.3` followed by
 `git push origin v1.2.3`) triggers `.github/workflows/release.yml`,
 which builds the frontend, then `cargo build --release --locked`
-(default features — embeddings stay an opt-in rebuild, see
-"Optional: semantic embeddings" below), packages
-`lgl-<tag>-linux-x86_64.tar.gz`, verifies the extracted binaries
-(including that the server serves the real SPA, not the
-placeholder), and publishes a GitHub Release for the tag with
-auto-generated notes. The tarball is a single
-`x86_64-unknown-linux-gnu` (glibc/Debian) build — there is no musl
-variant (see the `Dockerfile` header for why). Pushes to `main` do
-not build a release.
+(default features — embeddings stay an opt-in rebuild on the
+fastembed tarball, see "Optional: semantic embeddings" below),
+packages TWO tarballs — `lgl-<tag>-linux-x86_64.tar.gz` (the default
+build) and, as a second asset, `lgl-<tag>-linux-x86_64-fastembed.tar.gz`
+(the embeddings build, see below) — verifies the extracted trees
+(checksums + `--check-config` + a live SPA smoke on the default
+tarball, plus a real quantized-model embedding and a missing-`.so`
+degrade check on the fastembed tarball),
+and publishes a GitHub Release for the tag with auto-generated notes. Each tarball is
+a single `x86_64-unknown-linux-gnu` (glibc/Debian) build — there is
+no musl variant (see the `Dockerfile` header for why). Pushes to
+`main` do not build a release.
 
 Install on a fresh Linux (x86_64, glibc) machine / LXC:
 
@@ -122,6 +125,15 @@ scan — exactly as in Quick start above, with `./lgl` /
 config.toml` (or with `LGL_BIND_ADDR` / `LGL_DATA_DIR` instead of a
 config file, as above).
 
+The fastembed tarball (`lgl-<tag>-linux-x86_64-fastembed.tar.gz`,
+the embeddings-enabled build) has the same shape plus a `lib/`
+directory next to the binaries holding `libonnxruntime.so` (and its
+`libonnxruntime_providers_shared.so` sibling). The binaries locate
+it relative to themselves — nothing to install or configure; keep
+`lib/` in place, and if it goes missing, embeddings degrade to
+fulltext with a warning (the server still starts and scans/indexes
+text-only).
+
 Update an existing install:
 
 ```sh
@@ -142,12 +154,43 @@ and data directory; only the two binaries are replaced.
 ### Optional: semantic embeddings
 
 Off by default (full-text search then behaves exactly as Phase A). To
-enable semantic/hybrid search, the binaries must be rebuilt with the
-feature flag at BUILD time (the flag lives on the `lgl-embed` crate —
-a bare `--features fastembed` does not resolve on the binary crates):
+enable semantic/hybrid search, use the fastembed build — either as
+the published `lgl-<tag>-linux-x86_64-fastembed.tar.gz` tarball
+(pre-built, below) or by rebuilding with the feature flag at BUILD
+time (the flag lives on the `lgl-embed` crate — a bare
+`--features fastembed` does not resolve on the binary crates):
 
 ```sh
 cargo build --release -p lgl-server -p lgl-cli --features lgl-embed/fastembed
+```
+
+ONNX Runtime is loaded **dynamically**: the binaries link only ort's
+Rust shim (`ort` `load-dynamic` — no ONNX code is baked in), and
+`libonnxruntime.so` (ONNX Runtime **1.31.0**, the version that
+matches the linked ort API level) is shipped separately as
+`lib/libonnxruntime.so` next to the binaries (plus the upstream
+`libonnxruntime_providers_shared.so` sibling in the same directory)
+and `dlopen`ed on first use. No environment variables are needed:
+the binaries find `lib/` relative to themselves (any cwd works) —
+set `ORT_DYLIB_PATH` only to point at a system ONNX install or a
+dev checkout instead. If the `.so` cannot be loaded, embeddings
+become unavailable and search degrades to fulltext with a warning
+(the server still starts and scans/indexes text-only; no panic, no
+startup failure).
+
+For a from-source build, place the `.so` yourself after building
+(e.g. download the official ONNX Runtime release
+`onnxruntime-linux-x64-1.31.0.tgz` from
+`github.com/microsoft/onnxruntime` and install its `lib/` contents
+into `target/release/lib/`):
+
+```sh
+curl -L https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/onnxruntime-linux-x64-1.31.0.tgz -o onnx.tgz
+tar -xzf onnx.tgz -C /tmp/onnx
+mkdir -p target/release/lib
+cp -a /tmp/onnx/onnxruntime-linux-x64-1.31.0/lib/libonnxruntime.so* \
+      /tmp/onnx/onnxruntime-linux-x64-1.31.0/lib/libonnxruntime_providers_shared.so \
+      target/release/lib/
 ```
 
 Then set in `config.toml`:
