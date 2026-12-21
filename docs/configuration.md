@@ -39,6 +39,22 @@ with `cargo build --release -p lgl-server -p lgl-cli --features lgl-embed/fastem
 without it, the server still starts
 and search degrades to FTS with a startup warning.
 
+ONNX Runtime is loaded dynamically: the fastembed binaries link only
+ort's Rust shim, and `libonnxruntime.so` (ONNX Runtime 1.31.0, matching
+the linked ort API level) is shipped separately and `dlopen`ed on first
+use. Standard layout (the `lgl-<tag>-linux-x86_64-fastembed.tar.gz`
+tarball and the recommended from-source install alike): the `.so` lives
+in `lib/` next to the binaries (`lib/libonnxruntime.so` plus the
+upstream `lib/libonnxruntime_providers_shared.so` sibling) and is
+located relative to the binaries themselves — no environment variables,
+any cwd. Set `ORT_DYLIB_PATH` (the same override ort documents for
+`load-dynamic`) only to point at a system ONNX install or dev checkout
+instead. If the `.so` cannot be loaded, embeddings are unavailable and
+the server degrades to FTS with a warning — it still starts, scans, and
+indexes text-only (no panic, no startup failure). From-source builds
+place the `.so` into `target/release/lib/` (the exact download/install
+commands are in [`README.md`](../README.md), "Optional: semantic embeddings").
+
 - Model weights download on first use into `<data_dir>/fastembed_cache`
   (first run needs network). Initialization is lazy, so server startup
   never blocks or downloads anything.

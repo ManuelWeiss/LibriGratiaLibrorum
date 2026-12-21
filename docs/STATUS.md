@@ -3741,3 +3741,82 @@ a follow-up slice, not done here).
 Next slice: cut the first real `v*` tag and confirm the Release
 + asset + generated notes land; after that, native LXC/bare-metal
 deployment docs (systemd unit) as a separate follow-up.
+
+## Dynamic ONNX loading for the fastembed build (landed, `opencode/embed-dynamic`)
+
+The `lgl-embed/fastembed` feature no longer statically links ONNX
+Runtime: the binaries now link only ort's Rust shim (`ort`
+`load-dynamic` — `ort-sys` with `disable-linking`, loaded via
+`libloading`/`preload-dylibs`), and `libonnxruntime.so` (ONNX
+Runtime **1.31.0**) ships separately as `lib/libonnxruntime.so`
+next to the binaries, `dlopen`ed on first use. The model-weights
+download (`<data_dir>/fastembed_cache`) is unchanged. Measured
+release sizes: default `lgl` 16.6 MB / `lgl-server` 27.3 MB
+(byte-identical to before), dynamic `lgl` 24.2 MB /
+`lgl-server` 30.7 MB (vs static 53.8 / 60.4 MB) — the 29 MB ONNX
+payload now ships once, instead of ~33–37 MB baked into each
+binary.
+
+| Surface | Behaviour |
+|---|---|
+| Cargo | Workspace `fastembed`: `default-features = false`, `["ort-load-dynamic", "hf-hub-rustls-tls"]` — `ort-load-dynamic` implies `onnx`, so a bare `onnx` is not listed; every `default` entry stays off (documented in the `Cargo.toml` comment): `image-models` (unused `ImageEmbedding` surface), `onig`/`fancy-regex` (tokenizer regex backend; already off in the static build), candle/GPU/accelerator EPs, `optimum-cli`, `online` (rustls chosen), all `ort-download-binaries*` (the point of the change — ort-sys never downloads ONNX; model download is HF Hub, unchanged). `lgl-embed/fastembed` now also enables a direct `ort = "=2.0.0-rc.15"` (`load-dynamic`) so the provider owns the registration call; fastembed unifies `ndarray`/`std`/`api-24` onto the same crate build (`api-24` ⇒ loaded `.so` must report ONNX Runtime ≥ 1.24; shipped 1.31.0 is the exact `ms@1.31.0` dist ort's own table names). Lock diff: out `hmac-sha256`/`lzma-rust2`/`ureq` (build-time download/verify), in `libloading 0.9.1`. `unsafe_code = "forbid"` holds: diff contains no `unsafe` in our crates (only a comment saying so) |
+| `.so` discovery | `lgl-embed/src/provider.rs`: `discover_onnx_runtime()` = `$ORT_DYLIB_PATH` when set (ort's own documented override), else `<current_exe>/lib/<dylib>` (release-tarball layout — no env, any cwd), else the bare name. `onnx_environment()` does the single lazy `ort::init_from` + `build` into a cached shared `Environment` passed to fastembed via `with_environment`; failures are NOT cached (retryable by dropping the `.so` in without restart). Every load-failure mode (absent file, foreign shared object, runtime too old) returns `Err` from `init_from` — this never panics. Missing/incompatible `.so` → `EmbedError::Init` → existing degrade paths (text-only indexing + FTS search + warning); server startup unaffected |
+| Release workflow | Second asset `lgl-<tag>-linux-x86_64-fastembed.tar.gz` (`lgl`, `lgl-server`, `lib/`, `config.example.toml`, `SHA256SUMS` covering all). Downloads the pinned OFFICIAL ONNX Runtime release — `https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/onnxruntime-linux-x64-1.31.0.tgz`, sha256 `cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57` — digest-verified before extraction, installs `libonnxruntime.so*` + the `$ORIGIN`-relative `libonnxruntime_providers_shared.so` sibling into `lib/`. New verify-from-extraction step (the README/STATUS claim now exists for real): checksums + `--check-config` on both trees, a live SPA smoke on the default tree, an `ldd` no-DT_NEEDED assertion, then a REAL quantized-model embedding via `lgl index --embed-model nomic-embed-text-v1.5-quantized` from the extracted fastembed tree (`env -u ORT_DYLIB_PATH`, foreign cwd), and the `lib/`-removed degrade case (exit 0, warn, text-only index — never panic). Default tarball name/shape unchanged |
+| Docs | Same feature name; README gains the tarball layout, the `.so` source + `target/release/lib/` install commands (verified), and the missing-`.so` behaviour; `config.example.toml` + `docs/configuration.md` match |
+
+### Verification
+
+- **Step 0 spike (proven, not read):** standalone crate with the
+  exact planned feature set (`ort-load-dynamic` +
+  `hf-hub-rustls-tls`, direct `ort/load-dynamic`) builds with no
+  `download-binaries`, `ldd` shows no ONNX `DT_NEEDED`; with the
+  official 1.31.0 `.so` in `lib/` next to the binary (env unset,
+  cwd `/`) a real `nomic-embed-text-v1.5-quantized` embedding ran
+  (`n=2`, 768-dim, norm 0.999999); missing `.so` → `dlopen
+  failed` error, exit 0; foreign shared object (`libc`) →
+  `does not export OrtGetApiBase`, exit 0; fastembed's own default
+  discovery path (flat `.so` next to exe) also embeds identically
+  (same first-4 floats) and also degrades cleanly when absent.
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy -p lgl-embed --all-targets --features fastembed
+  -- -D warnings` clean; `cargo clippy --workspace --all-targets
+  -- -D warnings` clean; `cargo test --workspace` (default
+  features) **472 passed, 0 failed** (per-crate unchanged from
+  main: api 2, auth 7, calibre 10, cli 10, collfs 15, core 2,
+  embed 8, formats 47, jobs 4, scanner 40, server 288, storage
+  39); `cargo test -p lgl-embed --features fastembed` 8/8,
+  including the NEW `fastembed_provider_without_so_reports_init_error`
+  (missing `.so` → `Err(Init)`, no panic, no network); `cargo
+  audit` exit 0 (nothing new — `libloading` clean; the existing
+  fxhash/RUSTSEC-2025-0057 ignore untouched); `cargo deny check`
+  all ok (advisories/bans/licenses/sources).
+- Release sizes (pasted from `ls -la`): default `lgl` 16642000 /
+  `lgl-server` 27342192; dynamic `lgl` 24153600 / `lgl-server`
+  30730512 (rebuilt twice, byte-identical sizes — reproducible).
+- **Workflow rehearsed locally, step-for-step, with a rehearsal
+  tag** (tarballs built with the workflow's own commands; the
+  `Verify extracted tarballs` `run:` block executed verbatim):
+  tarballs `lgl-v0.0.0-sim-linux-x86_64.tar.gz` (15 MB) and
+  `lgl-v0.0.0-sim-linux-x86_64-fastembed.tar.gz` (30 MB);
+  `sha256sum -c` OK everywhere; `--check-config` ok on both;
+  SPA smoke on the default tree: `/healthz` ok, `/` serves the
+  real SPA (title/module/assets, no placeholder); `ldd` no-ONNX
+  assertion; positive embed: `index: indexed=1`, no warning, and
+  the DB ground truth shows 1 chunk + 1 vector (2048 B = 512×f32)
+  with identity `nomic-embed-text-v1.5-quantized:512:lgl-embed/0.1.0`
+  (132 MB model cache populated); negative (`.so` removed):
+  warning `ONNX Runtime not loadable at …/lib/libonnxruntime.so`
+  + `index: indexed=1`, exit 0, zero `panicked` occurrences, DB
+  ground truth 1 chunk / 0 vectors / NULL identity. Server from
+  the extracted fastembed tree with embeddings enabled:
+  `--check-config` ok, boots, HTTP 200 with the real SPA. Workflow
+  YAML parses (`python3 yaml.safe_load`) and every `run:` block
+  passes `bash -n`.
+- Honesty note: the workflow still has never run on GitHub (no
+  real `v*` tag pushed) — it is simulation-verified only, on the
+  same basis as the `release-ci` entry. The first real tag push
+  (which will publish BOTH tarballs after the verify step) is its
+  acceptance run. Pre-existing doc gap closed incidentally: the
+  `release-ci` STATUS entry described a verify-from-extraction
+  step that was not in the landed workflow; it is now present
+  (and covers the SPA smoke as claimed).
