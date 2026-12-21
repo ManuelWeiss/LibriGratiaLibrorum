@@ -3653,3 +3653,91 @@ Next slice: nothing in this scope remains; follow-ups are
 outside `/search` (e.g. no unification with the Library
 metadata search, and no true-semantic e2e until an e2e boot
 with embeddings enabled exists).
+
+## CI release builds on version tags (landed, `opencode/release-ci`)
+
+Workflow + docs only (no Rust files changed, `git diff --stat
+crates/` empty). `.github/workflows/release.yml`: trigger ONLY on
+pushed `v*` tags (no branch trigger, no tag created; `main` pushes
+do not build a release); single `x86_64-unknown-linux-gnu` build on
+`ubuntu-latest` (glibc/Debian, no musl cross-build — Dockerfile
+rationale, stated in the workflow header); frontend
+(`npm --prefix frontend ci` + `run build`) BEFORE
+`cargo build --release --locked` (default features, no `fastembed`
+variant — embeddings stay the opt-in documented rebuild), same
+order as the Dockerfile; tarball `lgl-<tag>-linux-x86_64.tar.gz`
+containing `lgl`, `lgl-server`, `config.example.toml`,
+`SHA256SUMS` (hashes of the other three, generated before `tar`);
+verify-from-extraction before publish (`sha256sum -c`,
+`lgl --help`, `lgl-server --check-config` on a minimal config, live
+`/healthz` + `/` smoke on a scratch data dir asserting the real
+SPA — module script + `/assets/`, placeholder sentence absent,
+since both pages share the `<title>`); publish via the built-in
+`gh` CLI with `GH_TOKEN` (`gh release create --generate-notes`
+when missing, then `gh release upload` without `--clobber` — a
+re-run for a published tag fails at upload instead of silently
+replacing the asset); `contents: write` on the release job only
+(`ci.yml` untouched; `actions/checkout@v7` +
+`actions-rust-lang/setup-rust-toolchain@v2` reused from `ci.yml`,
+Node 26 per the Dockerfile, `actions/setup-node@v4` added for the
+frontend build); `concurrency: release-${{ github.ref }}` without
+cancel-in-progress. `gh` over a third-party release action:
+`gh` is preinstalled on `ubuntu-latest` and does create +
+generated-notes + upload natively, so no new maintainer action
+enters the supply chain. README gains a "Releases" subsection
+under Quick start (how a `v*` tag becomes a GitHub Release, fresh
+install, update = backup via `lgl backup` then replace binaries;
+full backup/restore procedure linked to
+`docs/backup-restore.md`, not duplicated). `docs/deployment.md`
+untouched (Docker-titled; native LXC/systemd deployment docs are
+a follow-up slice, not done here).
+
+### Verification
+
+- Workflow YAML parses (`python3 yaml.safe_load`: trigger is
+  exactly `push: tags: [v*]`, one job, `contents: write` on that
+  job only, step order frontend → cargo → package → verify →
+  publish). No `shellcheck` in the repo (checked `which
+  shellcheck` — absent), so the `run:` shell was reviewed by eye
+  (`set -euo pipefail`, quoted vars, trap-cleaned server, no
+  unquoted expansions).
+- Local packaging simulation (no real tag created, no release
+  published — the workflow itself is unproven until the first real
+  `v*` tag; say so plainly): `npm --prefix frontend ci` (51
+  packages, 2 vulnerabilities, exit 0) → `npm --prefix frontend
+  run build` (`tsc --noEmit` + vite, `dist/index.html` 0.55 kB +
+  hashed assets, exit 0) → `cargo build --release --locked`
+  (finished in 15m13s, `lgl` 16M + `lgl-server` 27M) →
+  tarball `lgl-v0.0.0-sim-linux-x86_64.tar.gz` (15M; `tar -tzf`
+  lists exactly `lgl`, `lgl-server`, `config.example.toml`,
+  `SHA256SUMS`) → extracted to a scratch dir: `sha256sum -c`
+  prints `lgl: OK`, `lgl-server: OK`, `config.example.toml: OK`;
+  `lgl --help` prints the admin CLI usage (exit 0);
+  `lgl-server --config <minimal> --check-config` prints
+  `config ok: bind=127.0.0.1:18080 data_dir=/tmp/opencode/release-verify/data`;
+  live server on `127.0.0.1:18080`: `/healthz` and `/readyz` both
+  `{"status":"ok","version":"0.1.0"}`, `/` serves the real app
+  (`<script type="module" crossorigin
+  src="/assets/main-mtxRINZq.js">`, placeholder sentence "The
+  library web app is not built" absent); README install commands
+  (`tar -xzf … -C`, `sha256sum -c`, `cp config.example.toml
+  config.toml`, `--check-config`, env-var first-admin
+  `lgl user add … --admin --password-stdin`) and the update-flow
+  backup (`lgl --data-dir … backup …/db-sim.sqlite` →
+  `backup written to …`, then `chmod 0600`) all executed green
+  against the simulated tarball.
+- Cheap repo gates on the final tree: `cargo fmt --check` silent
+  (exit 0), `jscpd crates frontend/src --silent --min-lines 10
+  --min-tokens 50 --threshold 5` → 2.93% (exit 0). No Rust changed,
+  so `cargo clippy` / `cargo test --workspace` were not run (task
+  gate definition for workflow+docs slices; the packaging
+  simulation above is the gate evidence).
+- Honesty note: the GitHub Actions workflow has never run — it
+  cannot be proven from here without pushing a real `v*` tag,
+  which would publish a release and pollute the repo. The first
+  real tag push is its acceptance run; until then treat the
+  workflow as simulation-verified only.
+
+Next slice: cut the first real `v*` tag and confirm the Release
++ asset + generated notes land; after that, native LXC/bare-metal
+deployment docs (systemd unit) as a separate follow-up.

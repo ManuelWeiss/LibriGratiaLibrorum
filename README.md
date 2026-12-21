@@ -83,6 +83,62 @@ docker compose run --rm --entrypoint lgl lgl --data-dir /data scan main
 
 Then open the published port (`8080`) and log in as the created user.
 
+### Releases
+
+Releases are built only from version tags. Pushing a tag matching
+`v*` (for example `git tag v1.2.3` followed by
+`git push origin v1.2.3`) triggers `.github/workflows/release.yml`,
+which builds the frontend, then `cargo build --release --locked`
+(default features — embeddings stay an opt-in rebuild, see
+"Optional: semantic embeddings" below), packages
+`lgl-<tag>-linux-x86_64.tar.gz`, verifies the extracted binaries
+(including that the server serves the real SPA, not the
+placeholder), and publishes a GitHub Release for the tag with
+auto-generated notes. The tarball is a single
+`x86_64-unknown-linux-gnu` (glibc/Debian) build — there is no musl
+variant (see the `Dockerfile` header for why). Pushes to `main` do
+not build a release.
+
+Install on a fresh Linux (x86_64, glibc) machine / LXC:
+
+```sh
+# Download lgl-<tag>-linux-x86_64.tar.gz from the GitHub Releases page
+# (https://github.com/ManuelWeiss/LibriGratiaLibrorum/releases),
+# then extract it into an install directory:
+mkdir -p ~/lgl
+tar -xzf lgl-v1.2.3-linux-x86_64.tar.gz -C ~/lgl
+cd ~/lgl
+sha256sum -c SHA256SUMS
+cp config.example.toml config.toml  # then edit bind_addr / data_dir
+./lgl-server --config config.toml --check-config
+```
+
+`SHA256SUMS` (inside the tarball) lists the hashes of `lgl`,
+`lgl-server`, and `config.example.toml`; `sha256sum -c` must print
+`OK` for all three. Then create the first admin, a collection, and
+scan — exactly as in Quick start above, with `./lgl` /
+`./lgl-server` from the install directory in place of
+`./target/release/...` — and run `./lgl-server --config
+config.toml` (or with `LGL_BIND_ADDR` / `LGL_DATA_DIR` instead of a
+config file, as above).
+
+Update an existing install:
+
+```sh
+# 1. Back up first (see docs/backup-restore.md for the full procedure):
+./lgl --data-dir ~/.lgl-data backup ~/.lgl-data/backups/db-$(date +%F).sqlite
+chmod 0600 ~/.lgl-data/backups/db-$(date +%F).sqlite
+# 2. Stop the server, extract the new tarball over the install dir
+#    (re-run sha256sum -c SHA256SUMS + --check-config as above),
+#    then start the server again.
+```
+
+Migrations run automatically at server startup and are not
+reversible, so the backup in step 1 is the rollback path (restore
+the snapshot + previous binaries — see `docs/backup-restore.md`,
+"Interrupted-migration recovery"). Keep your existing `config.toml`
+and data directory; only the two binaries are replaced.
+
 ### Optional: semantic embeddings
 
 Off by default (full-text search then behaves exactly as Phase A). To
