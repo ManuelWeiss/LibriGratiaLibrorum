@@ -68,13 +68,48 @@ rcgen = "0.14"
 jsonschema = { version = "0.65", default-features = false }
 # Local embedding inference (Phase B full-text search). Deliberately NOT a
 # default feature of `lgl-embed`: the default (rustls) feature set below
-# downloads prebuilt ONNX Runtime binaries at build time, which would break
-# the repo's documented offline contract-test workflow
+# once downloaded prebuilt ONNX Runtime binaries at build time, which
+# would break the repo's documented offline contract-test workflow
 # (`cargo test --offline` after `cargo fetch`). Build with
 # `--features fastembed` to enable the real model; tests and default
 # builds use the deterministic `MockProvider` only. rustls is used in
 # preference to native TLS so no OpenSSL toolchain is needed.
-fastembed = { version = "8", default-features = false, features = ["onnx", "hf-hub-rustls-tls", "ort-download-binaries-rustls-tls"] }
+#
+# Dynamic ONNX loading (`ort-load-dynamic`): the binaries link only ort's
+# Rust shim (`ort-sys` built with `disable-linking`, loaded via
+# `libloading`/`preload-dylibs`); `libonnxruntime.so` (ONNX Runtime
+# 1.31.0, matching the `=2.0.0-rc.15` ort pin's `ms@1.31.0` dist table)
+# is dlopened at runtime from `lib/` next to the binaries or from
+# `$ORT_DYLIB_PATH`. No ONNX code is baked into the binaries, so core
+# updates do not re-ship it. Model weights (first use, ~137 MB
+# quantized) still download via HF Hub (`hf-hub-rustls-tls`, unchanged).
+#
+# Minimal feature set (`default-features = false`): `ort-load-dynamic`
+# implies `onnx` (so a bare `onnx` is not listed). Everything else the
+# fastembed `default` would enable stays off: `image-models` (the
+# `ImageEmbedding` surface — lgl-embed uses `TextEmbedding` only),
+# `onig`/`fancy-regex` (tokenizers' regex backend — the nomic
+# tokenizer needs no regex engine; already off in the previous
+# static build), `qwen3*`/`nomic-v2-moe`/`bert-text` (candle backends
+# for other models), `accelerate`/`mkl`/`cuda`/`metal`/`cudnn`/
+# `directml`/`webgpu` (accelerator EPs — stock CPU build only),
+# `optimum-cli` (test helper), `online` (alias of the native-TLS
+# hf-hub variant; rustls is enabled instead), and all
+# `ort-download-binaries*` variants (replaced by `ort-load-dynamic` —
+# the build never downloads ONNX Runtime anymore, so its TLS features
+# are dead weight; model download uses `hf-hub-rustls-tls`).
+fastembed = { version = "8", default-features = false, features = ["ort-load-dynamic", "hf-hub-rustls-tls"] }
+# Direct ort dep (same exact pin fastembed itself uses) so lgl-embed
+# can own the runtime registration call: `ort::init_from(...)` for the
+# `.so` in `lib/` next to the binaries, before session creation.
+# `load-dynamic` transitively enables `std` + `preload-dylibs`
+# (`libloading`) + `ort-sys/disable-linking`. fastembed unifies the
+# remaining features (`ndarray`, `std`, `api-24`) on the same crate
+# build; `api-24` means the loaded `.so` must report ONNX Runtime
+# >= 1.24 (we ship 1.31.0, the exact version ort's own `dist.tsv`
+# names for this pin). `unsafe_code = "forbid"` still holds: every
+# call used here is safe Rust; the `unsafe` stays inside ort itself.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
 
 argon2 = "0.6"
 password-hash = "0.6"

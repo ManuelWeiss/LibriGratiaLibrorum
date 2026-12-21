@@ -109,6 +109,26 @@ async fn fastembed_provider_without_feature_errors() {
     assert!(matches!(err, EmbedError::FeatureDisabled));
 }
 
+/// With the `fastembed` feature the provider must report unavailable
+/// (`EmbedError::Init`), never panic, when the ONNX Runtime `.so`
+/// cannot be loaded. Deterministic in CI: test binaries run from
+/// `target/{debug,release}/deps/`, where no `lib/libonnxruntime.so`
+/// sits next to them. For a deterministic local run of this one test,
+/// point `ORT_DYLIB_PATH` at a nonexistent path (the discovery honors
+/// it, so the expectation holds even if a `.so` happens to sit next to
+/// your test binary).
+#[cfg(feature = "fastembed")]
+#[tokio::test]
+async fn fastembed_provider_without_so_reports_init_error() {
+    use crate::FastEmbedProvider;
+    let p = FastEmbedProvider::new("nomic-embed-text-v1.5-quantized", 512, None).unwrap();
+    let err = p
+        .embed_batch(&["hello world".to_string()], EmbedInputType::Query)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EmbedError::Init(_)), "got {err:?}");
+}
+
 #[tokio::test]
 async fn mock_documents_batching_matches_single_calls() {
     let m = MockProvider::new(64);
