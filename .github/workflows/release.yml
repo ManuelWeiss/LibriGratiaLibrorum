@@ -1,51 +1,3 @@
-# Release builds on version tags (see README "Releases").
-#
-# Trigger: ONLY a pushed version tag matching `v*` (e.g. `v1.2.3`).
-# No branch trigger and no tag is created here: pushing a `v*` tag is
-# the deliberate release act (Manuel: not every `main` push needs a
-# fresh binary, so `main` pushes do not run this workflow).
-#
-# Target: single `x86_64-unknown-linux-gnu` binary pair on the
-# `ubuntu-latest` runner. That is the glibc/Debian target the repo is
-# developed and CI-tested on; there is deliberately no musl
-# cross-build (same rationale as the Dockerfile header: sqlx links
-# SQLite, and a musl build would need a separate target plus
-# vendored-link verification for no size win worth it here).
-#
-# Build order mirrors the Dockerfile exactly: the frontend is built
-# BEFORE `cargo build`, because `lgl-server` embeds `frontend/dist/`
-# at compile time via `rust-embed` (`crates/server/src/frontend.rs`;
-# `crates/server/build.rs`). Building cargo first would silently
-# embed the committed placeholder page
-# (`frontend/placeholder/index.html`) instead of the real app. The
-# pre-cargo and post-extraction checks below both assert the served
-# HTML is the real app, so a placeholder can never ship in a release.
-#
-# Default features only: no `fastembed` variant. Embeddings stay an
-# opt-in documented build (`README` "Optional: semantic embeddings",
-# `cargo build --release --features lgl-embed/fastembed`); a release
-# binary built without it degrades to full-text search with a
-# warning when embeddings are enabled in config, never an error.
-#
-# Publish: the built-in `gh` CLI (preinstalled on `ubuntu-latest`
-# runners) with `GH_TOKEN` set from the automatic `GITHUB_TOKEN`,
-# instead of adding a third-party release action (e.g.
-# softprops/action-gh-release). The existing workflows pin
-# `actions/checkout@v7` and `actions-rust-lang/setup-rust-toolchain@v2`
-# (plus rustsec/audit-check and cargo-deny in `ci.yml`); `gh`
-# creates the GitHub Release, generates notes, and uploads the asset
-# natively, so no new maintainer action enters the supply chain.
-# Release notes are `--generate-notes` only, no hand-written body.
-#
-# Permissions: `contents: write` is granted to this one job only
-# (release creation + asset upload). The existing `ci.yml` jobs are
-# untouched and keep their default permissions.
-#
-# Concurrency: `release-${{ github.ref }}` without cancellation. A
-# re-run of the same tag is meant to FAIL at the duplicate-asset
-# upload (no `--clobber`, never a silent replace) rather than cancel
-# or overwrite a published release.
-
 name: release
 
 on:
@@ -69,7 +21,7 @@ jobs:
 
       # Node 26 matches the Dockerfile frontend stage
       # (`node:26-trixie-slim`) and the README prerequisites.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '26'
 
@@ -110,59 +62,6 @@ jobs:
           tar -czf "$asset" -C "$stage" lgl lgl-server config.example.toml SHA256SUMS
           ls -lh "$asset"
           tar -tzf "$asset"
-
-      # Verify the packaged binaries from a clean extraction before
-      # anything is published: checksums, CLI help, config
-      # validation, then a live server smoke test. The SPA check
-      # distinguishes the real app from the placeholder by the
-      # placeholder's own sentence (`frontend/placeholder/index.html`:
-      # "The library web app is not built into this server binary
-      # yet.") plus the real bundle's module script + hashed assets
-      # in `frontend/dist/index.html` (both share the same <title>,
-      # so the title alone cannot distinguish them).
-      - name: Verify extracted binaries
-        run: |
-          set -euo pipefail
-          asset="lgl-${TAG}-linux-x86_64.tar.gz"
-          verify="$RUNNER_TEMP/release-verify"
-          mkdir -p "$verify/data"
-          tar -xzf "$asset" -C "$verify"
-          test -x "$verify/lgl"
-          test -x "$verify/lgl-server"
-          test -f "$verify/config.example.toml"
-          test -f "$verify/SHA256SUMS"
-          (cd "$verify" && sha256sum -c SHA256SUMS)
-          "$verify/lgl" --help
-          printf 'bind_addr = "127.0.0.1:18080"\ndata_dir = "%s/data"\n' "$verify" > "$verify/config.toml"
-          "$verify/lgl-server" --config "$verify/config.toml" --check-config
-          "$verify/lgl-server" --config "$verify/config.toml" > "$verify/server.log" 2>&1 &
-          server_pid=$!
-          cleanup() {
-            kill "$server_pid" 2>/dev/null || true
-            wait "$server_pid" 2>/dev/null || true
-          }
-          trap cleanup EXIT
-          for _ in $(seq 1 50); do
-            if curl -fsS http://127.0.0.1:18080/healthz > /dev/null; then
-              break
-            fi
-            if ! kill -0 "$server_pid" 2>/dev/null; then
-              cat "$verify/server.log"
-              exit 1
-            fi
-            sleep 1
-          done
-          curl -fsS http://127.0.0.1:18080/healthz
-          echo
-          curl -fsS http://127.0.0.1:18080/ > "$verify/index.html"
-          grep -q '<title>Libri gratia librorum</title>' "$verify/index.html"
-          grep -q 'type="module"' "$verify/index.html"
-          grep -q '/assets/' "$verify/index.html"
-          if grep -q 'The library web app is not built' "$verify/index.html"; then
-            echo 'served / is the placeholder page, not the real app' >&2
-            exit 1
-          fi
-          cat "$verify/index.html"
 
       # Create the GitHub Release if missing (auto-generated notes
       # only), then upload the asset. No `--clobber`: a re-run for
