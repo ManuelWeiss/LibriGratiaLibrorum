@@ -40,6 +40,111 @@ test("library search + select + bulk edit applies to both", async ({ page }) => 
   await expect(page.getByRole("link", { name: BULK_BETA_TITLE })).toBeVisible();
 });
 
+test("bulk edit dialog is an overlay with aligned checkbox-only fields", async ({ page }) => {
+  await loginAsAlice(page);
+
+  await searchLibrary(page, "Bulk");
+  await expect(page.getByRole("link", { name: BULK_ALPHA_TITLE })).toBeVisible();
+  await expect(page.getByRole("link", { name: BULK_BETA_TITLE })).toBeVisible();
+
+  await page.getByLabel(`Select ${BULK_ALPHA_TITLE}`, { exact: true }).check();
+  await page.getByLabel(`Select ${BULK_BETA_TITLE}`, { exact: true }).check();
+  await expect(page.getByText("2 selected")).toBeVisible();
+
+  await page.getByRole("button", { name: "Actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+
+  // Overlay dialog contract: role/aria-modal + heading, and a
+  // fixed full-viewport backdrop (not in-flow panel content).
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toHaveAttribute("aria-modal", "true");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Edit 2 selected books" })).toBeVisible();
+  await expect(dialog.getByText("Tick the fields to change; unticked fields are left unchanged.")).toBeVisible();
+
+  const viewport = page.viewportSize();
+  expect(viewport).not.toBeNull();
+  const overlayBox = await page.locator(".bulk-edit-overlay").boundingBox();
+  expect(overlayBox).not.toBeNull();
+  expect(overlayBox?.x).toBe(0);
+  expect(overlayBox?.y).toBe(0);
+  expect(overlayBox?.width).toBe(viewport?.width);
+  expect(overlayBox?.height).toBe(viewport?.height);
+
+  const dialogBox = await dialog.boundingBox();
+  expect(dialogBox).not.toBeNull();
+  expect(dialogBox?.x).toBeGreaterThan(0);
+  expect(dialogBox?.x ?? 0).toBeLessThan(viewport?.width ?? 0);
+  expect((dialogBox?.x ?? 0) + (dialogBox?.width ?? 0)).toBeLessThanOrEqual(viewport?.width ?? 0);
+  expect((dialogBox?.y ?? 0) + (dialogBox?.height ?? 0)).toBeLessThanOrEqual(viewport?.height ?? 0);
+  // Viewport-centered horizontally (flex `margin: auto` on the card).
+  const expectedX = ((viewport?.width ?? 0) - (dialogBox?.width ?? 0)) / 2;
+  expect(Math.abs((dialogBox?.x ?? 0) - expectedX)).toBeLessThanOrEqual(2);
+
+  // The backdrop intercepts pointer events over the bulk bar
+  // behind it (the list is inert while the dialog is open).
+  const hit = await page.evaluate(() => {
+    const bar = document.querySelector(".bulk-bar-sticky");
+    if (!bar) return null;
+    const rect = bar.getBoundingClientRect();
+    const el = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return el?.closest(".bulk-edit-overlay") ? "overlay" : (el?.className ?? null);
+  });
+  expect(hit).toBe("overlay");
+
+  // Checkbox-only rows: no visible "Apply" word in any row; the
+  // only visible "Apply" in the dialog is the footer button.
+  const rowTexts = await dialog.locator(".bulk-edit-row").allInnerTexts();
+  expect(rowTexts.length).toBeGreaterThan(0);
+  for (const rowText of rowTexts) {
+    expect(rowText).not.toContain("Apply");
+  }
+  const dialogText = (await dialog.innerText()) ?? "";
+  expect(dialogText.match(/Apply/g) ?? []).toHaveLength(1);
+
+  // Aligned fields: every input/textarea shares the same left
+  // (and right) edge regardless of kind or label length.
+  const fields = dialog.locator(".bulk-edit-field input, .bulk-edit-field textarea");
+  await expect(fields).toHaveCount(10);
+  const lefts: number[] = [];
+  const rights: number[] = [];
+  for (let i = 0; i < (await fields.count()); i += 1) {
+    const field = fields.nth(i);
+    await field.scrollIntoViewIfNeeded();
+    const box = await field.boundingBox();
+    expect(box).not.toBeNull();
+    lefts.push(box?.x ?? 0);
+    rights.push((box?.x ?? 0) + (box?.width ?? 0));
+  }
+  expect(Math.max(...lefts) - Math.min(...lefts)).toBeLessThanOrEqual(2);
+  expect(Math.max(...rights) - Math.min(...rights)).toBeLessThanOrEqual(2);
+
+  // Focus moves into the dialog on open (first checkbox).
+  await expect(page.getByLabel("Apply Title", { exact: true })).toBeFocused();
+
+  // Escape closes the overlay and returns focus to Actions.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("button", { name: "Actions", exact: true })).toBeFocused();
+
+  // Reopen and drive the happy path through the dialog.
+  await page.getByRole("button", { name: "Actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+
+  const tag = `e2ebulkdlg${uniqueSuffix()}`;
+  await page.getByLabel("Apply Tags (comma-separated)", { exact: true }).check();
+  await page.getByLabel("Tags (comma-separated)", { exact: true }).fill(tag);
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+
+  await expect(page.getByText("Updated 2 books.")).toBeVisible();
+  await expect(page.locator(".bulk-bar-sticky")).toBeHidden();
+
+  await searchLibrary(page, tag);
+  await expect(page.getByRole("link", { name: BULK_ALPHA_TITLE })).toBeVisible();
+  await expect(page.getByRole("link", { name: BULK_BETA_TITLE })).toBeVisible();
+});
+
 test("library Actions menu keyboard: Enter opens + focuses first, arrows wrap, Home/End, Escape refocuses, Tab leaves, disabled items skipped", async ({
   page,
 }) => {

@@ -94,6 +94,10 @@
   /* Elevation (DESIGN.md Elevation): sticky chrome + overlays. */
   --shadow-sticky: 0 1px 2px rgb(15 23 42 / 0.06);
   --shadow-overlay: 0 8px 24px rgb(15 23 42 / 0.12);
+  /* Overlay-dialog backdrop scrim (DESIGN.md Elevation bulk-edit
+   * dialog contract): ink at 40%, same hue as the overlay
+   * shadow; no DESIGN.md color token exists for a scrim yet. */
+  --color-backdrop: rgb(15 23 42 / 0.4);
   /* Layering (DESIGN.md Elevation): overlays paint above page
    * content (bulk bar, tables); sticky chrome stays under them. */
   --z-overlay: 20;
