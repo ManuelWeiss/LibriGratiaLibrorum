@@ -1466,6 +1466,61 @@
         ],
         "type": "object"
       },
+      "ScanLockDto": {
+        "description": "One collection's scan-lock state for the admin Scans view.\n`locked_until` is the raw stored string (or null); `lock_held`\napplies the storage held rule (`locked_until IS NOT NULL AND\nlocked_until >= datetime('now')`), so an expired lease reads as\nidle. Collections with no `scanner_state` row read as\n`generation: 0`, `locked_until: null`, `lock_held: false`,\n`last_outcome: null`, `updated_at: null`. No paths or secrets —\n`locked_until`/`last_outcome` are safe operational data.",
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "generation": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lock_held": {
+            "type": "boolean"
+          },
+          "locked_until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "collection",
+          "generation",
+          "lock_held"
+        ],
+        "type": "object"
+      },
+      "ScanLockReleaseResponse": {
+        "description": "Force-release result: `released` is whether a lock was actually\nheld at release time (idempotent — a second release answers\n`released: false`).",
+        "properties": {
+          "collection": {
+            "type": "string"
+          },
+          "released": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "collection",
+          "released"
+        ],
+        "type": "object"
+      },
       "ScanResponse": {
         "description": "Result of one inline scan (mirrors the `ScanReport` counts).",
         "properties": {
@@ -2168,6 +2223,68 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/collections/{name}/scan-lock/release": {
+      "post": {
+        "description": "Force-release a collection's scan lock (admin only; requires write scope for bearer tokens). Sets `locked_until` to NULL and `last_outcome` to `released-by-admin` where a lock is held. Idempotent: answers 200 `{collection, released}` where `released` is whether a lock was actually held (a second release answers `released: false`). Admin is checked before the collection lookup, so a non-admin gets 403 even for an unknown name; an admin gets 404 for an unknown collection.",
+        "operationId": "release_admin_scan_lock",
+        "parameters": [
+          {
+            "description": "Collection name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanLockReleaseResponse"
+                }
+              }
+            },
+            "description": "Release result"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Authentication required (or bearer token without the write scope)"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Authenticated non-admin"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unknown collection"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/jobs": {
       "get": {
         "description": "List jobs, newest first. Admins see all jobs; non-admins see only the jobs they enqueued over HTTP (NULL-initiator CLI/system jobs are admin-only). Reads at most 100 jobs via the storage layer, which orders newest-first in SQL (`ORDER BY id DESC`). Each entry carries id/kind/state/attempts/max_attempts/error/run_after/lease_until/worker_claim/created/started_at/finished_at/initiator_user_id plus a parsed `summary` (the collection name for scan jobs) — never the raw payload.",
@@ -2305,6 +2422,50 @@
         },
         "tags": [
           "jobs"
+        ]
+      }
+    },
+    "/api/v1/admin/scans": {
+      "get": {
+        "description": "List scan-lock state for every collection (admin only). One entry per collection, including collections with no `scanner_state` row (`generation: 0`, `locked_until: null`, `lock_held: false`, `last_outcome: null`, `updated_at: null`). `lock_held` uses the storage held rule (`locked_until IS NOT NULL AND locked_until >= datetime('now')`), so an expired-but-not-released lease reads as idle. An unfinished scan (e.g. a cancelled `lgl scan`) stays visible here as `lock_held: true` until released or the lease expires.",
+        "operationId": "list_admin_scans",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ScanLockDto"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Scan-lock state for every collection"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Authentication required"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Authenticated non-admin"
+          }
+        },
+        "tags": [
+          "admin"
         ]
       }
     },
@@ -4347,6 +4508,16 @@
               }
             },
             "description": "Collection is invisible or nonexistent"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "A scan already holds this collection's lock (inline mode only)"
           },
           "422": {
             "content": {

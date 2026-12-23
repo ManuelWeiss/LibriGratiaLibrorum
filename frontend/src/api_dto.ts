@@ -268,6 +268,28 @@ export interface ScanEnqueueResponse {
   state: string;
 }
 
+/**
+ * One collection's scan-lock state. Mirrors the server
+ * `ScanLockDto` (`dto_scan.rs`): `locked_until` is the raw stored
+ * string (or null); `lock_held` applies the storage held rule, so an
+ * expired lease reads as idle. Collections with no scanner_state
+ * row read generation 0 + nulls.
+ */
+export interface ScanLockDto {
+  collection: string;
+  generation: number;
+  locked_until: string | null;
+  lock_held: boolean;
+  last_outcome: string | null;
+  updated_at: string | null;
+}
+
+/** Force-release result (`ScanLockReleaseResponse`, `dto_scan.rs`). */
+export interface ScanLockReleaseResponse {
+  collection: string;
+  released: boolean;
+}
+
 export interface SplitResponse {
   source_uuid: string;
   new_book_uuid: string;

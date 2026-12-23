@@ -3862,3 +3862,70 @@ callback instead of staying silent until done.
   callback contract directly (`None` default, Walk `0/total`,
   nondecreasing `done` within the Scan and Index segments,
   final `Done` with `done == total`, `current` paths only).
+
+## Scan lock force-release + admin visibility (`opencode/scan-lock-force`)
+
+A killed/cancelled scan stranded its 15-minute `scanner_state` lease
+with no recovery short of expiry and no admin visibility. This slice
+adds the `--force` escape hatch, names the lease in every lock error,
+and puts stuck scans in Admin → Scans with an admin release action.
+
+| Surface | Behaviour |
+|---|---|
+| Storage (`crates/storage/src/scan.rs`) | New `ScanLockState { collection, generation, locked_until, lock_held, last_outcome, updated_at }` (exported). Held rule pinned: HELD iff `locked_until IS NOT NULL AND locked_until >= datetime('now')` (same rule `claim_scan` uses; an expired-but-not-released lease reads as NOT held). `clear_scan_lock(collection_id) -> bool`: sets `locked_until = NULL, last_outcome = 'released-by-admin'` (+ `updated_at`) only where held; idempotent, `false` with no held lock, never errors. `get_scan_lock(collection_id) -> Option<ScanLockState>` (join for the name) and `list_scan_locks()` (one `collections LEFT JOIN scanner_state`, every collection, `generation: 0` + nulls when no row). `claim_scan` Conflict now fetches `locked_until` and answers `scan already in progress (locked until …)` |
+| Scanner | `ScanError::LockHeld(String)` with `#[error("{0}; re-run with 'lgl scan --force' to break the lock or wait for it to expire")]` — single-sourced, no double "scan already in progress". `scan_collection` passes the storage Conflict message through. Worker paths (`CliHandler`, `ServerHandler`) unchanged: any `ScanError` still maps to `HandlerError::retry` via `e.to_string()` |
+| CLI | `lgl scan <c> --force` (inline only): `--force` + `--enqueue` bails `error: --force applies to inline scans only` (non-zero, no job enqueued). Inline + `--force` resolves the collection by name first (unknown keeps the existing `scan_collection` error path, never clears a non-existent row), then if `get_scan_lock` shows a held lock, clears it and prints `warning: broke scan lock for {collection} (locked until {locked_until})` to stderr (mandatory when held). Silent when no lock was held (no noise on normal runs — documented choice). `force` never applies to enqueued/worker scans |
+| Server API | New `crates/server/src/scan_admin.rs` (separate from `scan.rs` so both stay under the ~250-line guideline; `scan.rs` stays the trigger handler). `GET /api/v1/admin/scans` (admin only, `require_admin` first: 401 unauthenticated, 403 non-admin `forbidden`) — 200 array of `ScanLockDto` for EVERY collection from the one join. `POST /api/v1/admin/collections/{name}/scan-lock/release` (admin only, writer scope for bearer tokens like other admin writes; admin checked BEFORE the lookup, so non-admin gets 403 even for an unknown name, admin gets 404 `not_found` for unknown) — 200 `{collection, released}`, idempotent. Inline `POST /collections/{name}/scan` now maps `ScanError::LockHeld` → 409 `conflict` with the scanner message (lease + `--force` hint) as detail (the `DELETE /collections/{name}` precedent); all other `Err` stay 500; enqueue mode unchanged. DTOs `ScanLockDto`/`ScanLockReleaseResponse` in `dto_scan.rs`, registered in `app.rs` + `doc.rs`; `docs/openapi.json` regenerated |
+| Frontend | `frontend/src/views/scans.ts` (modelled on `views/jobs.ts`): Scans page, one row per collection (Collection \| State badge Running/Idle via the `badge()` pattern, never raw strings \| Generation \| Locked until \| Last outcome \| Updated \| Action). `Release lock` renders ONLY when `lock_held`, with native `confirm()` (collections Delete precedent) before `POST …/release`; after release it refreshes + info banner. Manual Refresh + 5s poll with the `host.isConnected` timer lifecycle. One-sentence explanation at the top (an unfinished scan stays visible until released or the lease expires). No SSE subscription (no scan-lock topic exists; poll only, stated in the view comment). `main.ts`: route `/scans` + Admin nav `["Scans", "/scans"]`; client `listScanLocks()`/`releaseScanLock(name)` in `api_client.ts`, DTOs in `api_dto.ts`, guards in `api_guards.ts` |
+| Docs | README gains ONE sentence (`lgl scan --force` escape hatch + Admin → Scans). `DESIGN.md` skipped — no new visual tokens; the view reuses the jobs badge/table patterns |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean;
+  `cargo test --workspace` **489 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 11, collfs 15, core 2, embed 8,
+  formats 47, jobs 4, scanner 45, server 296, storage 42 —
+  storage +3 scan-lock tests, scanner +1 LockHeld-message test,
+  cli +1 force test, server +1 admin-scans contract test).
+  `jscpd crates frontend/src --min-lines 10 --min-tokens 50
+  --threshold 5`: 3.09% (exit 0). Frontend `npm ci && npm run
+  build` (tsc + bundle) green. OpenAPI: `LGL_WRITE_SPEC=1 cargo
+  test -p lgl-server spec_export` regenerated `docs/openapi.json`,
+  and the drift check (`cargo test -p lgl-server spec_export`
+  without the flag) passes.
+- Contract: `admin_scans_contract` (401/403 on both new routes —
+  403 before 404 on release, list idle → held → released
+  `released-by-admin`, idempotent `released: false`, unknown 404
+  for admin) plus inline-scan-held → 409 `conflict` whose detail
+  contains `locked until` and `--force` (in `contract_scan_tests.rs`,
+  mapped in `contract_map.rs`).
+- Playwright: `frontend/e2e/scans.spec.ts` (1 spec, admin logs in,
+  harness seeds a stale `scanner_state` lease via python sqlite3
+  against the boot scratch DB, opens `/scans`, sees the held row
+  as Running with `Release lock`, accepts `confirm()`, sees the
+  `released` banner and the row as Idle with no Release button) —
+  1 passed after `cargo build -p lgl-server -p lgl-cli`.
+- Live check (debug binaries, temp data dir, pasted in the slice
+  report): seeded stale lock → `GET /api/v1/admin/scans`
+  `lock_held: true`; `POST …/release` → `released: true`, again →
+  `released: false`; re-list → idle `last_outcome:
+  "released-by-admin"`; non-admin → 403 on list and on release
+  (even for an unknown name), admin unknown → 404, unauthenticated
+  → 401; `lgl scan main` with a held lock fails with
+  `scan already in progress (locked until …); re-run with 'lgl
+  scan --force' …`; `lgl scan main --force` prints
+  `warning: broke scan lock for main (locked until …)` to stderr
+  and completes; a second `--force` run with no lock prints no
+  warning; `--force --enqueue` exits non-zero with
+  `error: --force applies to inline scans only`.
+- Positive control (real red pre-change, seams that existed
+  before): the two new seam tests were run BEFORE the production
+  change — `storage_tests::scan_lock_conflict_message_names_locked_until`
+  failed `conflict must name locked_until: conflict: scan already
+  in progress` and
+  `scanner_tests::scan_lock_held_message_names_locked_until_and_force`
+  failed `must name lease: scan already in progress` (both FAILED,
+  0 passed). After the change both pass. The `clear_scan_lock`
+  round-trip test additionally pins idempotence and the
+  expired-lease-reads-idle rule.

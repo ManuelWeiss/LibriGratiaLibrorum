@@ -17,6 +17,8 @@ import type {
   ReaderConfigDto,
   ReadingResponse,
   ScanEnqueueResponse,
+  ScanLockDto,
+  ScanLockReleaseResponse,
   ScanResponse,
   SearchResponse,
   ShelfDetailDto,
@@ -353,6 +355,8 @@ export interface Api {
   listJobs(): Promise<JobDto[]>;
   getJob(id: number): Promise<JobDto>;
   cancelJob(id: number): Promise<JobDto>;
+  listScanLocks(): Promise<ScanLockDto[]>;
+  releaseScanLock(name: string): Promise<ScanLockReleaseResponse>;
   getReaderConfig(): Promise<ReaderConfigDto>;
   getProgress(uuid: string): Promise<ProgressDto>;
   putProgress(uuid: string, patch: PutProgressRequest): Promise<ProgressDto>;
@@ -599,6 +603,10 @@ export function createApi(hooks: ApiClientHooks = {}): Api {
       json(`/api/v1/admin/jobs/${encodeURIComponent(String(id))}`, { method: "GET" }, guards.isJobDto, "$"),
     cancelJob: (id) =>
       json(`/api/v1/admin/jobs/${encodeURIComponent(String(id))}/cancel`, { method: "POST" }, guards.isJobDto, "$"),
+    listScanLocks: () =>
+      json("/api/v1/admin/scans", { method: "GET" }, (value): value is ScanLockDto[] => Array.isArray(value) && value.every(guards.isScanLockDto), "$"),
+    releaseScanLock: (name) =>
+      json(`/api/v1/admin/collections/${encodeURIComponent(name)}/scan-lock/release`, { method: "POST" }, guards.isScanLockReleaseResponse, "$"),
     getReaderConfig: () =>
       json("/api/v1/reader-config", { method: "GET" }, guards.isReaderConfigDto, "$"),
     getProgress: (uuid) =>

@@ -34,6 +34,8 @@ export type {
   ReadingItemDto,
   ReadingResponse,
   ScanEnqueueResponse,
+  ScanLockDto,
+  ScanLockReleaseResponse,
   ScanResponse,
   SearchFacetsDto,
   SearchHitDto,

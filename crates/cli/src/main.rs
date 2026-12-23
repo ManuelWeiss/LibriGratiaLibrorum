@@ -47,6 +47,9 @@ pub(crate) enum Cmd {
         deep: bool,
         #[arg(long, default_value_t = false)]
         enqueue: bool,
+        /// Break a held scan lock before scanning (inline scans only).
+        #[arg(long, default_value_t = false)]
+        force: bool,
     },
     /// Watch a collection and rescan it when files change.
     Watch {

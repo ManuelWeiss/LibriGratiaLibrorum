@@ -12,6 +12,7 @@ import { renderCollections } from "./views/collections.js";
 import { renderDuplicates } from "./views/duplicates.js";
 import { renderSuggestions } from "./views/suggestions.js";
 import { renderJobs } from "./views/jobs.js";
+import { renderScans } from "./views/scans.js";
 import { renderLibrary } from "./views/library.js";
 import { renderLogin } from "./views/login.js";
 import { renderMissing } from "./views/missing.js";
@@ -38,6 +39,7 @@ const router = new Router([
   { name: "suggestions", pattern: "/suggestions" },
   { name: "users", pattern: "/users" },
   { name: "jobs", pattern: "/jobs" },
+  { name: "scans", pattern: "/scans" },
 ]);
 
 const auth = new AuthSession();
@@ -87,7 +89,7 @@ const NAV_GROUPS: NavGroup[] = [
       ["Suggestions", "/suggestions"],
     ],
   },
-  { label: "Admin", items: [["Users", "/users"], ["Jobs", "/jobs"]] },
+  { label: "Admin", items: [["Users", "/users"], ["Jobs", "/jobs"], ["Scans", "/scans"]] },
 ];
 
 function isAuthed(): boolean {
@@ -230,7 +232,7 @@ function renderShell(root: HTMLElement): HTMLElement {
   // group also closes the open one.
   const navDisclosures: MenuDisclosure[] = [];
   for (const group of NAV_GROUPS) {
-    // The Admin group (Users, Jobs) renders only for admins.
+    // The Admin group (Users, Jobs, Scans) renders only for admins.
     if (group.label === "Admin" && user.role !== "admin") continue;
     const slug = group.label.toLowerCase();
     const panelId = `nav-panel-${slug}`;
@@ -415,6 +417,9 @@ async function renderRoute(root: HTMLElement): Promise<void> {
         break;
       case "jobs":
         await renderJobs(host, ctx);
+        break;
+      case "scans":
+        await renderScans(host, ctx);
         break;
       case "login":
         // Already authenticated: login view redirects home itself.

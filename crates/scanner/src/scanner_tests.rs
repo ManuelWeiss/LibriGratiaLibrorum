@@ -197,6 +197,26 @@ pub(crate) async fn scan(db: &Db, cache: &Path) -> ScanReport {
 }
 
 #[tokio::test]
+async fn scan_lock_held_message_names_locked_until_and_force() {
+    // Pre-existing seam positive control: claim a lock directly (a
+    // killed scan never releases), then scan_collection must surface
+    // the lease expiry and the --force escape hatch, without stutter.
+    let (_d, db, _root, cache) = test_setup().await;
+    let coll = db.get_collection_by_name("main").await.unwrap();
+    db.claim_scan(coll.id).await.unwrap();
+    let opts = test_opts(&cache);
+    let err = scan_collection(&db, "main", &opts).await.unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("locked until"), "must name lease: {msg}");
+    assert!(msg.contains("--force"), "must name escape hatch: {msg}");
+    assert_eq!(
+        msg.matches("scan already in progress").count(),
+        1,
+        "single-sourced, no stutter: {msg}"
+    );
+}
+
+#[tokio::test]
 async fn only_completed_marks_missing() {
     assert!(ScanOutcome::Completed.may_mark_missing());
     assert!(!ScanOutcome::CompletedWithWarnings.may_mark_missing());

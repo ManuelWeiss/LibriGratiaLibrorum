@@ -113,6 +113,12 @@ pub(crate) const CONTRACT_MAP: &[(&str, &str, &str)] = &[
         "/api/v1/admin/jobs/{id}/cancel",
         "admin_jobs_contract",
     ),
+    ("get", "/api/v1/admin/scans", "admin_scans_contract"),
+    (
+        "post",
+        "/api/v1/admin/collections/{name}/scan-lock/release",
+        "admin_scans_contract",
+    ),
     ("post", "/api/v1/uploads", "uploads_contract"),
     ("get", "/api/v1/suggestions", "suggestions_contract"),
     (

@@ -48,12 +48,16 @@ pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
             collection,
             deep,
             enqueue,
+            force,
         } => {
+            if force && enqueue {
+                anyhow::bail!("error: --force applies to inline scans only");
+            }
             let db = open_db(&dir)?;
             if enqueue {
                 rt().block_on(scan_enqueue(&db, dir.as_path(), &collection, deep))?;
             } else {
-                rt().block_on(scan_inline(&db, dir.as_path(), &collection, deep))?;
+                rt().block_on(scan_inline(&db, dir.as_path(), &collection, deep, force))?;
             }
         }
         Cmd::Watch {

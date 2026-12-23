@@ -67,7 +67,7 @@ server reads an optional `--config config.toml` (see above); with no
 config it serves on `127.0.0.1:8080` with the data dir from `LGL_DATA_DIR`
 or `./data`. On start the server prints one clickable URL line
 (`LibriGratiaLibrorum: http://.../`), and `lgl scan` shows per-file
-progress on stderr while its summary stays on stdout.
+progress on stderr while its summary stays on stdout. If a scan was killed and left its lock held, `lgl scan <collection> --force` breaks the lock (with a stderr warning), and Admin → Scans in the web UI shows stuck locks with a Release lock action.
 
 With Docker Compose (see `docker-compose.example.yml` and
 `docs/deployment.md`):

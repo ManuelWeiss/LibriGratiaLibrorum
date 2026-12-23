@@ -15,7 +15,7 @@ use crate::dto_progress::{ProgressDto, PutProgressRequest};
 use crate::dto_providers::{ProviderCandidateDto, ProviderCandidatesResponse};
 use crate::dto_reader::{ReaderConfigDto, ReaderMode};
 use crate::dto_reading::{ReadingItemDto, ReadingResponse};
-use crate::dto_scan::{ScanEnqueueResponse, ScanResponse};
+use crate::dto_scan::{ScanEnqueueResponse, ScanLockDto, ScanLockReleaseResponse, ScanResponse};
 use crate::dto_search::{
     DuplicateFileDto, DuplicateGroupDto, DuplicatesResponse, FacetCountDto, MissingItemDto,
     MissingResponse, SearchFacetsDto, SearchHitDto, SearchResponse, TextSearchHitDto,
@@ -94,6 +94,8 @@ use crate::dto_users::{
         crate::jobs::list_jobs,
         crate::jobs::get_job,
         crate::jobs::cancel_job,
+        crate::scan_admin::list_admin_scans,
+        crate::scan_admin::release_admin_scan_lock,
         crate::uploads::upload_book
     ),
     components(schemas(
@@ -108,6 +110,8 @@ use crate::dto_users::{
         CreateCollectionRequest,
         ScanResponse,
         ScanEnqueueResponse,
+        ScanLockDto,
+        ScanLockReleaseResponse,
         BookDto,
         BookListResponse,
         BookFileDto,
