@@ -93,6 +93,39 @@ Config resolution: file (`--config`, see `config.example.toml`) then
 (`data_dir = "/data"`); either way the image's `LGL_DATA_DIR=/data` env
 wins over the file.
 
+## In-browser reader (isolated origin)
+
+The in-browser reader is served from an isolated origin (no app
+cookies there, ever) routed by `Host` header on the single listener:
+two distinct hostnames on the same port are two origins, and cookies
+are host-scoped (ports ignored), so the session cookie is never sent
+to the reader host. The reader host serves only `/reader` + hashed
+assets (everything else, including `/api/*`, is 404); the app page at
+`base_url` fetches the book bytes itself and `postMessage`s them to the
+reader iframe, whose CSP allows `frame-ancestors` from `base_url`.
+With no `reader_base_url` the app falls back to the same-origin
+dev placeholder — that state is what the in-reader "not configured"
+note reports (the reading code is complete; only the second origin is
+missing).
+
+The shipped `docker-compose.example.yml` turns this on by default with
+the Host pair (no proxy container):
+
+```yaml
+LGL_READER_BASE_URL: "http://localhost:8080"
+LGL_BASE_URL: "http://127.0.0.1:8080"
+```
+
+Browse the app via `http://127.0.0.1:8080` so the reader iframe's
+`localhost` origin is distinct. That pair works only while the browser
+runs on the Docker host (a browser's `localhost` is its own machine);
+for remote/LAN browsers, set both variables to two real hostnames that
+resolve to the server (e.g. an app hostname and a reader hostname
+routed to the same backend by the reverse proxy) and point
+`LGL_BASE_URL` at the app origin. When that is not possible, leave the
+vars unset: every other route is unaffected and the reader shows the
+placeholder note instead.
+
 **Backups, encryption, upgrades:** see `docs/backup-restore.md` (§8.6).
 
 ## Migration: rename to Libri gratia librorum (`lgl` / `LGL_*`)
