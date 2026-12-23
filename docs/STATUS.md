@@ -3862,3 +3862,22 @@ callback instead of staying silent until done.
   callback contract directly (`None` default, Walk `0/total`,
   nondecreasing `done` within the Scan and Index segments,
   final `Done` with `done == total`, `current` paths only).
+
+## Bulk-edit dialog polish (`opencode/bulk-edit-dialog`)
+
+Presentation-only: the bulk-edit field picker becomes a true overlay dialog with a checkbox-only tick box per field and aligned label-above-control rows. No data/API changes — `BookPatch` building, `bulkEditBook`, validation messages, counts, and all-or-nothing semantics are byte-identical (the patch-builder switch is untouched).
+
+| Surface | Behaviour |
+|---|---|
+| Checkbox-only rows | `createBulkEditRow` renders the tick box with no visible text; the accessible name stays `Apply {label}` (existing e2e selectors unchanged). Header note above the rows: "Tick the fields to change; unticked fields are left unchanged." plus the all-or-nothing sentence verbatim. The only visible "Apply" in the dialog is the footer button. |
+| Aligned grid (`.bulk-edit-grid` / `.bulk-edit-row`) | Fixed columns on every row: tick box (`--spacing-xl`), field (`1fr`, label above a full-width control reusing the `.field-grid` input rule), action (`--layout-meta-col`, Clear at full cell width, empty cell for `title` so right edges match). ≤640px: Clear drops under the control. Dialog width reuses `--layout-hero-max` (640px). |
+| Overlay dialog | Fixed full-viewport backdrop (`.bulk-edit-overlay`, `z-index: var(--z-overlay)`, new `--color-backdrop` shim token) + centered card (`role="dialog"`, `aria-modal="true"`, `aria-labelledby` → `Edit N selected books` h2, overlay shadow + 12px radius via `.card`), mounted on the view `host` outside the re-rendered `body`. Merge/Move panels stay inline in `panel`. Backdrop click / Cancel / Escape close (inert while an Apply request is in flight, mirroring the old disabled-Cancel window); focus moves to the first checkbox on open, Tab/Shift+Tab loops inside the card (minimal loop in `library.ts` — `ui.ts` has no dialog trap util), and close returns focus to the Actions button. Errors banner inside the dialog; success dismisses without a focus return and re-renders via `bulkFlash`, exactly as before. SSE repaint deferral preserved: `isBusy` also checks `bulkEditOpen`, and every close path flushes deferred repaints like the old Cancel. |
+| Docs | `DESIGN.md`: Elevation (overlay-dialog backdrop + one-floating-layer contract) + Components (`bulk-edit` row shape). |
+
+### Verification
+
+- Frontend gate on the final tree: `cd frontend && npm ci && npm run build` green (tsc + vite, exit 0). No Rust changes, so no Rust gates apply (the server was only rebuilt to embed the new bundle for Playwright: `cargo build -p lgl-server -p lgl-cli`, exit 0).
+- Playwright `npx playwright test e2e/library-bulk-edit.spec.ts`: **3 passed** (pre-existing happy path + Actions-menu keyboard, plus the new "bulk edit dialog is an overlay with aligned checkbox-only fields" asserting role/aria-modal/heading, full-viewport overlay bbox + viewport-centered card, backdrop `elementFromPoint` interception over the bulk bar, no visible "Apply" in any row (exactly one in the dialog — the footer), all 10 inputs sharing left/right edges within 2px via `boundingBox()`, first-checkbox focus, Escape close + Actions refocus, and the Tags happy path updating both books). The pre-existing spec file is otherwise untouched — aria-labels kept, so no selector changed.
+- Positive control (red pre-change): the new test run against the old bundle fails as expected — `expect(dialog).toHaveAttribute("aria-modal", "true")` → `Error: element(s) not found` for `getByRole('dialog')` (the old in-flow panel has no dialog role; full log in the slice report).
+- Ad-hoc checks (temporary spec, deleted after the run, not committed): validation banner ("Title is required.") renders inside the dialog with the dialog staying open and the checked field preserved; Tab from Apply wraps to the first checkbox and Shift+Tab wraps back; backdrop click at (5,5) closes and refocuses Actions; at 375px viewport the dialog fits and inputs still share a left edge (2 passed).
+- Note on the box: the disk was 100% full at the start (31 GB + 6 GB of `target/` build caches in the sibling worktrees `/home/opencode/LibriGratiaLibrorum{,-dyn}`); those regenerable caches were removed so the server could link. No source was touched outside this branch.

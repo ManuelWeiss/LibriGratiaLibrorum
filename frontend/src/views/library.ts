@@ -27,7 +27,8 @@
 // selection. With selection > 0 it pins to the viewport bottom and
 // holds Add-to-shelf (primary) plus an Actions menu
 // (Merge / Edit / Move) in the shell's disclosure pattern; the
-// Merge/Edit/Move forms render as inline panels just above the bar.
+// Merge/Move forms render as inline panels just above the bar,
+// Edit mounts as an overlay dialog on the view host.
 // Upload (views/upload.ts): a secondary "Upload" button in the
 // page head opens an inline dialog (EPUB/MOBI, sequential
 // single-file requests); disabled until a write collection is
@@ -136,13 +137,18 @@ const BULK_EDIT_FIELDS: BulkFieldDef[] = [
 ];
 
 /**
- * One field-picker row: an Apply checkbox (unchecked = the key is
- * omitted from the patch, server keeps each book's own value), a
- * value input, and — except for `title` — a Clear button. Clear is
- * the per-field affordance for the single form's mapping: while
- * active the input is emptied/disabled and the patch carries an
- * explicit `null` (or `[]` for authors/tags), i.e. clear instead of
- * keep. See the patch builder in `buildBulkBar` for the full mapping.
+ * One field-picker row: a checkbox-only tick box (unchecked = the
+ * key is omitted from the patch, server keeps each book's own
+ * value; the accessible name stays `Apply {label}`, the visible
+ * word "Apply" is not repeated per row), a label-above-control
+ * value input in the 1fr field column, and — except for `title` —
+ * a Clear button in the fixed action column. The grid columns are
+ * identical on every row (see `.bulk-edit-row` in style.css), so
+ * every input shares the same left/right edges. Clear is the
+ * per-field affordance for the single form's mapping: while active
+ * the input is emptied/disabled and the patch carries an explicit
+ * `null` (or `[]` for authors/tags), i.e. clear instead of keep.
+ * See the patch builder in `buildBulkBar` for the full mapping.
  */
 function createBulkEditRow(def: BulkFieldDef): BulkEditRow {
   const apply = document.createElement("input");
@@ -160,6 +166,11 @@ function createBulkEditRow(def: BulkFieldDef): BulkEditRow {
   }
   if (def.maxLength !== undefined) input.maxLength = def.maxLength;
   input.setAttribute("aria-label", def.label);
+  // Visible label above the control (DESIGN.md input pattern):
+  // the label element points at the input, and the input keeps
+  // its exact `aria-label` (which wins the accessible name), so
+  // the e2e `getByLabel("{label}")` selectors are unchanged.
+  input.id = `bulk-edit-${def.key}`;
   input.disabled = true;
   const clearBtn = def.canClear ? h("button", { type: "button", class: "btn" }, "Clear") : null;
   if (clearBtn) {
@@ -194,10 +205,18 @@ function createBulkEditRow(def: BulkFieldDef): BulkEditRow {
   });
   row.el = h(
     "div",
-    { class: "inline-form" },
-    h("label", { class: "check" }, apply, " Apply"),
-    h("label", {}, `${def.label} `, input),
-    clearBtn,
+    { class: "bulk-edit-row" },
+    h("label", { class: "bulk-edit-check" }, apply),
+    h(
+      "div",
+      { class: "field-row bulk-edit-field" },
+      h("label", { class: "field-label", for: input.id }, def.label),
+      input,
+    ),
+    // Always rendered (empty for `title`) so the fixed action
+    // column — and therefore every input's right edge — is the
+    // same on every row.
+    h("div", { class: "bulk-edit-action" }, clearBtn),
   );
   return row;
 }
@@ -493,10 +512,16 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   // One-shot info banner shown by the next render (bulk-edit success
   // re-renders the page, so the banner must survive that re-render).
   let bulkFlash: string | null = null;
-  // The bulk panel of the latest render (merge / bulk-edit / move
-  // form host). Non-empty means a form is open: live repaints defer
-  // until it closes (see the subscription at the bottom).
+  // The bulk panel of the latest render (merge / move form host;
+  // bulk-edit mounts its overlay on `host` instead, see below).
+  // Non-empty means a form is open: live repaints defer until it
+  // closes (see the subscription at the bottom).
   let currentPanel: HTMLElement | null = null;
+  // True while the bulk-edit overlay dialog is mounted on `host`:
+  // like a non-empty panel it defers live repaints (the overlay
+  // lives outside `body`, so a repaint would otherwise wipe the
+  // list under it and strand the dialog over fresh content).
+  let bulkEditOpen = false;
   // Live-resync handle, assigned at the bottom of this function.
   // Bulk-bar close handlers reference it (they only run after it is
   // assigned) to flush a repaint deferred while their form was open.
@@ -601,8 +626,15 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       moveItem.disabled = selected.size < 1 || overCap;
     }
 
+    // Assigned by the Edit handler while its overlay is open, so
+    // a selection change (unreachable behind the backdrop, but
+    // kept for the old snapshot-invalidating contract) dismisses
+    // the dialog too.
+    let closeBulkEditDialog: ((returnFocus: boolean) => void) | null = null;
+
     // A checkbox change invalidates any open merge/bulk-edit snapshot.
     function selectionChanged(): void {
+      closeBulkEditDialog?.(false);
       clear(panel);
       sync();
       // Closing the panel this way ends the deferral too: run the
@@ -728,12 +760,23 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       if (uuids.length < 1) return;
       clear(status);
       clear(panel);
+      // Overlay dialog (DESIGN.md Elevation): the heading names
+      // the dialog (`aria-labelledby`), the intro carries the
+      // tick-the-fields note plus the all-or-nothing sentence
+      // verbatim. The status slot lives inside the dialog so a
+      // validation / server banner is visible over the backdrop.
+      const heading = h(
+        "h2",
+        { class: "bulk-edit-title", id: "bulk-edit-heading" },
+        `Edit ${uuids.length} selected book${uuids.length === 1 ? "" : "s"}`,
+      );
       const text = h(
         "p",
-        {},
-        `Edit ${uuids.length} selected book${uuids.length === 1 ? "" : "s"}: the same patch applies to every selected book. Check a field to set it on all of them, or Clear it; unchecked fields are left unchanged. The batch is all-or-nothing — one bad book rejects the whole batch and nothing is written.`,
+        { class: "bulk-edit-intro" },
+        "Tick the fields to change; unticked fields are left unchanged. The batch is all-or-nothing — one bad book rejects the whole batch and nothing is written.",
       );
-      const rowsEl = h("div", {});
+      const dialogStatus = h("div", { class: "bulk-edit-status" });
+      const rowsEl = h("div", { class: "bulk-edit-grid" });
       const rows: BulkEditRow[] = [];
       for (const def of BULK_EDIT_FIELDS) {
         const row = createBulkEditRow(def);
@@ -742,17 +785,85 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
       }
       const cancelBtn = h("button", { type: "button", class: "btn" }, "Cancel");
       const applyBtn = h("button", { type: "button", class: "btn btn-primary" }, "Apply");
-      cancelBtn.addEventListener("click", () => {
+      // Overlay shell: a fixed backdrop on `host` (outside the
+      // re-rendered `body`, like the upload dialog) holding the
+      // card. Merge/Move keep the in-flow `panel`; only Edit
+      // mounts here.
+      const card = h(
+        "div",
+        {
+          class: "bulk-edit-dialog card",
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-labelledby": "bulk-edit-heading",
+        },
+      );
+      const overlay = h("div", { class: "bulk-edit-overlay" }, card);
+      // `applying` mirrors the old disabled-Cancel window: while
+      // the batch request is in flight no close path (Cancel is
+      // disabled, Escape/backdrop are inert) can strand a failure
+      // banner in a detached dialog.
+      let applying = false;
+      let closed = false;
+      function dismissOverlay(): void {
+        if (closed) return;
+        closed = true;
+        bulkEditOpen = false;
+        closeBulkEditDialog = null;
+        overlay.remove();
+      }
+      function closeDialog(returnFocus: boolean): void {
+        if (closed || applying) return;
+        dismissOverlay();
         clear(panel);
         sync();
+        if (returnFocus && actionsBtn.isConnected) actionsBtn.focus();
         // Form closed: run any repaint deferred while it was open.
         sseRefresh?.flushDeferred();
+      }
+      closeBulkEditDialog = closeDialog;
+      cancelBtn.addEventListener("click", () => closeDialog(true));
+      // Backdrop click: only a click on the backdrop itself, not
+      // one inside the card (which bubbles with a card target).
+      overlay.addEventListener("click", (event) => {
+        if (event.target === overlay) closeDialog(true);
+      });
+      overlay.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          closeDialog(true);
+          return;
+        }
+        if (event.key !== "Tab") return;
+        // Minimal focus loop: ui.ts has a menu disclosure
+        // (`wireMenu`) but no dialog trap util, and the upload
+        // dialog documents the same gap, so the loop lives here
+        // rather than as a parallel focus system. Queried fresh
+        // on every Tab so disabled states (unchecked fields,
+        // Clear buttons, in-flight Apply) are honoured.
+        const focusables = Array.from(
+          card.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.getClientRects().length > 0);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey && (active === first || !card.contains(active))) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && (active === last || !card.contains(active))) {
+          event.preventDefault();
+          first?.focus();
+        }
       });
       applyBtn.addEventListener("click", () => {
         void (async () => {
           clear(status);
+          clear(dialogStatus);
           const fail = (message: string): void => {
-            status.append(errorBanner(message));
+            dialogStatus.append(errorBanner(message));
           };
           // Option<Option<T>> mapping (dto_edit.rs + BookPatch docs,
           // mirrored exactly from the single-book form in
@@ -855,6 +966,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
             fail("No fields selected to edit.");
             return;
           }
+          applying = true;
           applyBtn.disabled = true;
           cancelBtn.disabled = true;
           editItem.disabled = true;
@@ -866,6 +978,12 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
             const result = await ctx.api.bulkEditBook(uuids, patch);
             selected.clear();
             for (const box of boxes) box.checked = false;
+            // Success dismisses the overlay without a focus
+            // return: `render()` rebuilds the bar (hidden at zero
+            // selection), so there is no Actions button to return
+            // to — exactly the old success path.
+            applying = false;
+            dismissOverlay();
             clear(panel);
             bulkFlash = `Updated ${result.updated} books.`;
             // Re-render the page with fresh metadata; the banner
@@ -873,17 +991,26 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
             await render();
           } catch (error) {
             // Nothing cleared, no navigation: the selection and the
-            // open panel stay for a retry; only the banner reports.
-            status.append(errorBanner(describeError(error)));
+            // open dialog stay for a retry; only the banner reports.
+            applying = false;
+            dialogStatus.append(errorBanner(describeError(error)));
             applyBtn.disabled = false;
             cancelBtn.disabled = false;
             editItem.disabled = selected.size < 1;
           }
         })();
       });
-      panel.append(
-        h("div", { class: "bulk-bar" }, text, rowsEl, h("div", { class: "inline-form" }, cancelBtn, applyBtn)),
+      card.append(
+        heading,
+        text,
+        dialogStatus,
+        rowsEl,
+        h("div", { class: "bulk-edit-actions inline-form" }, cancelBtn, applyBtn),
       );
+      host.append(overlay);
+      bulkEditOpen = true;
+      // Focus moves into the dialog on open (first checkbox).
+      rows[0]?.apply.focus();
     });
 
     moveItem.addEventListener("click", () => {
@@ -1096,7 +1223,8 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         });
         if (chips) container.append(chips);
         container.append(items, pageEl(search.total, search.limit, search.offset));
-        // Merge/Edit/Move panels render inline above the sticky bar.
+        // Merge/Move panels render inline above the sticky bar
+        // (Edit mounts its overlay on `host`, not in `panel`).
         if (search.items.length > 0) container.append(bulk.panel, bulk.bar);
         bulk.sync();
         loadingEl.remove();
@@ -1277,14 +1405,16 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   // surface as file events). Preservation: the search box lives
   // outside `body`, so unsent search text survives any repaint; the
   // the session selection survives (renders never clear it); an open bulk
-  // panel (merge / bulk-edit / move form) defers the repaint until
-  // the panel closes (its close handlers above flush the deferred
-  // refresh). The shelf picker choice is the one ephemeral bit —
-  // same as on any user-triggered re-render (pagination, search).
+  // panel (merge / move form) or the bulk-edit overlay dialog
+  // defers the repaint until it closes (its close handlers above
+  // flush the deferred refresh). The shelf picker choice is the
+  // one ephemeral bit — same as on any user-triggered re-render
+  // (pagination, search).
   sseRefresh = subscribeSseRefresh({
     prefixes: ["book.", "books.", "file."],
     isAlive: () => host.isConnected,
-    isBusy: () => currentPanel !== null && currentPanel.childNodes.length > 0,
+    isBusy: () =>
+      bulkEditOpen || (currentPanel !== null && currentPanel.childNodes.length > 0),
     refresh: () => render({ keepInfoBanner: true }),
   });
 }

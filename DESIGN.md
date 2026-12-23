@@ -256,7 +256,15 @@ session timestamps; absolute time as the title attribute.
 - **Sticky chrome:** 1px border + `box-shadow: 0 1px 2px rgb(15 23 42 / 0.06)`
   (topbar, sticky bulk bar).
 - **Overlays only:** menus, dropdowns, confirm panels:
-  `box-shadow: 0 8px 24px rgb(15 23 42 / 0.12)`, 12px radius.
+  `box-shadow: 0 8px 24px rgb(15 23 42 / 0.12)`, 12px radius. The
+  bulk-edit field picker is an overlay dialog of the same kind:
+  a fixed full-viewport backdrop (ink scrim at 40%) plus a
+  centered card — backdrop + card together are **one** floating
+  layer, not two. The backdrop intercepts pointer events over
+  the page behind it; the card closes on backdrop click, Cancel,
+  or Escape, focus returns to the triggering Actions button, and
+  Tab is looped inside the card while it is open. Merge/Move
+  panels stay inline (not overlays).
 - Nothing else casts a shadow. Depth signals "this floats above the page"
   and nothing else — there are at most two floating layers at once.
 
@@ -323,6 +331,21 @@ disabled style.
   label weight, primary action + overflow. Selection survives pagination
   within a session (a "clear" affordance on the bar); silently wiping on
   page change is a data-loss-shaped bug.
+- **bulk-edit (overlay dialog):** heading `Edit N selected books`
+  (`role="dialog"`, `aria-modal="true"`, labelled by the heading),
+  intro note "Tick the fields to change; unticked fields are left
+  unchanged." plus the all-or-nothing sentence. One row per field
+  on a fixed grid — tick-box column (checkbox only; the word
+  "Apply" is never repeated per row, the accessible name stays
+  `Apply {field}`), a 1fr field column (visible label above a
+  full-width control, so every input shares the same left/right
+  edges regardless of text/number/textarea), and a fixed-width
+  action column (Clear, aligned with the control, empty where
+  clearing is not offered). Error banners render inside the
+  dialog; success dismisses it and re-renders via the one-shot
+  flash banner, exactly like the inline panel it replaces. On
+  narrow viewports (≤640px) Clear drops under the control
+  instead of squeezing the field column.
 - **empty-state:** centered icon-free block: body-md ink headline
   ("No shelves yet"), body-sm muted explanation of what it's for, and the
   primary action inline. The create form belongs inside or directly above

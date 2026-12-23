@@ -611,7 +611,9 @@ a {
 
 .field-grid input,
 .field-grid textarea,
-.field-grid select {
+.field-grid select,
+.bulk-edit-field input,
+.bulk-edit-field textarea {
   width: 100%;
   min-height: var(--layout-field-min);
   padding: var(--layout-field-pad-y) var(--spacing-12);
@@ -623,7 +625,8 @@ a {
   box-sizing: border-box;
 }
 
-.field-grid textarea {
+.field-grid textarea,
+.bulk-edit-field textarea {
   resize: vertical;
 }
 
@@ -918,6 +921,121 @@ a {
 .actions-item {
   text-align: left;
   width: 100%;
+}
+
+/* Bulk-edit overlay dialog (DESIGN.md Elevation overlays +
+ * bulk-edit): a fixed full-viewport backdrop plus a centered
+ * card — one floating layer. The backdrop intercepts pointer
+ * events over the list/bulk bar behind it; the card reuses the
+ * overlay shadow + 12px radius (via .card) and scrolls its field
+ * list internally so the heading and the Cancel/Apply footer
+ * stay visible. Width reuses the hero-max token (640px): wide
+ * enough for the field column, narrow enough to read as a
+ * dialog rather than a page. */
+.bulk-edit-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: flex;
+  padding: var(--spacing-md);
+  background: var(--color-backdrop);
+  overflow-y: auto;
+}
+
+.bulk-edit-dialog {
+  margin: auto;
+  width: 100%;
+  max-width: var(--layout-hero-max);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  box-shadow: var(--shadow-overlay);
+}
+
+.bulk-edit-title {
+  margin: 0;
+}
+
+.bulk-edit-intro {
+  margin: 0;
+}
+
+.bulk-edit-status:empty {
+  display: none;
+}
+
+.bulk-edit-status .banner {
+  margin: 0;
+}
+
+/* Field-picker grid: one row per field, identical columns on
+ * every row — tick-box column (spacing-xl), field column (1fr,
+ * label above a full-width control, so every input shares the
+ * same left/right edges), action column (meta-col, the Clear
+ * button at full cell width so toggling Clear/Undo clear does
+ * not shift the field). The tick box aligns with the label,
+ * the Clear button with the control (align-self: end). */
+.bulk-edit-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.bulk-edit-row {
+  display: grid;
+  grid-template-columns: var(--spacing-xl) 1fr var(--layout-meta-col);
+  gap: var(--spacing-sm);
+  align-items: start;
+  min-width: 0;
+}
+
+.bulk-edit-check {
+  display: inline-flex;
+  justify-self: start;
+  padding-top: var(--spacing-xs);
+}
+
+.bulk-edit-field {
+  min-width: 0;
+}
+
+.bulk-edit-action {
+  align-self: end;
+  display: flex;
+  min-width: 0;
+}
+
+.bulk-edit-action .btn {
+  width: 100%;
+}
+
+.bulk-edit-actions {
+  margin: 0;
+  justify-content: flex-end;
+}
+
+@media (max-width: 640px) {
+  .bulk-edit-overlay {
+    padding: var(--spacing-sm);
+  }
+
+  .bulk-edit-row {
+    grid-template-columns: var(--spacing-lg) 1fr;
+    gap: var(--spacing-12);
+  }
+
+  /* Clear drops under the control instead of squeezing the
+   * field column on a narrow viewport. */
+  .bulk-edit-action {
+    grid-column: 2;
+    align-self: auto;
+    justify-self: start;
+    width: 100%;
+    max-width: var(--layout-meta-col);
+  }
 }
 
 /* Active facet chips above the results (DESIGN.md chip). */
