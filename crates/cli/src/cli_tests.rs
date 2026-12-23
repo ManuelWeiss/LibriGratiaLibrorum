@@ -1,7 +1,7 @@
 //! CLI admin tests: users, tokens, shares, scan/worker.
 
 use crate::cli_test_support::test_db;
-use crate::cmd_helpers::{scan_enqueue, worker_run};
+use crate::cmd_helpers::{scan_enqueue, scan_inline, worker_run};
 use crate::shares::{share_add, share_list, share_remove};
 use crate::tokens::{token_list, token_mint, token_revoke};
 use crate::users::{user_add, user_disable, user_enable, user_list};
@@ -225,5 +225,45 @@ async fn scan_enqueue_and_worker_reindex_drains() {
         )
         .await
         .is_err()
+    );
+}
+
+#[tokio::test]
+async fn scan_inline_force_breaks_held_lock_and_unknown_keeps_error() {
+    let (_dir, db, data_dir) = test_db().await;
+    let root = data_dir.join("lib");
+    std::fs::create_dir_all(&root).unwrap();
+    let coll = db
+        .create_collection(
+            "main",
+            root.to_str().unwrap(),
+            CollectionMode::Readonly,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    // Without force, a held lock fails with the --force hint.
+    db.claim_scan(coll.id).await.unwrap();
+    let err = scan_inline(&db, &data_dir, "main", false, false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("--force"), "{err}");
+    assert!(err.to_string().contains("locked until"), "{err}");
+    // With force, the held lock is broken and the scan completes.
+    let rep = scan_inline(&db, &data_dir, "main", false, true)
+        .await
+        .unwrap();
+    assert_eq!(rep.added, 0);
+    // Force with no held lock is silent-but-successful (scan completes).
+    let rep2 = scan_inline(&db, &data_dir, "main", false, true)
+        .await
+        .unwrap();
+    assert_eq!(rep2.added, 0);
+    // Force on an unknown collection keeps the scan_collection error.
+    assert!(
+        scan_inline(&db, &data_dir, "ghost", false, true)
+            .await
+            .is_err()
     );
 }

@@ -54,6 +54,7 @@ mod reader;
 mod reader_origin;
 mod reading;
 mod scan;
+mod scan_admin;
 mod search;
 mod search_text;
 mod session;

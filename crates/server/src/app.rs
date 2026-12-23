@@ -39,6 +39,7 @@ use crate::provider_candidates::provider_candidates;
 use crate::reader::reader_config;
 use crate::reading::list_reading;
 use crate::scan::trigger_scan;
+use crate::scan_admin::{list_admin_scans, release_admin_scan_lock};
 use crate::search::search_books;
 use crate::search_text::search_text_endpoint;
 use crate::shelf_books::{add_shelf_book, add_shelf_books_batch, remove_shelf_book};
@@ -290,6 +291,14 @@ pub(crate) fn route_table() -> Vec<(&'static str, MethodRouter<AppState>)> {
         (
             "/api/v1/admin/jobs/{id}/cancel",
             post(cancel_job).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/scans",
+            get(list_admin_scans).fallback(method_not_allowed),
+        ),
+        (
+            "/api/v1/admin/collections/{name}/scan-lock/release",
+            post(release_admin_scan_lock).fallback(method_not_allowed),
         ),
         (
             "/api/v1/uploads",

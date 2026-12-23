@@ -66,6 +66,96 @@ async fn scan_lock_is_exclusive() {
 }
 
 #[tokio::test]
+async fn scan_lock_conflict_message_names_locked_until() {
+    // Pre-existing seam positive control: claim a lock, kill without
+    // release, the next claim must name when the lease expires.
+    let (_dir, db) = test_db().await;
+    let c = db
+        .create_collection("c", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    db.claim_scan(c.id).await.unwrap();
+    let err = db.claim_scan(c.id).await.unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("locked until"),
+        "conflict must name locked_until: {msg}"
+    );
+    assert!(msg.contains("scan already in progress"), "{msg}");
+}
+
+#[tokio::test]
+async fn clear_scan_lock_round_trip_and_idempotent() {
+    let (_dir, db) = test_db().await;
+    let c = db
+        .create_collection("c", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    // No row yet: get is None, clear is false (never errors).
+    assert!(db.get_scan_lock(c.id).await.unwrap().is_none());
+    assert!(!db.clear_scan_lock(c.id).await.unwrap());
+    // Claim, then get sees held.
+    db.claim_scan(c.id).await.unwrap();
+    let held = db.get_scan_lock(c.id).await.unwrap().unwrap();
+    assert_eq!(held.collection, "c");
+    assert!(held.lock_held);
+    assert!(held.locked_until.is_some());
+    assert_eq!(held.generation, 1);
+    // Clear breaks it and stamps released-by-admin.
+    assert!(db.clear_scan_lock(c.id).await.unwrap());
+    let cleared = db.get_scan_lock(c.id).await.unwrap().unwrap();
+    assert!(!cleared.lock_held);
+    assert_eq!(cleared.locked_until, None);
+    assert_eq!(cleared.last_outcome.as_deref(), Some("released-by-admin"));
+    // Idempotent: second clear is false.
+    assert!(!db.clear_scan_lock(c.id).await.unwrap());
+    // And a fresh claim now succeeds.
+    db.claim_scan(c.id).await.unwrap();
+    db.release_scan(c.id, "Completed").await.unwrap();
+}
+
+#[tokio::test]
+async fn list_scan_locks_covers_every_collection_and_expired_reads_idle() {
+    let (_dir, db) = test_db().await;
+    let a = db
+        .create_collection("aaa", "/tmp/a", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    let b = db
+        .create_collection("bbb", "/tmp/b", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    // No scanner_state rows: both idle with generation 0 / nulls.
+    let rows = db.list_scan_locks().await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].collection, "aaa");
+    assert_eq!(rows[0].generation, 0);
+    assert_eq!(rows[0].locked_until, None);
+    assert!(!rows[0].lock_held);
+    assert_eq!(rows[0].last_outcome, None);
+    assert_eq!(rows[0].updated_at, None);
+    // Claim on aaa: held; bbb untouched.
+    db.claim_scan(a.id).await.unwrap();
+    let rows = db.list_scan_locks().await.unwrap();
+    assert!(rows[0].lock_held);
+    assert!(!rows[1].lock_held);
+    // Expire aaa's lease in SQL: reads as NOT held, clear is false.
+    sqlx::query("UPDATE scanner_state SET locked_until = datetime('now', '-1 minute') WHERE collection_id = ?")
+        .bind(a.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let rows = db.list_scan_locks().await.unwrap();
+    assert!(!rows[0].lock_held, "expired lease reads idle: {rows:?}");
+    assert!(rows[0].locked_until.is_some(), "raw string still surfaced");
+    assert!(!db.clear_scan_lock(a.id).await.unwrap());
+    // Claim succeeds again over the expired lease.
+    db.claim_scan(a.id).await.unwrap();
+    assert!(db.clear_scan_lock(a.id).await.unwrap());
+    let _ = b;
+}
+
+#[tokio::test]
 async fn delete_collection_conflicts_while_scan_holds_lock() {
     let (_dir, db) = test_db().await;
     let c = db

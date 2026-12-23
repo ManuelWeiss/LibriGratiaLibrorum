@@ -26,6 +26,8 @@ import type {
   ReadingItemDto,
   ReadingResponse,
   ScanEnqueueResponse,
+  ScanLockDto,
+  ScanLockReleaseResponse,
   ScanResponse,
   SearchFacetsDto,
   SearchHitDto,
@@ -318,6 +320,26 @@ function isScanEnqueueResponse(value: unknown): value is ScanEnqueueResponse {
   return isRecord(value) && isNumber(value["id"]) && isString(value["state"]);
 }
 
+function isScanLockDto(value: unknown): value is ScanLockDto {
+  return (
+    isRecord(value) &&
+    isString(value["collection"]) &&
+    isNumber(value["generation"]) &&
+    isNullableString(value["locked_until"]) &&
+    isBoolean(value["lock_held"]) &&
+    isNullableString(value["last_outcome"]) &&
+    isNullableString(value["updated_at"])
+  );
+}
+
+function isScanLockReleaseResponse(value: unknown): value is ScanLockReleaseResponse {
+  return (
+    isRecord(value) &&
+    isString(value["collection"]) &&
+    isBoolean(value["released"])
+  );
+}
+
 function isMoveResponse(value: unknown): value is MoveResponse {
   return isRecord(value) && isNumber(value["job_id"]) && isString(value["state"]);
 }
@@ -473,6 +495,8 @@ export const guards = {
   isProviderCandidatesResponse,
   isScanResponse,
   isScanEnqueueResponse,
+  isScanLockDto,
+  isScanLockReleaseResponse,
   isSplitResponse,
   isAdminUserDto,
   isJobDto,

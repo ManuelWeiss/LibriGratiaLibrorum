@@ -39,8 +39,8 @@ pub enum ScanError {
     Fs(#[from] FsError),
     #[error("I/O: {0}")]
     Io(String),
-    #[error("scan already in progress")]
-    LockHeld,
+    #[error("{0}; re-run with 'lgl scan --force' to break the lock or wait for it to expire")]
+    LockHeld(String),
 }
 
 /// Phase of a scan at the moment a [`ScanProgress`] is emitted.

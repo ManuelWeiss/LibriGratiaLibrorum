@@ -13,6 +13,7 @@ use axum::http::StatusCode;
 use crate::contract_client::*;
 use crate::contract_fixtures::*;
 use crate::contract_spec::*;
+use crate::test_support::{cookie_from, login_ok};
 
 #[tokio::test]
 async fn scan_contract() {
@@ -245,4 +246,157 @@ async fn scan_enqueue_contract() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let v = assert_problem(&spec, &h, &b, s);
     assert_eq!(v["title"], "unauthenticated");
+}
+
+#[tokio::test]
+async fn admin_scans_contract() {
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let (admin_headers, _) = login_ok(fx.app.clone(), "admin", "admin-password-123").await;
+    let admin_cookie = cookie_from(&admin_headers);
+    const LIST: &str = "/api/v1/admin/scans";
+    const RELEASE: &str = "/api/v1/admin/collections/{name}/scan-lock/release";
+
+    // 401 logged-out, 403 non-admin (before any lookup) on both routes.
+    for (method, uri, declared) in [
+        ("GET", "/api/v1/admin/scans", LIST),
+        (
+            "POST",
+            "/api/v1/admin/collections/alice-priv/scan-lock/release",
+            RELEASE,
+        ),
+        (
+            "POST",
+            "/api/v1/admin/collections/ghost/scan-lock/release",
+            RELEASE,
+        ),
+    ] {
+        let (s, h, b) = send(fx.app.clone(), method, uri, None, None, None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        let v = assert_problem(&spec, &h, &b, s);
+        assert_eq!(v["title"], "unauthenticated");
+        assert_declared_status(&spec, &method.to_lowercase(), declared, s);
+        let (s, h, b) = send(
+            fx.app.clone(),
+            method,
+            uri,
+            Some(&fx.alice_cookie),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}");
+        let v = assert_problem(&spec, &h, &b, s);
+        assert_eq!(v["title"], "forbidden");
+        assert_declared_status(&spec, &method.to_lowercase(), declared, s);
+    }
+
+    // List: every collection, idle (no scanner_state rows yet).
+    let (status, _, body) = get_with_cookie(fx.app.clone(), LIST, Some(&admin_cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", LIST, status, &body);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let rows = v.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["generation"], 0);
+        assert_eq!(row["locked_until"], serde_json::Value::Null);
+        assert_eq!(row["lock_held"], false);
+        assert_eq!(row["last_outcome"], serde_json::Value::Null);
+        assert_eq!(row["updated_at"], serde_json::Value::Null);
+    }
+
+    // Seed a held lock on alice-priv directly in storage.
+    let alice_coll = fx.db.get_collection_by_name("alice-priv").await.unwrap();
+    fx.db.claim_scan(alice_coll.id).await.unwrap();
+    let (status, _, body) = get_with_cookie(fx.app.clone(), LIST, Some(&admin_cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", LIST, status, &body);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let alice_row = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["collection"] == "alice-priv")
+        .unwrap()
+        .clone();
+    assert_eq!(alice_row["lock_held"], true);
+    assert!(alice_row["locked_until"].as_str().is_some());
+    assert!(alice_row["generation"].as_i64().unwrap() >= 1);
+
+    // Inline scan while held is 409 conflict (not 500) with the
+    // scanner message (locked until + --force) as detail.
+    let (s, h, b) = send(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/collections/alice-priv/scan",
+        Some(&fx.alice_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "conflict");
+    assert_declared_status(&spec, "post", "/api/v1/collections/{name}/scan", s);
+    let detail = v["detail"].as_str().unwrap_or("");
+    assert!(detail.contains("locked until"), "detail: {detail}");
+    assert!(detail.contains("--force"), "detail: {detail}");
+
+    // Release: true, then idempotent false. Unknown collection for an
+    // admin is 404 (non-admin already got 403 above, even for ghost).
+    let (status, _, body) = send(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/admin/collections/alice-priv/scan-lock/release",
+        Some(&admin_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "post", RELEASE, status, &body);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["collection"], "alice-priv");
+    assert_eq!(v["released"], true);
+    let (status, _, body) = send(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/admin/collections/alice-priv/scan-lock/release",
+        Some(&admin_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "post", RELEASE, status, &body);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["released"], false);
+    // Re-list shows idle with released-by-admin outcome.
+    let (status, _, body) = get_with_cookie(fx.app.clone(), LIST, Some(&admin_cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let alice_row = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["collection"] == "alice-priv")
+        .unwrap()
+        .clone();
+    assert_eq!(alice_row["lock_held"], false);
+    assert_eq!(alice_row["last_outcome"], "released-by-admin");
+    // Unknown collection (admin) is 404.
+    let (s, h, b) = send(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/admin/collections/ghost/scan-lock/release",
+        Some(&admin_cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "not_found");
+    assert_declared_status(&spec, "post", RELEASE, s);
 }

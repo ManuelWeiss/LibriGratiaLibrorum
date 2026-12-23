@@ -33,7 +33,7 @@ pub async fn scan_collection(
     let fs =
         open_collection(&root, coll.follow_symlinks).map_err(|e| ScanError::Io(e.to_string()))?;
     let generation = match db.claim_scan(coll.id).await {
-        Err(StorageError::Conflict(_)) => return Err(ScanError::LockHeld),
+        Err(StorageError::Conflict(msg)) => return Err(ScanError::LockHeld(msg)),
         r => r?,
     };
     let rep = run_scan(db, &coll, &*fs, opts, generation).await;

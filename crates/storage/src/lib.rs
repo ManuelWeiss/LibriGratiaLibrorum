@@ -64,6 +64,7 @@ pub use rows::{
     UserBookStateRow, UserRow, VisibleBookFileRow, VisibleBookRow, VisibleCollection,
     VisibleCoverRow, VisibleDownloadRow,
 };
+pub use scan::ScanLockState;
 pub use suggestions::{IDENTIFIER_SCORE, TITLE_AUTHOR_SCORE};
 pub use text_search::{RRF_K, RRF_TOP};
 pub use tx::Tx;

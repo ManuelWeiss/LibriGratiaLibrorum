@@ -52,6 +52,7 @@ use crate::state::AppState;
         (status = 400, description = "Invalid scan mode", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Collection is invisible or nonexistent", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "A scan already holds this collection's lock (inline mode only)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Collection is visible but not writable by the caller", body = ProblemDetails, content_type = "application/problem+json")
     )
 )]
@@ -154,6 +155,14 @@ pub(crate) async fn trigger_scan(
     };
     let rep = match lgl_scanner::scan_collection(&db, &name, &opts).await {
         Ok(rep) => rep,
+        Err(lgl_scanner::ScanError::LockHeld(msg)) => {
+            // Inline lock contention is 409 `conflict` (the
+            // `DELETE /collections/{name}` precedent), carrying the
+            // scanner message (lease expiry + `--force` hint) as the
+            // detail. Every other scan error stays 500.
+            let detail = lgl_scanner::ScanError::LockHeld(msg).to_string();
+            return problem(StatusCode::CONFLICT, "conflict", &detail);
+        }
         Err(e) => {
             tracing::warn!(error = %e, "inline scan failed");
             return internal_error();

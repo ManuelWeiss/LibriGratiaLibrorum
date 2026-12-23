@@ -12,7 +12,25 @@ pub(crate) async fn scan_inline(
     data_dir: &Path,
     collection: &str,
     deep: bool,
+    force: bool,
 ) -> anyhow::Result<ScanReport> {
+    if force {
+        // Break a held lease before claiming (loud, mandatory when a
+        // lock was actually held; silent when none was held to avoid
+        // noise on normal runs). Unknown collections fall through to
+        // `scan_collection` below for its existing error path — never
+        // clear a non-existent row.
+        if let Ok(coll) = db.get_collection_by_name(collection).await
+            && let Some(pre) = db.get_scan_lock(coll.id).await?
+            && pre.lock_held
+        {
+            db.clear_scan_lock(coll.id).await?;
+            eprintln!(
+                "warning: broke scan lock for {collection} (locked until {})",
+                pre.locked_until.as_deref().unwrap_or("unknown")
+            );
+        }
+    }
     let progress_collection = collection.to_string();
     let opts = lgl_scanner::ScanOptions {
         deep,
