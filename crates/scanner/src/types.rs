@@ -43,6 +43,56 @@ pub enum ScanError {
     LockHeld,
 }
 
+/// Phase of a scan at the moment a [`ScanProgress`] is emitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScanPhase {
+    /// Filesystem walk finished; the total candidate count just became
+    /// known (`done = 0`, `total = candidates.len()`).
+    Walk,
+    /// Per-candidate processing loop (`done` = index, `total` =
+    /// `candidates.len()`, `current` = relative path of the candidate).
+    Scan,
+    /// Full-text indexing of present EPUBs (`done` = index, `total` =
+    /// present-EPUB rows, `current` = relative path).
+    Index,
+    /// Successful `run_scan` finished (`done = total = candidates.len()`).
+    Done,
+}
+
+impl ScanPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScanPhase::Walk => "walk",
+            ScanPhase::Scan => "scan",
+            ScanPhase::Index => "index",
+            ScanPhase::Done => "done",
+        }
+    }
+}
+
+impl std::fmt::Display for ScanPhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One progress event from a scan. `current` is a relative path only —
+/// never file contents, book text, secrets, or hashes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub phase: ScanPhase,
+    pub done: usize,
+    pub total: usize,
+    pub current: Option<String>,
+}
+
+/// Throttle step for progress reporters: print at most ~100 lines per
+/// phase. Returns `max(1, total / 100)` so small libraries print every
+/// update and large ones print roughly every 1%.
+pub fn scan_progress_step(total: usize) -> usize {
+    (total / 100).max(1)
+}
+
 #[derive(Clone)]
 pub struct ScanOptions {
     pub deep: bool,
@@ -54,6 +104,10 @@ pub struct ScanOptions {
     /// embeds every newly-indexed chunk (Documents) in the SAME
     /// transaction as the chunks; identity drift re-embeds.
     pub embedder: Option<Arc<dyn EmbeddingProvider>>,
+    /// Optional progress callback. `None` (default) reproduces the
+    /// pre-progress behaviour exactly: the scanner never invokes it.
+    /// `current` paths carried to the callback are relative paths only.
+    pub progress: Option<Arc<dyn Fn(ScanProgress) + Send + Sync>>,
 }
 
 impl std::fmt::Debug for ScanOptions {
@@ -67,6 +121,7 @@ impl std::fmt::Debug for ScanOptions {
                 "embedder",
                 &self.embedder.as_ref().map(|e| e.model_name().to_string()),
             )
+            .field("progress", &self.progress.as_ref().map(|_| "<fn>"))
             .finish()
     }
 }
@@ -86,6 +141,7 @@ impl Default for ScanOptions {
             cache_dir: PathBuf::from("./data/cache"),
             parse_limits: ParseLimits::default(),
             embedder: None,
+            progress: None,
         }
     }
 }

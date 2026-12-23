@@ -2,9 +2,10 @@
 
 use crate::Cli;
 use lgl_jobs::{HandlerError, JobHandler, JobOutcome};
-use lgl_scanner::ScanOutcome;
+use lgl_scanner::{ScanOutcome, ScanPhase, ScanProgress, scan_progress_step};
 use lgl_storage::{Db, JobRow};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub(crate) fn data_dir(cli: &Cli) -> PathBuf {
     if let Some(d) = &cli.data_dir {
@@ -51,9 +52,26 @@ impl JobHandler for CliHandler {
                     .ok_or_else(|| HandlerError::permanent("missing collection"))?
                     .to_string();
                 let deep = v.get("deep").and_then(|d| d.as_bool()).unwrap_or(false);
+                let progress_collection = collection.clone();
                 let opts = lgl_scanner::ScanOptions {
                     deep,
                     cache_dir: self.data_dir.join("cache"),
+                    progress: Some(Arc::new(move |p: ScanProgress| {
+                        let step = scan_progress_step(p.total);
+                        if p.done == 0 || p.phase == ScanPhase::Done || p.done.is_multiple_of(step)
+                        {
+                            match &p.current {
+                                Some(cur) => eprintln!(
+                                    "scan {progress_collection}: {}/{} {} {cur}",
+                                    p.done, p.total, p.phase
+                                ),
+                                None => eprintln!(
+                                    "scan {progress_collection}: {}/{} {}",
+                                    p.done, p.total, p.phase
+                                ),
+                            }
+                        }
+                    })),
                     ..Default::default()
                 };
                 let rep = lgl_scanner::scan_collection(&self.db, &collection, &opts)

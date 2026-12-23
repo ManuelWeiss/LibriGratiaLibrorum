@@ -2,9 +2,10 @@
 
 use crate::backend::CliHandler;
 use lgl_jobs::{JobKind, Worker, idempotency_key};
-use lgl_scanner::{ScanOutcome, ScanReport};
+use lgl_scanner::{ScanOutcome, ScanPhase, ScanProgress, ScanReport, scan_progress_step};
 use lgl_storage::{Db, JobRow, SearchHit};
 use std::path::Path;
+use std::sync::Arc;
 
 pub(crate) async fn scan_inline(
     db: &Db,
@@ -12,9 +13,25 @@ pub(crate) async fn scan_inline(
     collection: &str,
     deep: bool,
 ) -> anyhow::Result<ScanReport> {
+    let progress_collection = collection.to_string();
     let opts = lgl_scanner::ScanOptions {
         deep,
         cache_dir: data_dir.join("cache"),
+        progress: Some(Arc::new(move |p: ScanProgress| {
+            let step = scan_progress_step(p.total);
+            if p.done == 0 || p.phase == ScanPhase::Done || p.done.is_multiple_of(step) {
+                match &p.current {
+                    Some(cur) => eprintln!(
+                        "scan {progress_collection}: {}/{} {} {cur}",
+                        p.done, p.total, p.phase
+                    ),
+                    None => eprintln!(
+                        "scan {progress_collection}: {}/{} {}",
+                        p.done, p.total, p.phase
+                    ),
+                }
+            }
+        })),
         ..Default::default()
     };
     let rep = lgl_scanner::scan_collection(db, collection, &opts).await?;

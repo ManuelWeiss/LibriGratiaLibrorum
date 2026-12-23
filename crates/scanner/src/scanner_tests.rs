@@ -11,6 +11,7 @@ pub(crate) fn test_opts(cache: &Path) -> ScanOptions {
         cache_dir: cache.to_path_buf(),
         parse_limits: ParseLimits::default(),
         embedder: None,
+        progress: None,
     }
 }
 
@@ -392,4 +393,109 @@ async fn exact_duplicate_links_same_book() {
     let rows = db.list_files_by_collection(1).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].book_id, rows[1].book_id);
+}
+
+#[tokio::test]
+async fn progress_none_produces_no_events() {
+    // Default is `None`: a scan without a callback behaves exactly as
+    // before and completes. There is no event sink to observe, so the
+    // observable contract is the default value plus a successful scan.
+    let (_d, db, root, cache) = test_setup().await;
+    write(&root, "a.epub", &sample_epub("A", "Auth", "one"));
+    let opts = test_opts(&cache);
+    assert!(opts.progress.is_none(), "default progress must be None");
+    let rep = scan_collection(&db, "main", &opts).await.unwrap();
+    assert_eq!(rep.added, 1);
+    assert_eq!(rep.outcome, ScanOutcome::Completed);
+}
+
+#[tokio::test]
+async fn progress_callback_reports_phases_and_totals() {
+    use std::sync::{Arc, Mutex};
+    let (_d, db, root, cache) = test_setup().await;
+    write(&root, "a.epub", &sample_epub("A", "Auth", "one"));
+    write(&root, "sub/b.epub", &sample_epub("B", "Auth", "two"));
+    let events: Arc<Mutex<Vec<ScanProgress>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_cb = Arc::clone(&events);
+    let mut opts = test_opts(&cache);
+    opts.progress = Some(Arc::new(move |p: ScanProgress| {
+        events_cb.lock().unwrap().push(p);
+    }));
+    let rep = scan_collection(&db, "main", &opts).await.unwrap();
+    assert_eq!(rep.added, 2);
+    let evts = events.lock().unwrap().clone();
+    assert!(!evts.is_empty(), "callback must fire");
+    // Walk: total known right after discover(), done=0.
+    assert_eq!(evts[0].phase, ScanPhase::Walk);
+    assert_eq!(evts[0].done, 0);
+    assert_eq!(evts[0].total, 2);
+    // Scan: one event per candidate, done nondecreasing, total =
+    // candidates.len(), current = relative path.
+    let scanning: Vec<&ScanProgress> = evts.iter().filter(|e| e.phase == ScanPhase::Scan).collect();
+    assert_eq!(scanning.len(), 2, "one scan event per candidate: {evts:?}");
+    for (i, e) in scanning.iter().enumerate() {
+        assert_eq!(e.done, i);
+        assert_eq!(e.total, 2);
+        let cur = e.current.as_deref().unwrap();
+        assert!(cur.ends_with(".epub"), "current is a rel path: {cur}");
+        assert!(
+            !cur.contains("one") && !cur.contains("two"),
+            "no book text: {cur}"
+        );
+    }
+    assert!(
+        scanning.windows(2).all(|w| w[1].done >= w[0].done),
+        "scan done must be nondecreasing"
+    );
+    // Index: one event per present-EPUB row, done nondecreasing.
+    let indexing: Vec<&ScanProgress> = evts
+        .iter()
+        .filter(|e| e.phase == ScanPhase::Index)
+        .collect();
+    assert_eq!(indexing.len(), 2, "one index event per EPUB: {evts:?}");
+    for e in &indexing {
+        assert_eq!(e.total, 2);
+        assert!(e.current.as_deref().unwrap().ends_with(".epub"));
+    }
+    assert!(
+        indexing.windows(2).all(|w| w[1].done >= w[0].done),
+        "index done must be nondecreasing"
+    );
+    // Done: final event, done == total.
+    let last = evts.last().unwrap();
+    assert_eq!(last.phase, ScanPhase::Done);
+    assert_eq!(last.done, last.total);
+    assert_eq!(last.total, 2);
+    // Phase order: walk < scan < index < done (contiguous segments).
+    let phases: Vec<ScanPhase> = evts.iter().map(|e| e.phase).collect();
+    let first_index = phases.iter().position(|p| *p == ScanPhase::Index).unwrap();
+    let first_done = phases.iter().position(|p| *p == ScanPhase::Done).unwrap();
+    assert!(first_index < first_done);
+    assert!(
+        phases[..phases.iter().position(|p| *p == ScanPhase::Scan).unwrap()]
+            .iter()
+            .all(|p| *p == ScanPhase::Walk)
+    );
+}
+
+#[test]
+fn scan_progress_step_throttle_math() {
+    assert_eq!(scan_progress_step(0), 1);
+    assert_eq!(scan_progress_step(5), 1);
+    assert_eq!(scan_progress_step(100), 1);
+    assert_eq!(scan_progress_step(101), 1);
+    assert_eq!(scan_progress_step(1000), 10);
+    assert_eq!(scan_progress_step(10_000), 100);
+}
+
+#[test]
+fn scan_options_debug_hides_callback() {
+    let mut opts = test_opts(std::path::Path::new("/tmp"));
+    opts.progress = Some(std::sync::Arc::new(|_: ScanProgress| {}));
+    let dbg = format!("{opts:?}");
+    assert!(dbg.contains("<fn>"), "debug marks callback: {dbg}");
+    assert!(
+        !dbg.contains("0x"),
+        "debug must not print callback ptr: {dbg}"
+    );
 }

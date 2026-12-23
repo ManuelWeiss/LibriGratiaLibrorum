@@ -22,8 +22,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use lgl_jobs::{HandlerError, JobHandler, JobOutcome, Worker};
-use lgl_scanner::ScanOutcome;
+use lgl_scanner::{ScanOutcome, ScanPhase, ScanProgress, scan_progress_step};
 use lgl_storage::{Db, JobRow};
+use std::sync::Arc;
 
 /// Lease for a claimed job, mirroring the CLI worker default
 /// (`WorkerCmd::Run --lease-secs`, 300s).
@@ -71,10 +72,25 @@ impl JobHandler for ServerHandler {
                     .ok_or_else(|| HandlerError::permanent("missing collection"))?
                     .to_string();
                 let deep = v.get("deep").and_then(|d| d.as_bool()).unwrap_or(false);
+                let progress_collection = collection.clone();
                 let opts = lgl_scanner::ScanOptions {
                     deep,
                     cache_dir: self.data_dir.join("cache"),
                     embedder: self.embedder.clone(),
+                    progress: Some(Arc::new(move |p: ScanProgress| {
+                        let step = scan_progress_step(p.total);
+                        if p.done == 0 || p.phase == ScanPhase::Done || p.done.is_multiple_of(step)
+                        {
+                            tracing::info!(
+                                collection = %progress_collection,
+                                done = p.done,
+                                total = p.total,
+                                phase = %p.phase,
+                                current = p.current.as_deref().unwrap_or(""),
+                                "scan progress"
+                            );
+                        }
+                    })),
                     ..Default::default()
                 };
                 let rep = lgl_scanner::scan_collection(&self.db, &collection, &opts)

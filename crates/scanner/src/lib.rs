@@ -25,4 +25,6 @@ pub mod watch;
 pub use fingerprint::{fingerprint, full_hash};
 pub use lgl_storage::CollectionRow;
 pub use scan::scan_collection;
-pub use types::{ScanError, ScanOptions, ScanOutcome, ScanReport};
+pub use types::{
+    ScanError, ScanOptions, ScanOutcome, ScanPhase, ScanProgress, ScanReport, scan_progress_step,
+};

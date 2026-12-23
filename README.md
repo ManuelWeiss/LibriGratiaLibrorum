@@ -65,7 +65,9 @@ LGL_BIND_ADDR=127.0.0.1:8080 LGL_DATA_DIR=~/.lgl-data ./target/release/lgl-serve
 Open `http://127.0.0.1:8080` and log in as the user just created. The
 server reads an optional `--config config.toml` (see above); with no
 config it serves on `127.0.0.1:8080` with the data dir from `LGL_DATA_DIR`
-or `./data`.
+or `./data`. On start the server prints one clickable URL line
+(`LibriGratiaLibrorum: http://.../`), and `lgl scan` shows per-file
+progress on stderr while its summary stays on stdout.
 
 With Docker Compose (see `docker-compose.example.yml` and
 `docs/deployment.md`):
