@@ -50,7 +50,6 @@ test("scans view shows a held lock and releases it", async ({ page }) => {
   const release = heldRow.getByRole("button", { name: "Release lock" });
   await expect(release).toBeVisible();
 
-  page.once("dialog", (dialog) => dialog.accept());
   await release.click();
 
   // After release the banner confirms and the row reads Idle with

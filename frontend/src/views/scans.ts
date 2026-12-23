@@ -101,9 +101,11 @@ export async function renderScans(host: HTMLElement, ctx: ViewCtx): Promise<void
       ];
       // Release renders ONLY when a lock is held (the server
       // re-checks admin + held-ness on every POST regardless).
-      // Native confirm() is the deliberate exception here (the
-      // collections-view Delete precedent): breaking a lock allows a
-      // concurrent scan to claim the collection.
+      // No native browser-chrome dialog here (DESIGN.md bans
+      // them): breaking a scan lease is reversible (the next
+      // scan simply reclaims it) and idempotent (release when
+      // not held returns released:false), so the click releases
+      // immediately and the banner reports the outcome.
       if (row.lock_held) {
         const release = h(
           "button",
@@ -111,10 +113,6 @@ export async function renderScans(host: HTMLElement, ctx: ViewCtx): Promise<void
           "Release lock",
         ) as HTMLButtonElement;
         release.addEventListener("click", () => {
-          const ok = window.confirm(
-            `Release the scan lock for "${row.collection}"? This breaks the current lease (locked until ${row.locked_until ?? "unknown"}) so the next scan can claim the collection.`,
-          );
-          if (!ok) return;
           void (async () => {
             release.disabled = true;
             try {
