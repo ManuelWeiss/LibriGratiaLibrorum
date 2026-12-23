@@ -3820,3 +3820,45 @@ binary.
   `release-ci` STATUS entry described a verify-from-extraction
   step that was not in the landed workflow; it is now present
   (and covers the SPA smoke as claimed).
+
+## Startup URL + scan progress (`opencode/startup-url-scan-progress`)
+
+Two terminal-usability fixes: `lgl-server` prints one plain clickable
+URL line on start, and scans report per-file progress through a
+callback instead of staying silent until done.
+
+| Surface | Behaviour |
+|---|---|
+| Server URL | New pure helper `crates/server/src/startup.rs::startup_url(base_url, local_addr)`: `Some`/non-empty `base_url` (trimmed, trailing `/` stripped) wins for reverse-proxy deployments; otherwise host = bound IP with unspecified (`0.0.0.0`/`::`/`[::]`) → `127.0.0.1`, IPv6 bracketed `[host]`, loopback/specific pass through, result `http://{host}:{port}/`. `main()` prints `LibriGratiaLibrorum: {url}` to stdout right after the listener binds (the existing `tracing::info!(addr…)` line untouched); `--check-config` output unchanged (returns before the print). 7 unit tests (`startup_tests.rs`): unspecified v4, unspecified v6, loopback v4, loopback v6, specific v4, `base_url` set, empty/blank `base_url` fallback |
+| Scanner | `ScanOptions.progress: Option<Arc<dyn Fn(ScanProgress) + Send + Sync>>` (default `None`, `Debug` shows `<fn>`), `ScanProgress { phase, done, total, current }` with `ScanPhase::{Walk, Scan, Index, Done}` (`walk`/`scan`/`index`/`done`), plus `scan_progress_step(total) = max(1, total/100)`. Emitted: Walk `done=0, total=candidates.len()` right after `discover()`; per candidate `done=i, total=candidates.len(), current=rel raw`; per present-EPUB `done=i, total=present_epubs.len(), current=rel raw_raw`; Done `done=total=candidates.len()` at the end of successful `run_scan`. `None` is a no-op (byte-identical behaviour); `current` is always a relative path, never file contents/book text. No new deps, no tracing in `lgl-scanner` |
+| Wiring | `scan_inline` (stderr `eprintln!`, stdout summary untouched), CLI `CliHandler` (stderr), server `ServerHandler` (tracing `info!`). Throttle at all three: print when `done == 0`, or `done` is a multiple of `scan_progress_step(total)`, or phase == `Done` — ≈1% buckets, ≤~100 lines per phase, every update for small libraries. `watch.rs::handle_stable_batch` stays `None`; server inline `POST …/scan` also stays `None` (out of scope) |
+| Docs | README gains ONE sentence (server URL line + `lgl scan` stderr progress). `docs/configuration.md` skipped — it documents config keys, not CLI/stdout behaviour. `DESIGN.md` skipped — it is frontend design tokens (colours/typography); this slice changes terminal output only |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean;
+  `cargo test --workspace` **483 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 10, collfs 15, core 2, embed 8,
+  formats 47, jobs 4, scanner 44, server 295, storage 39 —
+  scanner +4 progress tests, server +7 `startup_url` tests).
+  No dependencies touched, so `cargo audit` / `cargo deny check`
+  not run.
+- Live check (debug binaries, temp `LGL_DATA_DIR`, 5-EPUB fixture):
+  server on `127.0.0.1:18080` prints
+  `LibriGratiaLibrorum: http://127.0.0.1:18080/` to stdout and
+  `curl /healthz` returns `{"status":"ok","version":"0.1.0"}`;
+  `lgl scan main` prints progress to stderr BEFORE the stdout
+  summary, e.g. `scan main: 3/5 scan sub/d.epub` then
+  `scan main: Completed gen=1 added=5 …`.
+  `--check-config` output unchanged (no URL line).
+- Positive control (red pre-change): not staged as an assertion
+  failure — the new tests import symbols (`startup_url`,
+  `ScanProgress`/`ScanPhase`/`scan_progress_step`,
+  `ScanOptions.progress`) that did not exist before this slice, so
+  a pre-change run can only fail at compile time, not as a
+  `#[test]` assertion. The post-change test
+  `progress_callback_reports_phases_and_totals` asserts the
+  callback contract directly (`None` default, Walk `0/total`,
+  nondecreasing `done` within the Scan and Index segments,
+  final `Done` with `done == total`, `current` paths only).

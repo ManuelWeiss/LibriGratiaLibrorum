@@ -3,7 +3,9 @@ use crate::discover::discover;
 use crate::fingerprint::fingerprint;
 use crate::parse::{parse_new, refresh_changed};
 use crate::scan_commit::commit_scan;
-use crate::types::{ScanError, ScanOptions, ScanOutcome, ScanReport, cap_scan_warnings};
+use crate::types::{
+    ScanError, ScanOptions, ScanOutcome, ScanPhase, ScanProgress, ScanReport, cap_scan_warnings,
+};
 use lgl_collfs::{FsError, RelativePath, SecureCollectionFs, open_collection};
 use lgl_storage::{BookFileRow, Db, StorageError};
 use std::collections::{HashMap, HashSet};
@@ -58,6 +60,14 @@ pub(crate) struct ExistingMaps {
     pub(crate) by_norm: HashMap<String, i64>,
 }
 
+/// Invoke the progress callback if one is configured; `None` is a no-op
+/// so the callback-less path is behaviourally identical to before.
+fn emit_progress(opts: &ScanOptions, progress: ScanProgress) {
+    if let Some(cb) = &opts.progress {
+        cb(progress);
+    }
+}
+
 /// Candidate-loop output handed to the commit phase: newly parsed files
 /// plus the stored paths already accounted for in this scan.
 pub(crate) struct FreshSeen {
@@ -87,6 +97,15 @@ async fn run_scan(
     if !walk_ok {
         rep.outcome = ScanOutcome::CompletedWithWarnings;
     }
+    emit_progress(
+        opts,
+        ScanProgress {
+            phase: ScanPhase::Walk,
+            done: 0,
+            total: candidates.len(),
+            current: None,
+        },
+    );
 
     let rows = db.list_files_by_collection(coll.id).await?;
     let mut existing = ExistingMaps {
@@ -127,7 +146,17 @@ async fn run_scan(
     // New files needing books, with parsed metadata.
     let mut fresh: Vec<ParsedFile> = Vec::new();
 
-    for cand in &candidates {
+    let total_candidates = candidates.len();
+    for (i, cand) in candidates.iter().enumerate() {
+        emit_progress(
+            opts,
+            ScanProgress {
+                phase: ScanPhase::Scan,
+                done: i,
+                total: total_candidates,
+                current: Some(cand.raw.clone()),
+            },
+        );
         // Collision against a *different* stored path with the same norm.
         if let Some(other_id) = existing.by_norm.get(&cand.norm) {
             let other = existing.by_raw.values().find(|r| r.id == *other_id);
@@ -216,6 +245,15 @@ async fn run_scan(
     // Failures warn with the file id only (never book text) and never
     // fail the scan.
     index_collection(coll.id, db, fs, opts, &mut rep).await;
+    emit_progress(
+        opts,
+        ScanProgress {
+            phase: ScanPhase::Done,
+            done: total_candidates,
+            total: total_candidates,
+            current: None,
+        },
+    );
     Ok(rep)
 }
 
@@ -238,10 +276,21 @@ async fn index_collection(
             return;
         }
     };
-    for row in rows
+    let present_epubs: Vec<_> = rows
         .into_iter()
         .filter(|r| r.format == "epub" && r.status == "present")
-    {
+        .collect();
+    let total_index = present_epubs.len();
+    for (i, row) in present_epubs.into_iter().enumerate() {
+        emit_progress(
+            opts,
+            ScanProgress {
+                phase: ScanPhase::Index,
+                done: i,
+                total: total_index,
+                current: Some(row.rel_path_raw.clone()),
+            },
+        );
         let identity = opts.embedder.as_ref().map(|e| e.embedding_identity());
         let state = db.chunk_state(row.id).await.unwrap_or_default();
         let fp_matches = state

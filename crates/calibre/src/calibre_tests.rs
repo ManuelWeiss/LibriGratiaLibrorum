@@ -12,6 +12,7 @@ pub(crate) fn test_opts(cache: &Path) -> ScanOptions {
         cache_dir: cache.to_path_buf(),
         parse_limits: ParseLimits::default(),
         embedder: None,
+        progress: None,
     }
 }
 

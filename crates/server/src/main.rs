@@ -60,6 +60,7 @@ mod session;
 mod shelf_books;
 mod shelves;
 mod split;
+mod startup;
 mod state;
 mod suggestions;
 mod tokens;
@@ -243,6 +244,8 @@ mod sse_caps_tests;
 #[cfg(test)]
 mod sse_tests;
 #[cfg(test)]
+mod startup_tests;
+#[cfg(test)]
 mod suggestions_tests;
 #[cfg(test)]
 mod tokens_tests;
@@ -362,6 +365,10 @@ async fn main() -> anyhow::Result<()> {
     });
     let router = app::build_router(state);
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
+    println!(
+        "LibriGratiaLibrorum: {}",
+        startup::startup_url(cfg.base_url.as_deref(), listener.local_addr()?)
+    );
     tracing::info!(addr = %listener.local_addr()?, "listening");
     axum::serve(
         listener,
