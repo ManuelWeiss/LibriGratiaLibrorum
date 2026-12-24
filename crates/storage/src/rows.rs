@@ -59,7 +59,21 @@ pub struct VisibleCollection {
     pub book_count: i64,
 }
 
-/// One book from the authz-filtered list (names already joined).
+/// One author of a book: the stored `name` (verbatim) plus the
+/// surname-aware `sort` key computed at ingest (see
+/// [`crate::exec::author_sort_key`]). List/detail/search rows carry an
+/// ordered `Vec<AuthorRef>` in `book_authors.position` order; an empty
+/// vec means the book has no authors.
+#[derive(Debug, Clone)]
+pub struct AuthorRef {
+    pub name: String,
+    pub sort: String,
+}
+
+/// One book from the authz-filtered list. `authors` is filled by a
+/// batch author lookup (one query per page, `WHERE book_id IN (...)`,
+/// ordered by position) rather than by the row SELECT, so it is skipped
+/// by sqlx and never a `GROUP_CONCAT` string.
 #[derive(Debug, Clone, FromRow)]
 pub struct VisibleBookRow {
     pub id: i64,
@@ -72,7 +86,8 @@ pub struct VisibleBookRow {
     pub pubdate: Option<String>,
     pub language: Option<String>,
     pub source_rating: Option<i64>,
-    pub authors: Option<String>,
+    #[sqlx(skip)]
+    pub authors: Vec<AuthorRef>,
     /// Raw stored relative path of the first `present` file the caller
     /// may read (filter-then-first in SQL, same `collection_access` rule
     /// as the list filter — never a global pick), `None` when the caller
@@ -97,7 +112,8 @@ pub struct ReadingRow {
     pub pubdate: Option<String>,
     pub language: Option<String>,
     pub source_rating: Option<i64>,
-    pub authors: Option<String>,
+    #[sqlx(skip)]
+    pub authors: Vec<AuthorRef>,
     /// Same rule as [`VisibleBookRow::first_file_rel_path_raw`].
     pub first_file_rel_path_raw: Option<String>,
     pub progress_json: Option<String>,
@@ -137,8 +153,12 @@ pub struct VisibleCoverRow {
 }
 
 /// One search hit: the visible-book columns plus FTS rank + snippet.
+/// `book_id` selects from `b.id` (not exposed to the API) so the page's
+/// authors can be batch-loaded; `authors` is skipped by sqlx and filled
+/// in Rust (see [`VisibleBookRow`]).
 #[derive(Debug, Clone, FromRow)]
 pub struct SearchRow {
+    pub book_id: i64,
     pub uuid: String,
     pub title: String,
     pub title_sort: String,
@@ -148,7 +168,8 @@ pub struct SearchRow {
     pub pubdate: Option<String>,
     pub language: Option<String>,
     pub source_rating: Option<i64>,
-    pub authors: Option<String>,
+    #[sqlx(skip)]
+    pub authors: Vec<AuthorRef>,
     /// Same filter-then-first raw path as
     /// [`VisibleBookRow::first_file_rel_path_raw`]: the first `present`
     /// file the caller may read, `None` when none is readable.

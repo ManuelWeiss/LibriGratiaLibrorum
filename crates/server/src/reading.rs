@@ -17,7 +17,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
-use crate::dto_books::BookListQuery;
+use crate::dto_books::{AuthorRef, BookListQuery};
 use crate::dto_reading::{ReadingItemDto, ReadingResponse};
 use crate::errors::internal_error;
 use crate::session::authenticated_page;
@@ -70,7 +70,7 @@ pub(crate) async fn list_reading(
                         pubdate: r.pubdate,
                         language: r.language,
                         source_rating: r.source_rating,
-                        authors: r.authors,
+                        authors: r.authors.into_iter().map(AuthorRef::from).collect(),
                         file_name: crate::books::book_file_name(
                             r.first_file_rel_path_raw.as_deref(),
                         ),

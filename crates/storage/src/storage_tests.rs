@@ -2,8 +2,52 @@
 
 use crate::Db;
 use crate::db_err;
+use crate::exec::author_sort_key;
 use crate::{StorageError, check_json_blob};
 use lgl_core::CollectionMode;
+
+#[test]
+fn author_sort_key_shapes() {
+    // Inverted (Calibre-style "Last, First") stays verbatim.
+    assert_eq!(author_sort_key("Flanagan, John"), "Flanagan, John");
+    assert_eq!(author_sort_key("  Flanagan, John  "), "Flanagan, John");
+    // Plain: last token moves first, remainder keeps order.
+    assert_eq!(author_sort_key("John Flanagan"), "Flanagan John");
+    assert_eq!(author_sort_key("Mary Ann Smith"), "Smith Mary Ann");
+    assert_eq!(author_sort_key("Jean Luc Picard"), "Picard Jean Luc");
+    // Single word.
+    assert_eq!(author_sort_key("Plato"), "Plato");
+    // Extra whitespace collapses in the plain form.
+    assert_eq!(author_sort_key("  John   Flanagan  "), "Flanagan John");
+    assert_eq!(author_sort_key("Mary   Ann    Smith"), "Smith Mary Ann");
+    // Case is preserved.
+    assert_eq!(author_sort_key("john flanagan"), "flanagan john");
+    assert_eq!(author_sort_key("FLANAGAN, JOHN"), "FLANAGAN, JOHN");
+    // Empty / whitespace-only yields an empty key.
+    assert_eq!(author_sort_key(""), "");
+    assert_eq!(author_sort_key("   "), "");
+}
+
+#[tokio::test]
+async fn ensure_author_writes_surname_sort() {
+    let (_dir, db) = test_db().await;
+    db.ensure_author("Flanagan, John").await.unwrap();
+    db.ensure_author("John Flanagan").await.unwrap();
+    db.ensure_author("Plato").await.unwrap();
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT name, sort FROM authors ORDER BY name")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("Flanagan, John".to_string(), "Flanagan, John".to_string()),
+            ("John Flanagan".to_string(), "Flanagan John".to_string()),
+            ("Plato".to_string(), "Plato".to_string()),
+        ]
+    );
+}
 
 pub(crate) async fn test_db() -> (tempfile::TempDir, Db) {
     let dir = tempfile::tempdir().unwrap();

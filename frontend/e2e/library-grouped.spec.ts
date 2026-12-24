@@ -79,6 +79,55 @@ test("by-author groups books, header filters, back restores", async ({ page }) =
   await expect(page.getByRole("button", { name: "By author", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
+test("inverted name is one group sorted by surname (Flanagan fix)", async ({ page }) => {
+  await loginAsAlice(page);
+  const FLANAGAN = "Flanagan, John";
+  const ALLEN = "Zara Allen";
+  try {
+    // Both bulk books under one inverted author; Move Target under a
+    // plain "Zara Allen" (sort "Allen Zara" sorts before "Flanagan,
+    // John" even though the name "Zara Allen" sorts after it).
+    await patchAuthors(page, BULK_ALPHA_TITLE, [FLANAGAN]);
+    await patchAuthors(page, BULK_BETA_TITLE, [FLANAGAN]);
+    await patchAuthors(page, MOVE_TARGET_TITLE, [ALLEN]);
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "By author", exact: true }).click();
+    await expect(page.locator(".author-group-row").first()).toBeVisible();
+
+    // ONE header for the inverted name; the split-on-", " ghosts
+    // ("Flanagan" / "John" alone) must not exist.
+    const flanaganRow = rowForAuthor(page, FLANAGAN);
+    await expect(flanaganRow).toHaveCount(1);
+    await expect(flanaganRow.locator(".book-card")).toHaveCount(2);
+    await expect(flanaganRow.getByRole("link", { name: BULK_ALPHA_TITLE })).toBeVisible();
+    await expect(flanaganRow.getByRole("link", { name: BULK_BETA_TITLE })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "View books by Flanagan", exact: true }),
+    ).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "View books by John", exact: true })).toHaveCount(0);
+    // Cards still display the joined display string.
+    await expect(flanaganRow.locator(".book-card").first()).toContainText(FLANAGAN);
+
+    // Surname sort: "Allen Zara" (Zara Allen) precedes "Flanagan, John".
+    const headers = await page.locator(".author-header").allInnerTexts();
+    const allenIdx = headers.findIndex((text) => text.includes(ALLEN));
+    const flanaganIdx = headers.findIndex((text) => text.includes(FLANAGAN));
+    expect(allenIdx).toBeGreaterThanOrEqual(0);
+    expect(flanaganIdx).toBeGreaterThanOrEqual(0);
+    expect(allenIdx).toBeLessThan(flanaganIdx);
+
+    // Header click filters exactly like the bulk-author path.
+    await page.getByRole("button", { name: `View books by ${FLANAGAN}` }).click();
+    await expect(page.getByText(`Viewing books by ${FLANAGAN}`)).toBeVisible();
+    await expect(page.locator(".book-grid .book-card")).toHaveCount(2);
+  } finally {
+    await patchAuthors(page, BULK_ALPHA_TITLE, [BULK_AUTHOR]);
+    await patchAuthors(page, BULK_BETA_TITLE, [BULK_AUTHOR]);
+    await patchAuthors(page, MOVE_TARGET_TITLE, [MOVE_AUTHOR]);
+  }
+});
+
 test("multi-author books appear in each row, no-author in Unknown", async ({ page }) => {
   await loginAsAlice(page);
   try {

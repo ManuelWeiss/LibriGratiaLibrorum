@@ -24,6 +24,7 @@ import {
   errorBanner,
   h,
   infoBanner,
+  joinNames,
   loading,
 } from "../ui.js";
 
@@ -93,7 +94,7 @@ function buildGroupCard(
         {},
         h("td", {}, box),
         h("td", {}, titleLink),
-        h("td", {}, book.authors ?? "—"),
+        h("td", {}, joinNames(book.authors) || "—"),
         h("td", {}, book.file_name ?? "—"),
       ),
     );

@@ -3948,3 +3948,57 @@ Presentation-only: the bulk-edit field picker becomes a true overlay dialog with
 - Positive control (red pre-change): the new test run against the old bundle fails as expected — `expect(dialog).toHaveAttribute("aria-modal", "true")` → `Error: element(s) not found` for `getByRole('dialog')` (the old in-flow panel has no dialog role; full log in the slice report).
 - Ad-hoc checks (temporary spec, deleted after the run, not committed): validation banner ("Title is required.") renders inside the dialog with the dialog staying open and the checked field preserved; Tab from Apply wraps to the first checkbox and Shift+Tab wraps back; backdrop click at (5,5) closes and refocuses Actions; at 375px viewport the dialog fits and inputs still share a left edge (2 passed).
 - Note on the box: the disk was 100% full at the start (31 GB + 6 GB of `target/` build caches in the sibling worktrees `/home/opencode/LibriGratiaLibrorum{,-dyn}`); those regenerable caches were removed so the server could link. No source was touched outside this branch.
+
+## Authors as a list + surname-aware sort (`opencode/authors-list`)
+
+By-Author split "Flanagan, John" into two fake authors because the API exposed a lossy `", "`-joined display string and the client split it back. `authors` is now a real `[{name, sort}]` list end-to-end (backward-incompatible, intentional); ingest computes the surname-aware `sort`, and By-Author groups by exact `name` ordered by `sort`.
+
+| Surface | Behaviour |
+|---|---|
+| Storage sort (`crates/storage/src/exec.rs`) | New pure `author_sort_key(name)`: inverted (first token ends with `,`, e.g. "Flanagan, John") verbatim; plain ("John Flanagan") last-token-first ("Flanagan John", only the last token moves, single-space join, whitespace collapsed); single word verbatim. Case-preserving; suffixes out of scope. `ensure_author_on` writes `sort = author_sort_key(name)` (was a copy of `name`). |
+| Storage list rows | `VisibleBookRow.authors` / `ReadingRow.authors` / `SearchRow.authors` are now `Vec<AuthorRef>` (`#[sqlx(skip)]`, never `GROUP_CONCAT`). One batch query per page — `Db::authors_for_books` (`WHERE book_id IN (SELECT value FROM json_each(?))`, `ORDER BY book_id, position, name`, joined in Rust, no N+1) — fills every list/detail/search/shelf/suggestion page. `SearchRow` selects `b.id AS book_id` (not exposed) for the batch key. `BOOK_AUTHORS_AGG` dropped (no remaining consumer; OPDS/provider derive text from the list). Facets unchanged. |
+| Backfill | `0011_author_sort_backfill.sql` (next after `0010`) backfills the two-token plain case in SQL; `Db::open` finishes with the exact `author_sort_key` (idempotent, rewrites only rows whose `sort` differs — inverted no-op, plain fixed, multi-token/whitespace covered; shelf-uuid precedent). |
+| Server DTOs | `AuthorRef { name, sort }` in `dto_books.rs`; `book_core_struct!` `authors: Vec<AuthorRef>` (empty = no authors, replaces `null`) for `BookDto` / `BookDetailDto` / `SearchHitDto` / `ReadingItemDto`, plus `SuggestionBookDto` for consistency. `book_detail` authors ride on the visible row (no second `book_author_names` join). OPDS (`opds_acquisition.rs`) emits one `<dc:creator>` per list entry (XML unchanged); provider query takes the first list entry (fixes the old `split(',')` that truncated "Flanagan, John" to "Flanagan"). `docs/openapi.json` regenerated. Edit PATCH semantics (`omit` vs `[]`) unchanged. |
+| Frontend | `AuthorRef` + guards (`isAuthorRef` array, never `isNullableString`) in `api_dto.ts` / `api_guards.ts`; single `joinNames` display helper in `ui.ts` (names joined `", "`, `""` when none) used at every card/row/detail/shelf/suggestion/reading site. `library.ts` `groupByAuthor` groups by exact `name`, sorts groups by `(sort \|\| name).toLowerCase()` then `name` (legacy empty-`sort` fallback); header stays the stored `name`. `book.ts` edit form seeds one row per author (was verbatim-single-row), list comparison for omit-vs-`[]`. `match.ts` provider shape untouched. |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean;
+  `cargo test --workspace` **492 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 11, collfs 15, core 2, embed 8,
+  formats 47, jobs 4, scanner 45, server 297, storage 44 —
+  storage +2 author-sort tests, server +1 `authors_list_shape_contract`).
+  `jscpd crates frontend/src --min-lines 10 --min-tokens 50
+  --threshold 5`: 3.14% (exit 0). Frontend `npm ci && npm run build`
+  (tsc + vite) green. OpenAPI: `LGL_WRITE_SPEC=1 cargo test -p lgl-server
+  spec_export` regenerated `docs/openapi.json` (new `AuthorRef` schema,
+  `authors` array refs on the five DTOs), drift check
+  (`cargo test -p lgl-server spec_export`) passes.
+- Contract: `authors_list_shape_contract` (list/detail/search all
+  return `[{name:"Flanagan, John",sort:"Flanagan, John"}]` for one
+  inverted author, position-ordered multi-author with plain-name
+  `sort:"Flanagan John"`) plus the retargeted detail/edit/bulk/merge
+  assertions (`[]` for cleared, arrays elsewhere). Storage
+  `author_sort_key_shapes` (inverted/plain/single/extra-spaces/case)
+  + `ensure_author_writes_surname_sort` (DB rows).
+- Playwright: `library-grouped.spec.ts` (3, incl. new Flanagan
+  one-group + surname-order + header-filter), `library-bulk-edit.spec.ts`
+  (3), `edit.spec.ts` (1, per-author rows), plus
+  `book-detail-phase3` (5), `library-phase6` (3), `provider-match` (4),
+  `shelves` (1), `suggestions` (1) — all green after
+  `cargo build -p lgl-server -p lgl-cli`.
+- Live check (debug binaries, scanned EPUBs, pasted in the slice
+  report): `authors` table `Flanagan, John|Flanagan, John` +
+  `John Flanagan|Flanagan John`; `GET /books`, `GET /books/{uuid}`,
+  `GET /search?q=Flanagan` all return the array shape; OPDS shows one
+  `<dc:creator>` per book. By-Author grouping/order and single-row
+  edit are covered by the Playwright legs above.
+- Positive control (real red pre-change): the new Flanagan grouped
+  test run against the stashed pre-change server + bundle fails
+  `Expected: 1, Received: 0` for `View books by Flanagan, John`
+  (old DOM has "Flanagan"/"John" headers, full log in the slice report).
+- Docs: `DESIGN.md` skipped — no new tokens (group headers +
+  cards keep the joined display string verbatim). README skipped —
+  the author display contract is unchanged (display strings are
+  identical `", "` joins; only the wire shape changed).

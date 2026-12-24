@@ -7,7 +7,7 @@ import { ApiProblemError, describeError } from "../api.js";
 import type { BookDto } from "../api.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, loading, progressBar, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, joinNames, languageName, loading, progressBar, seriesLabel } from "../ui.js";
 
 type ViewMode = "grid" | "list";
 
@@ -62,12 +62,13 @@ function shelfCard(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLBut
   titleLink.textContent = title;
   titleLink.dataset.route = "";
 
+  const authorsText = joinNames(book.authors);
   const facts: HTMLElement[] = [
     h("label", { class: "check" }, checkbox, " Select"),
-    coverImg(book.uuid, `Cover of ${title}`, [title, book.authors ?? ""]),
+    coverImg(book.uuid, `Cover of ${title}`, [title, authorsText]),
     h("h3", {}, titleLink),
   ];
-  if (book.authors) facts.push(h("p", { class: "card-authors" }, book.authors));
+  if (authorsText) facts.push(h("p", { class: "card-authors" }, authorsText));
   if (meta.length > 0) facts.push(h("p", { class: "muted card-meta" }, meta.join(" · ")));
   if (ratings.length > 0) facts.push(h("p", { class: "card-ratings" }, ...ratings));
   if (book.progress_percent !== null) facts.push(progressBar(book.progress_percent));
@@ -86,7 +87,7 @@ function shelfRow(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLButt
     {},
     h("td", {}, checkbox),
     h("td", {}, titleLink),
-    h("td", {}, book.authors ?? "—"),
+    h("td", {}, joinNames(book.authors) || "—"),
     h("td", {}, series ?? "—"),
     h("td", {}, book.pubdate ?? "—"),
     h("td", {}, languageName(book.language) ?? "—"),
@@ -229,11 +230,12 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
             }
           })();
         });
+        const hitAuthors = joinNames(hit.authors);
         addResults.append(
           h(
             "div",
             { class: "inline-form" },
-            h("span", {}, `${displayTitle(hit)}${hit.authors ? ` — ${hit.authors}` : ""}`),
+            h("span", {}, `${displayTitle(hit)}${hitAuthors ? ` — ${hitAuthors}` : ""}`),
             addBtn,
           ),
         );

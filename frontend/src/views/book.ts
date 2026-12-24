@@ -8,7 +8,7 @@
 import { ApiProblemError, describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, languageName, link, loading, seriesLabel } from "../ui.js";
+import { clear, coverImg, displayTitle, errorBanner, formatSize, h, infoBanner, joinNames, languageName, link, loading, seriesLabel } from "../ui.js";
 import { mountMatchPanel } from "./match.js";
 import { mountMovePanel } from "./move.js";
 
@@ -148,10 +148,11 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   };
   const title = displayTitle(detail);
   const meta: Array<[string, string | HTMLElement]> = [];
-  // Authors arrive as one joined string ("Last, First" form), which
-  // cannot be split reliably — link the whole value as one search,
-  // exactly like clicking the author facet in the library view.
-  if (detail.authors) meta.push(["Authors", searchLink(detail.authors, detail.authors)]);
+  // Authors arrive as a list of {name, sort}; the meta row links the
+  // display join as one search (display text unchanged: names joined
+  // with ", ").
+  const authorsText = joinNames(detail.authors);
+  if (authorsText) meta.push(["Authors", searchLink(authorsText, authorsText)]);
   const series = seriesLabel(detail.series, detail.series_index);
   // Search the bare series name (without the #index suffix).
   if (series && detail.series) meta.push(["Series", searchLink(series, detail.series)]);
@@ -414,13 +415,12 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     const editStatus = h("div", {});
     const titleInput = textInput("text", detail.title, EDIT_FIELD_MAX);
     titleInput.required = true;
-    // Stored authors arrive as the legacy ", "-joined string, shown
-    // verbatim in the first row (it cannot be split back reliably);
-    // each row is one author and "+ Add additional author(s)"
-    // reveals another. Leaving every row untouched omits `authors`
-    // from the patch; clearing every row sends [] (server: empty
-    // list clears).
-    const originalAuthors = detail.authors ?? "";
+    // Stored authors arrive as a `{name, sort}` list, seeded one row
+    // per author (lossless); each row is one author and
+    // "+ Add additional author(s)" reveals another. Leaving every row
+    // untouched omits `authors` from the patch; clearing every row
+    // sends [] (server: empty list clears).
+    const originalAuthors: string[] = detail.authors.map((author) => author.name);
     interface AuthorRow {
       input: HTMLInputElement;
       removeBtn: HTMLButtonElement | null;
@@ -458,7 +458,8 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
       authorsBox.append(row.el);
       renumberAuthors();
     };
-    spawnAuthorRow(originalAuthors);
+    if (originalAuthors.length === 0) spawnAuthorRow("");
+    else for (const name of originalAuthors) spawnAuthorRow(name);
     addAuthorBtn.addEventListener("click", () => {
       spawnAuthorRow("");
       authorRows[authorRows.length - 1].input.focus();
@@ -575,13 +576,11 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
           }
           patch.description = description;
         }
-        // Byte-compatible with the old textarea: the trimmed,
-        // non-empty rows joined by "\n" reproduce its string, so an
-        // untouched widget compares equal to the stored string and
-        // omits `authors`; a changed set sends the list and
-        // all-empty sends [] (clears).
+        // List comparison: the trimmed, non-empty rows reproduce the
+        // stored name list, so an untouched widget omits `authors`; a
+        // changed set sends the list and all-empty sends [] (clears).
         const authors = authorRows.map((row) => row.input.value.trim()).filter((name) => name !== "");
-        if (authors.join("\n") !== originalAuthors) {
+        if (authors.join("\n") !== originalAuthors.join("\n")) {
           if (relationTooLarge(authors)) {
             fail(`At most ${EDIT_RELATION_MAX_ENTRIES} authors, each at most ${EDIT_FIELD_MAX} characters.`);
             return;
@@ -729,7 +728,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   const bookHeader = h(
     "div",
     { class: "book-detail-header" },
-    coverImg(detail.uuid, `Cover of ${title}`, [title, detail.authors ?? ""]),
+    coverImg(detail.uuid, `Cover of ${title}`, [title, authorsText]),
     h("div", { class: "book-detail-title" }, h("h1", {}, title), dl),
     headerActions,
   );

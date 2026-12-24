@@ -37,7 +37,7 @@ test("continue reading: hidden when empty, renders with file deep-link when stub
             pubdate: null,
             language: null,
             source_rating: null,
-            authors: "E2E Bulk Author",
+            authors: [{ name: "E2E Bulk Author", sort: "Author E2E Bulk" }],
             file_name: "bulk-alpha.epub",
             file_id: 7,
             user_rating: 8,

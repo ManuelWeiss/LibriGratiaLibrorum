@@ -7,17 +7,52 @@
 use crate::StorageError;
 use crate::db_err;
 
+/// Surname-aware sort key for an author name, computed at ingest.
+///
+/// - Inverted (already surname-first, Calibre-style "Last, First"): the
+///   name is returned verbatim (trimmed). Detection is the brief's rule:
+///   the first whitespace-delimited token ends with a comma (the
+///   `", "` occurs before any other space), e.g. "Flanagan, John".
+/// - Plain ("John Flanagan"): the last whitespace-delimited token moves
+///   first, the remaining tokens keep their order, joined with single
+///   spaces: "Flanagan John". Only the last token moves.
+/// - Single word ("Plato"): the name is returned verbatim (trimmed).
+///
+/// Case is preserved (comparisons are case-insensitive in the client via
+/// the existing collation, like `title_sort`); internal whitespace in
+/// the plain form is collapsed to single spaces. Suffixes (Jr./III) are
+/// deliberately not special-cased.
+pub(crate) fn author_sort_key(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let first_token_end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let first_token = &trimmed[..first_token_end];
+    if first_token.ends_with(',') {
+        return trimmed.to_string();
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.len() <= 1 {
+        return trimmed.to_string();
+    }
+    let last = tokens[tokens.len() - 1];
+    let rest = &tokens[..tokens.len() - 1];
+    format!("{} {}", last, rest.join(" "))
+}
+
 /// Shared `Db`/`Tx` implementation of `ensure_author`.
 pub(crate) async fn ensure_author_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     name: &str,
 ) -> Result<i64, StorageError> {
+    let sort = author_sort_key(name);
     ensure_named_on(
         &mut *ex,
         "INSERT OR IGNORE INTO authors (name, sort) VALUES (?, ?)",
         "SELECT id FROM authors WHERE name = ?",
         name,
-        name,
+        &sort,
     )
     .await
 }

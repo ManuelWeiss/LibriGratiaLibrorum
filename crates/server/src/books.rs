@@ -6,7 +6,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
-use crate::dto_books::{BookDto, BookListQuery, BookListResponse};
+use crate::dto_books::{AuthorRef, BookDto, BookListQuery, BookListResponse};
 use crate::errors::{internal_error, problem};
 use crate::progress::progress_by_uuid;
 use crate::session::authenticated_page;
@@ -134,7 +134,7 @@ pub(crate) fn book_dto(r: lgl_storage::VisibleBookRow) -> BookDto {
         pubdate: r.pubdate,
         language: r.language,
         source_rating: r.source_rating,
-        authors: r.authors,
+        authors: r.authors.into_iter().map(AuthorRef::from).collect(),
         user_rating: None,
         progress_percent: None,
         progress_updated_at: None,

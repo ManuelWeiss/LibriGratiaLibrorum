@@ -33,11 +33,13 @@ test("edit metadata adds a second author and saves both", async ({ page }) => {
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page.getByText("Metadata saved.")).toBeVisible();
 
-  // The re-rendered detail carries the legacy ", "-joined string
-  // with both names; the first widget row shows it verbatim.
-  const savedAuthors = await page.getByLabel("Author 1", { exact: true }).inputValue();
-  expect(savedAuthors).toContain(firstAuthor);
-  expect(savedAuthors).toContain(secondName);
+  // The re-rendered detail now seeds one row per author (lossless):
+  // row 1 keeps the first author verbatim, row 2 the new author.
+  await expect(page.locator(".author-row")).toHaveCount(2);
+  const savedFirst = await page.getByLabel("Author 1", { exact: true }).inputValue();
+  const savedSecond = await page.getByLabel("Author 2", { exact: true }).inputValue();
+  expect(savedFirst).toBe(firstAuthor);
+  expect(savedSecond).toBe(secondName);
 
   // Restore the seeded single author (best-effort, must not mask).
   await page.evaluate(async (args: { title: string; author: string }) => {

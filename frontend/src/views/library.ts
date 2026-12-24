@@ -51,7 +51,7 @@ import { describeError } from "../api.js";
 import type { BookPatch } from "../api_client.js";
 import { subscribeSseRefresh } from "../sse_consume.js";
 import type { ViewCtx } from "../view.js";
-import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, languageName, link, loading, progressBar, relativeTime, seriesLabel, wireMenu } from "../ui.js";
+import { clear, coverImg, displayTitle, emptyState, errorBanner, h, infoBanner, joinNames, languageName, link, loading, progressBar, relativeTime, seriesLabel, wireMenu } from "../ui.js";
 import { formatPercent } from "./book.js";
 import { mountMovePanel } from "./move.js";
 import { createUploadControl } from "./upload.js";
@@ -229,30 +229,18 @@ const UNKNOWN_AUTHOR = "Unknown author";
 /** One author row of the by-author layout (see `groupByAuthor`). */
 interface AuthorGroup {
   name: string;
+  sort: string;
   books: BookDto[];
 }
 
 /**
- * Authors of one book, split from the legacy ", "-joined DTO string:
- * the server joins with exactly ", " (`GROUP_CONCAT(a.name, ', ')`
- * in storage, `authors.join(", ")` in detail), so split on exactly
- * ", " and trim. A name itself containing ", " cannot be told apart
- * from the join — the same ambiguity the edit form in `views/book.ts`
- * accepts for its authors widget.
- */
-function bookAuthors(book: BookDto): string[] {
-  if (!book.authors) return [];
-  return book.authors
-    .split(", ")
-    .map((name) => name.trim())
-    .filter((name) => name !== "");
-}
-
-/**
- * Group one page's books by author: authors alphabetical, books by
- * title within the row. A multi-author book appears in EACH of its
- * authors' rows; a book with no author lands in the trailing
- * "Unknown author" group (last, not alphabetical — it is not a name).
+ * Group one page's books by author: groups ordered by the author's
+ * surname-aware `sort` (lowercased; `sort` falls back to `name` when
+ * empty, e.g. legacy rows), then by name; books by title within the
+ * row. Grouping is by exact stored `name` — "Flanagan, John" is one
+ * group, never split on the comma. A multi-author book appears in
+ * EACH of its authors' rows; a book with no author lands in the
+ * trailing "Unknown author" group (last, not alphabetical).
  *
  * Page-scope v1: grouping covers only the current page's retained
  * items (≤ the page-size from the list/search call that already ran) —
@@ -260,28 +248,38 @@ function bookAuthors(book: BookDto): string[] {
  * groups page-by-page; widening to a full-set fetch is a follow-up.
  */
 function groupByAuthor(items: BookDto[]): AuthorGroup[] {
-  const byAuthor = new Map<string, BookDto[]>();
+  const byAuthor = new Map<string, { sort: string; books: BookDto[] }>();
   const unknown: BookDto[] = [];
   for (const book of items) {
-    const authors = bookAuthors(book);
+    const authors = book.authors;
     if (authors.length === 0) {
       unknown.push(book);
       continue;
     }
-    for (const name of authors) {
-      const books = byAuthor.get(name);
-      if (books) books.push(book);
-      else byAuthor.set(name, [book]);
+    for (const author of authors) {
+      const entry = byAuthor.get(author.name);
+      if (entry) entry.books.push(book);
+      else byAuthor.set(author.name, { sort: author.sort, books: [book] });
     }
   }
-  const groups: AuthorGroup[] = [...byAuthor.entries()].map(([name, books]) => ({ name, books }));
-  groups.sort((a, b) => a.name.localeCompare(b.name));
+  const groups: AuthorGroup[] = [...byAuthor.entries()].map(([name, entry]) => ({
+    name,
+    sort: entry.sort,
+    books: entry.books,
+  }));
+  groups.sort((a, b) => {
+    const sortA = (a.sort || a.name).toLowerCase();
+    const sortB = (b.sort || b.name).toLowerCase();
+    const bySort = sortA.localeCompare(sortB);
+    if (bySort !== 0) return bySort;
+    return a.name.localeCompare(b.name);
+  });
   for (const group of groups) {
     group.books.sort((a, b) => displayTitle(a).localeCompare(displayTitle(b)));
   }
   if (unknown.length > 0) {
     unknown.sort((a, b) => displayTitle(a).localeCompare(displayTitle(b)));
-    groups.push({ name: UNKNOWN_AUTHOR, books: unknown });
+    groups.push({ name: UNKNOWN_AUTHOR, sort: UNKNOWN_AUTHOR, books: unknown });
   }
   return groups;
 }
@@ -334,12 +332,13 @@ function bookCard(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
   titleLink.textContent = title;
   titleLink.dataset.route = "";
 
+  const authorsText = joinNames(book.authors);
   const facts: HTMLElement[] = [
     h("label", { class: "check" }, checkbox, " Select"),
-    coverImg(book.uuid, `Cover of ${title}`, [title, book.authors ?? ""]),
+    coverImg(book.uuid, `Cover of ${title}`, [title, authorsText]),
     h("h3", {}, titleLink),
   ];
-  if (book.authors) facts.push(h("p", { class: "card-authors" }, book.authors));
+  if (authorsText) facts.push(h("p", { class: "card-authors" }, authorsText));
   if (meta.length > 0) facts.push(h("p", { class: "muted card-meta" }, meta.join(" · ")));
   if (ratings.length > 0) facts.push(h("p", { class: "card-ratings" }, ...ratings));
   if (book.progress_percent !== null) facts.push(progressBar(book.progress_percent));
@@ -358,7 +357,7 @@ function bookRow(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
     {},
     h("td", {}, checkbox),
     h("td", {}, titleLink),
-    h("td", {}, book.authors ?? "—"),
+    h("td", {}, joinNames(book.authors) || "—"),
     h("td", {}, series ?? "—"),
     h("td", {}, book.pubdate ?? "—"),
     h("td", {}, languageName(book.language) ?? "—"),
@@ -1355,13 +1354,14 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
         item.file_id !== null
           ? `/reader/${item.uuid}?file=${item.file_id}`
           : `/books/${item.uuid}`;
+      const itemAuthors = joinNames(item.authors);
       const card = h(
         "a",
         { class: "reading-card", href },
-        coverImg(item.uuid, item.title, [displayTitle(item), item.authors ?? ""]),
+        coverImg(item.uuid, item.title, [displayTitle(item), itemAuthors]),
         h("div", { class: "reading-card-body" },
           h("div", { class: "reading-card-title" }, displayTitle(item)),
-          item.authors ? h("div", { class: "muted reading-card-authors" }, item.authors) : null,
+          itemAuthors ? h("div", { class: "muted reading-card-authors" }, itemAuthors) : null,
           item.progress_percent !== null ? progressBar(item.progress_percent) : null,
           h("div", { class: "muted reading-card-meta" },
             item.progress_percent !== null

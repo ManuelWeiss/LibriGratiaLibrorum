@@ -12,8 +12,8 @@
 use crate::Db;
 use crate::db_err;
 use crate::sql_fragments::{
-    BOOK_AUTHORS_AGG, BOOK_META_JOINS, FIRST_FILE_ADMIN, FIRST_FILE_NONADMIN, matched_admin,
-    matched_rank_admin, matched_rank_user, matched_user,
+    BOOK_META_JOINS, FIRST_FILE_ADMIN, FIRST_FILE_NONADMIN, matched_admin, matched_rank_admin,
+    matched_rank_user, matched_user,
 };
 use crate::{FacetCount, SearchFacets, SearchRow, StorageError, fts_escape};
 
@@ -50,11 +50,10 @@ impl Db {
             }
             let total: i64 = total_q.fetch_one(&self.pool).await.map_err(db_err)?;
             let mut rows_q = sqlx::query_as::<_, SearchRow>(sqlx::AssertSqlSafe(format!(
-                "{}SELECT b.uuid, b.title, b.title_sort,
+                "{}SELECT b.id AS book_id, b.uuid, b.title, b.title_sort,
                         s.name AS series_name, b.series_index,
                         p.name AS publisher_name, b.pubdate, b.language,
                         b.source_rating,
-                        {BOOK_AUTHORS_AGG} AS authors,
                         {FIRST_FILE_ADMIN} AS first_file_rel_path_raw,
                         m.rank, m.snippet
                  FROM matched m
@@ -67,12 +66,13 @@ impl Db {
             if narrowed {
                 rows_q = rows_q.bind(collection_id);
             }
-            let rows: Vec<SearchRow> = rows_q
+            let mut rows: Vec<SearchRow> = rows_q
                 .bind(limit)
                 .bind(offset)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db_err)?;
+            self.attach_authors_search(&mut rows).await?;
             let facets = self
                 .search_facets_admin(&fts, narrowed, collection_id)
                 .await?;
@@ -89,11 +89,10 @@ impl Db {
             }
             let total: i64 = total_q.fetch_one(&self.pool).await.map_err(db_err)?;
             let mut rows_q = sqlx::query_as::<_, SearchRow>(sqlx::AssertSqlSafe(format!(
-                "{}SELECT b.uuid, b.title, b.title_sort,
+                "{}SELECT b.id AS book_id, b.uuid, b.title, b.title_sort,
                         s.name AS series_name, b.series_index,
                         p.name AS publisher_name, b.pubdate, b.language,
                         b.source_rating,
-                        {BOOK_AUTHORS_AGG} AS authors,
                         {FIRST_FILE_NONADMIN} AS first_file_rel_path_raw,
                         m.rank, m.snippet
                  FROM matched m
@@ -107,13 +106,14 @@ impl Db {
             if narrowed {
                 rows_q = rows_q.bind(collection_id);
             }
-            let rows: Vec<SearchRow> = rows_q
+            let mut rows: Vec<SearchRow> = rows_q
                 .bind(user_id)
                 .bind(limit)
                 .bind(offset)
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db_err)?;
+            self.attach_authors_search(&mut rows).await?;
             let facets = self
                 .search_facets_user(user_id, &fts, narrowed, collection_id)
                 .await?;

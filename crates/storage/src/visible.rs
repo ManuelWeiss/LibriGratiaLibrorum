@@ -14,11 +14,59 @@ use crate::sql_fragments::{
     reading_rows_sql, visible_book_rows_sql,
 };
 use crate::{
-    ReadingRow, StorageError, VisibleBookFileRow, VisibleBookRow, VisibleCoverRow,
+    ReadingRow, SearchRow, StorageError, VisibleBookFileRow, VisibleBookRow, VisibleCoverRow,
     VisibleDownloadRow,
 };
 
 impl Db {
+    /// Attach `(name, sort)` author lists to already-fetched visible
+    /// rows with one batch query (no N+1). Books without authors keep
+    /// the empty vec from sqlx.
+    pub(crate) async fn attach_authors_visible(
+        &self,
+        rows: &mut [VisibleBookRow],
+    ) -> Result<(), StorageError> {
+        let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+        let mut map = self.authors_for_books(&ids).await?;
+        for r in rows {
+            if let Some(authors) = map.remove(&r.id) {
+                r.authors = authors;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reading-row variant of [`Self::attach_authors_visible`].
+    pub(crate) async fn attach_authors_reading(
+        &self,
+        rows: &mut [ReadingRow],
+    ) -> Result<(), StorageError> {
+        let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+        let mut map = self.authors_for_books(&ids).await?;
+        for r in rows {
+            if let Some(authors) = map.remove(&r.id) {
+                r.authors = authors;
+            }
+        }
+        Ok(())
+    }
+
+    /// Search-row variant of [`Self::attach_authors_visible`]
+    /// (keyed by `book_id`).
+    pub(crate) async fn attach_authors_search(
+        &self,
+        rows: &mut [SearchRow],
+    ) -> Result<(), StorageError> {
+        let ids: Vec<i64> = rows.iter().map(|r| r.book_id).collect();
+        let mut map = self.authors_for_books(&ids).await?;
+        for r in rows {
+            if let Some(authors) = map.remove(&r.book_id) {
+                r.authors = authors;
+            }
+        }
+        Ok(())
+    }
+
     /// Book list visible to the actor: ≥1 `present` file in a readable
     /// collection, checked with `EXISTS` in SQL (file-level authz, plan
     /// section 7). Returns the page plus the post-filter total count.
@@ -38,7 +86,7 @@ impl Db {
             .fetch_one(&self.pool)
             .await
             .map_err(db_err)?;
-            let rows: Vec<VisibleBookRow> =
+            let mut rows: Vec<VisibleBookRow> =
                 sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                     FIRST_FILE_ADMIN,
                     VIS_ADMIN,
@@ -50,6 +98,7 @@ impl Db {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db_err)?;
+            self.attach_authors_visible(&mut rows).await?;
             Ok((rows, total))
         } else {
             let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -60,7 +109,7 @@ impl Db {
             .fetch_one(&self.pool)
             .await
             .map_err(db_err)?;
-            let rows: Vec<VisibleBookRow> =
+            let mut rows: Vec<VisibleBookRow> =
                 sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                     FIRST_FILE_NONADMIN,
                     VIS_NONADMIN,
@@ -74,6 +123,7 @@ impl Db {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db_err)?;
+            self.attach_authors_visible(&mut rows).await?;
             Ok((rows, total))
         }
     }
@@ -87,7 +137,7 @@ impl Db {
         is_admin: bool,
         book_uuid: &str,
     ) -> Result<Option<VisibleBookRow>, StorageError> {
-        if is_admin {
+        let mut row: Option<VisibleBookRow> = if is_admin {
             sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                 FIRST_FILE_ADMIN,
                 VIS_ADMIN,
@@ -97,7 +147,7 @@ impl Db {
             .bind(book_uuid)
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_err)
+            .map_err(db_err)?
         } else {
             sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                 FIRST_FILE_NONADMIN,
@@ -110,8 +160,12 @@ impl Db {
             .bind(user_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(db_err)
+            .map_err(db_err)?
+        };
+        if let Some(r) = row.as_mut() {
+            self.attach_authors_visible(std::slice::from_mut(r)).await?;
         }
+        Ok(row)
     }
     /// Present files of one book that the actor may read (same per-file rule
     /// as the download endpoint), ordered by file id.
@@ -273,7 +327,7 @@ impl Db {
             .fetch_one(&self.pool)
             .await
             .map_err(db_err)?;
-            let rows: Vec<VisibleBookRow> =
+            let mut rows: Vec<VisibleBookRow> =
                 sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                     FIRST_FILE_COLL_ADMIN,
                     VIS_COLL_ADMIN,
@@ -287,6 +341,7 @@ impl Db {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db_err)?;
+            self.attach_authors_visible(&mut rows).await?;
             Ok((rows, total))
         } else {
             let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -298,7 +353,7 @@ impl Db {
             .fetch_one(&self.pool)
             .await
             .map_err(db_err)?;
-            let rows: Vec<VisibleBookRow> =
+            let mut rows: Vec<VisibleBookRow> =
                 sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                     FIRST_FILE_COLL_NONADMIN,
                     VIS_COLL_NONADMIN,
@@ -314,6 +369,7 @@ impl Db {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db_err)?;
+            self.attach_authors_visible(&mut rows).await?;
             Ok((rows, total))
         }
     }
@@ -495,7 +551,7 @@ impl Db {
             .fetch_one(&self.pool)
             .await
             .map_err(db_err)?;
-            let rows: Vec<ReadingRow> = sqlx::query_as(sqlx::AssertSqlSafe(reading_rows_sql(
+            let mut rows: Vec<ReadingRow> = sqlx::query_as(sqlx::AssertSqlSafe(reading_rows_sql(
                 FIRST_FILE_ADMIN,
                 VIS_ADMIN,
                 &order,
@@ -506,6 +562,7 @@ impl Db {
             .fetch_all(&self.pool)
             .await
             .map_err(db_err)?;
+            self.attach_authors_reading(&mut rows).await?;
             Ok((rows, total))
         } else {
             let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -519,7 +576,7 @@ impl Db {
             .fetch_one(&self.pool)
             .await
             .map_err(db_err)?;
-            let rows: Vec<ReadingRow> = sqlx::query_as(sqlx::AssertSqlSafe(reading_rows_sql(
+            let mut rows: Vec<ReadingRow> = sqlx::query_as(sqlx::AssertSqlSafe(reading_rows_sql(
                 FIRST_FILE_NONADMIN,
                 VIS_NONADMIN,
                 &order,
@@ -532,6 +589,7 @@ impl Db {
             .fetch_all(&self.pool)
             .await
             .map_err(db_err)?;
+            self.attach_authors_reading(&mut rows).await?;
             Ok((rows, total))
         }
     }

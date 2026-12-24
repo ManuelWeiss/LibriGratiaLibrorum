@@ -315,7 +315,10 @@ impl Db {
         is_admin: bool,
         suggestion_id: i64,
     ) -> Result<Vec<VisibleBookRow>, StorageError> {
-        if is_admin {
+        // Bind-order note: the shared SELECT head puts the `?`s in
+        // textual order (first-file subquery, membership `?`,
+        // visibility `?`s) — bound below in that order.
+        let mut rows: Vec<VisibleBookRow> = if is_admin {
             sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                 FIRST_FILE_ADMIN,
                 VIS_ADMIN,
@@ -326,7 +329,7 @@ impl Db {
             .bind(suggestion_id)
             .fetch_all(&self.pool)
             .await
-            .map_err(db_err)
+            .map_err(db_err)?
         } else {
             sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                 FIRST_FILE_NONADMIN,
@@ -340,11 +343,10 @@ impl Db {
             .bind(user_id)
             .fetch_all(&self.pool)
             .await
-            .map_err(db_err)
-        }
-        // Bind-order note: the shared SELECT head puts the `?`s in
-        // textual order (first-file subquery, membership `?`,
-        // visibility `?`s) — bound above in that order.
+            .map_err(db_err)?
+        };
+        self.attach_authors_visible(&mut rows).await?;
+        Ok(rows)
     }
 
     /// Pending suggestions the caller may see, strictly filtered:

@@ -52,7 +52,10 @@ async fn bulk_edit_contract() {
     assert_eq!(status, StatusCode::OK);
     assert_valid_response_body(&spec, "get", "/api/v1/books/{uuid}", status, &body);
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["authors"], "Bulk Author");
+    assert_eq!(
+        v["authors"],
+        serde_json::json!([{"name": "Bulk Author", "sort": "Author Bulk"}])
+    );
     assert_eq!(v["tags"], serde_json::json!(["bulk-contract-tag"]));
     assert_eq!(v["identifiers"]["isbn"], "978-bulk-1");
     // Any not-editable book rejects the whole batch (422, generic —
