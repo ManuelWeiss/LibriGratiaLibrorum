@@ -6,6 +6,7 @@
 
 import type {
   AdminUserDto,
+  AuthorRef,
   BookDetailDto,
   BookDto,
   BookListResponse,
@@ -77,6 +78,10 @@ function isCollectionDto(value: unknown): value is CollectionDto {
   );
 }
 
+function isAuthorRef(value: unknown): value is AuthorRef {
+  return isRecord(value) && isString(value["name"]) && isString(value["sort"]);
+}
+
 function baseBookFields(value: UnknownRecord): boolean {
   return (
     isString(value["uuid"]) &&
@@ -88,7 +93,8 @@ function baseBookFields(value: UnknownRecord): boolean {
     isNullableString(value["pubdate"]) &&
     isNullableString(value["language"]) &&
     isNullableNumber(value["source_rating"]) &&
-    isNullableString(value["authors"]) &&
+    Array.isArray(value["authors"]) &&
+    value["authors"].every(isAuthorRef) &&
     isNullableString(value["file_name"]) &&
     // Per-user progress fields travel with every book-carrying DTO.
     isNullableNumber(value["user_rating"]) &&
@@ -270,7 +276,8 @@ function isSuggestionBookDto(value: unknown): value is SuggestionBookDto {
     isRecord(value) &&
     isString(value["book_uuid"]) &&
     isString(value["title"]) &&
-    isNullableString(value["authors"]) &&
+    Array.isArray(value["authors"]) &&
+    value["authors"].every(isAuthorRef) &&
     isNullableString(value["file_name"])
   );
 }

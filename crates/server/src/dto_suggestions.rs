@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::dto_books::AuthorRef;
+
 /// One visible member book of a suggestion. `file_name` follows the
 /// library-wide rule (basename of the first present file the caller
 /// may read, else `null`) — same shape as `BookDto`'s display fields,
@@ -11,7 +13,7 @@ use utoipa::ToSchema;
 pub struct SuggestionBookDto {
     pub book_uuid: String,
     pub title: String,
-    pub authors: Option<String>,
+    pub authors: Vec<AuthorRef>,
     #[schema(example = "metadata-less-book.epub")]
     pub file_name: Option<String>,
 }

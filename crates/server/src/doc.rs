@@ -4,7 +4,7 @@ use lgl_api::{Health, ProblemDetails};
 use utoipa::OpenApi;
 
 use crate::dto_auth::{CollectionDto, CurrentUser, LoginRequest};
-use crate::dto_books::{BookDetailDto, BookDto, BookFileDto, BookListResponse};
+use crate::dto_books::{AuthorRef, BookDetailDto, BookDto, BookFileDto, BookListResponse};
 use crate::dto_collections::CreateCollectionRequest;
 use crate::dto_edit::{
     BookPatch, BulkEditRequest, BulkEditResponse, MergeRequest, MergeResponse, MoveRequest,
@@ -112,6 +112,7 @@ use crate::dto_users::{
         ScanEnqueueResponse,
         ScanLockDto,
         ScanLockReleaseResponse,
+        AuthorRef,
         BookDto,
         BookListResponse,
         BookFileDto,

@@ -1,16 +1,15 @@
 //! Shared SQL fragments for the visible-book queries.
 //!
 //! Every visible-book SELECT composes the same correlated subqueries: the
-//! author `GROUP_CONCAT`, the first present file the caller may read, the
-//! present-file visibility `EXISTS`, and the series/publisher joins. They
-//! live here once (previously copy-pasted into all 10 list/detail/search/
-//! shelf queries and the facet CTEs). Fragments are the byte-equivalent
-//! modulo whitespace — same tables, columns, `?` order, and query plans.
-
-/// Author aggregation correlated to the book row `b`.
-pub(crate) const BOOK_AUTHORS_AGG: &str = "(SELECT GROUP_CONCAT(a.name, ', ')
-           FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-          WHERE ba.book_id = b.id)";
+//! first present file the caller may read, the present-file visibility
+//! `EXISTS`, and the series/publisher joins. They live here once
+//! (previously copy-pasted into all 10 list/detail/search/shelf
+//! queries and the facet CTEs). Authors are deliberately NOT part of
+//! these SELECTs: they are no longer a lossy `GROUP_CONCAT` display
+//! string but a `Vec<AuthorRef>` loaded by one batch query per page
+//! (see [`crate::Db::authors_for_books`]), so `BOOK_AUTHORS_AGG` was
+//! dropped with no remaining consumer (OPDS and the provider query
+//! derive their text from the list instead).
 
 /// Series/publisher metadata joins for the book row `b`.
 pub(crate) const BOOK_META_JOINS: &str = "LEFT JOIN series s ON s.id = b.series_id
@@ -147,9 +146,10 @@ pub(crate) fn matched_rank_user(narrowed: bool) -> String {
 }
 
 /// The shared SELECT head used by the book-list / detail / in-collection
-/// views: metadata columns + author aggregation + first readable file +
-/// series/publisher joins, ending at the visibility filter. `order` is the
-/// caller's ORDER BY / pagination suffix (empty for detail).
+/// views: metadata columns + first readable file + series/publisher
+/// joins, ending at the visibility filter. `order` is the caller's
+/// ORDER BY / pagination suffix (empty for detail). Authors are loaded
+/// separately (see module docs).
 pub(crate) fn visible_book_rows_sql(
     ff: &str,
     vis: &str,
@@ -161,7 +161,6 @@ pub(crate) fn visible_book_rows_sql(
                         s.name AS series_name, b.series_index,
                         p.name AS publisher_name, b.pubdate, b.language,
                         b.source_rating,
-                        {BOOK_AUTHORS_AGG} AS authors,
                         {ff} AS first_file_rel_path_raw
                  FROM books b
                  {BOOK_META_JOINS}
@@ -176,7 +175,6 @@ pub(crate) fn visible_shelf_book_rows_sql(ff: &str, vis: &str, order: &str) -> S
                         s.name AS series_name, b.series_index,
                         p.name AS publisher_name, b.pubdate, b.language,
                         b.source_rating,
-                        {BOOK_AUTHORS_AGG} AS authors,
                         {ff} AS first_file_rel_path_raw
                  FROM shelf_books sb
                  JOIN books b ON b.id = sb.book_id
@@ -196,7 +194,6 @@ pub(crate) fn reading_rows_sql(ff: &str, vis: &str, order: &str) -> String {
                         s.name AS series_name, b.series_index,
                         p.name AS publisher_name, b.pubdate, b.language,
                         b.source_rating,
-                        {BOOK_AUTHORS_AGG} AS authors,
                         {ff} AS first_file_rel_path_raw,
                         ubs.progress_json, ubs.updated_at AS progress_updated_at,
                         ubs.rating

@@ -89,13 +89,14 @@ fn pick_isbn(identifiers: &[(String, String)]) -> Option<String> {
 }
 
 /// First author for the `author=`-style query part: the stored
-/// `authors` string is `"A, B"` (comma-joined in position order), and
-/// Open Library search scores a single author best, so the first
-/// author is the query input (the remaining authors stay usable in
-/// the UI, just not in the query).
-fn first_author(authors: Option<&str>) -> Option<&str> {
+/// `authors` list is in position order, and Open Library search
+/// scores a single author best, so the first author is the query
+/// input (the remaining authors stay usable in the UI, just not in
+/// the query).
+fn first_author(authors: &[lgl_storage::AuthorRef]) -> Option<&str> {
     authors
-        .map(|s| s.split(',').next().unwrap_or(s).trim())
+        .first()
+        .map(|a| a.name.trim())
         .filter(|s| !s.is_empty())
 }
 
@@ -175,7 +176,7 @@ pub(crate) async fn provider_candidates(
     } else {
         Some(row.title.trim())
     };
-    let author = first_author(row.authors.as_deref());
+    let author = first_author(&row.authors);
     let base = state.provider_base();
     let limits = provider_limits(&state);
     let result = openlibrary::search_candidates(

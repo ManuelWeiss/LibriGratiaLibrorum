@@ -56,13 +56,13 @@ pub use helpers::{
     provenance_with_merged_from, provenance_with_merged_into, transferred_from_with,
 };
 pub use rows::{
-    BookAssetRow, BookFileRow, BookRow, ChunkIndexState, CollectionRow, DuplicateFileRow,
-    DuplicateGroup, FacetCount, FieldDefinitionRow, FieldValueRow, FileCopy, FileJoin, FileMove,
-    JobRow, MemberRow, MergeResolved, MissingRow, OutboxRow, ReadingRow, SearchFacets, SearchHit,
-    SearchRow, SessionRow, ShelfBookAdd, ShelfBookRow, ShelfRow, ShelfWithCount, SuggestionGroup,
-    SuggestionRow, TextChunk, TextHit, TextSearchHit, TextSearchMode, TokenRow, TransferredMark,
-    UserBookStateRow, UserRow, VisibleBookFileRow, VisibleBookRow, VisibleCollection,
-    VisibleCoverRow, VisibleDownloadRow,
+    AuthorRef, BookAssetRow, BookFileRow, BookRow, ChunkIndexState, CollectionRow,
+    DuplicateFileRow, DuplicateGroup, FacetCount, FieldDefinitionRow, FieldValueRow, FileCopy,
+    FileJoin, FileMove, JobRow, MemberRow, MergeResolved, MissingRow, OutboxRow, ReadingRow,
+    SearchFacets, SearchHit, SearchRow, SessionRow, ShelfBookAdd, ShelfBookRow, ShelfRow,
+    ShelfWithCount, SuggestionGroup, SuggestionRow, TextChunk, TextHit, TextSearchHit,
+    TextSearchMode, TokenRow, TransferredMark, UserBookStateRow, UserRow, VisibleBookFileRow,
+    VisibleBookRow, VisibleCollection, VisibleCoverRow, VisibleDownloadRow,
 };
 pub use scan::ScanLockState;
 pub use suggestions::{IDENTIFIER_SCORE, TITLE_AUTHOR_SCORE};

@@ -44,13 +44,25 @@ async fn single_edit_locked_readonly_and_invisible() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(v["authors"], "Alice Author, Zed Author");
+    assert_eq!(
+        v["authors"],
+        serde_json::json!([
+            {"name": "Alice Author", "sort": "Author Alice"},
+            {"name": "Zed Author", "sort": "Author Zed"},
+        ])
+    );
     assert_eq!(v["tags"], serde_json::json!(["safari", "zebra"]));
     assert_eq!(v["identifiers"]["isbn"], "978-0000000001");
     assert_eq!(v["identifiers"]["lccn"], "abc-1");
     assert_eq!(v["identifiers"].as_object().unwrap().len(), 2);
     let v = detail_json(fx.app.clone(), &fx.alice_zebra_uuid, &fx.alice_cookie).await;
-    assert_eq!(v["authors"], "Alice Author, Zed Author");
+    assert_eq!(
+        v["authors"],
+        serde_json::json!([
+            {"name": "Alice Author", "sort": "Author Alice"},
+            {"name": "Zed Author", "sort": "Author Zed"},
+        ])
+    );
     assert_eq!(v["tags"], serde_json::json!(["safari", "zebra"]));
     assert_eq!(v["identifiers"]["isbn"], "978-0000000001");
     // Scalar patch preserves relations (absent = unchanged).
@@ -73,7 +85,7 @@ async fn single_edit_locked_readonly_and_invisible() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert!(v["authors"].is_null(), "cleared authors: {v}");
+    assert_eq!(v["authors"], serde_json::json!([]), "cleared authors: {v}");
     assert_eq!(v["tags"], serde_json::json!([]));
     assert_eq!(v["identifiers"], serde_json::json!({}));
     // Locked relations reject 422 (Calibre aliases mirror the importer).
@@ -340,7 +352,7 @@ async fn single_null_clears_scalar() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert!(v["authors"].is_null());
+    assert_eq!(v["authors"], serde_json::json!([]));
     assert_eq!(v["tags"], serde_json::json!([]));
     assert_eq!(v["identifiers"], serde_json::json!({}));
     // Re-set then clear via empty list/map (still a clear path).

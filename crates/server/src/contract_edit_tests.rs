@@ -41,7 +41,10 @@ async fn book_patch_contract() {
         }),
     )
     .await;
-    assert_eq!(v["authors"], "Contract Author");
+    assert_eq!(
+        v["authors"],
+        serde_json::json!([{"name": "Contract Author", "sort": "Author Contract"}])
+    );
     assert_eq!(v["tags"], serde_json::json!(["contract-tag"]));
     assert_eq!(v["identifiers"]["isbn"], "978-contract-1");
     // Clearing relations (empty list/map) empties the detail fields.
@@ -53,7 +56,7 @@ async fn book_patch_contract() {
         &serde_json::json!({"authors": [], "tags": [], "identifiers": {}}),
     )
     .await;
-    assert!(v["authors"].is_null(), "cleared authors: {v}");
+    assert_eq!(v["authors"], serde_json::json!([]), "cleared authors: {v}");
     assert_eq!(v["tags"], serde_json::json!([]));
     assert_eq!(v["identifiers"], serde_json::json!({}));
     // Visible but read-only (bob holds read only): 403 forbidden.

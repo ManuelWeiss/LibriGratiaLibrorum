@@ -2,6 +2,8 @@
 // (textContent / append), never innerHTML: book metadata arrives from
 // the server and must be escaped by default (plan §10.2).
 
+import type { AuthorRef } from "./api_dto.js";
+
 export type Child = string | Node | null | undefined;
 
 export function text(value: string): Text {
@@ -189,6 +191,18 @@ export function languageName(code: string | null | undefined): string | null {
  */
 export function displayTitle(book: { title: string; file_name: string | null }): string {
   return book.title || book.file_name || "Untitled";
+}
+
+/**
+ * Display join for an author list: the stored names joined with
+ * ", " ("" when the book has no authors). This is the ONE display
+ * derivation for every `authors` consumer (cards, rows, detail
+ * meta/cover fallback, shelf and suggestion tables) — authors are
+ * never split back apart, and "Flanagan, John" stays one name.
+ */
+export function joinNames(authors: AuthorRef[] | null | undefined): string {
+  if (!authors) return "";
+  return authors.map((author) => author.name).join(", ");
 }
 
 /** "Series #3" style label. */

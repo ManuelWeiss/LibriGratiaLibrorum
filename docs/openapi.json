@@ -94,13 +94,29 @@
         ],
         "type": "object"
       },
+      "AuthorRef": {
+        "description": "One author of a book: the stored `name` (verbatim, e.g.\n\"Flanagan, John\") and the surname-aware `sort` key computed at\ningest (\"Flanagan John\" for \"John Flanagan\", verbatim for inverted\nnames). `authors` is an ordered list in `book_authors.position`\norder; an empty list means the book has no authors (it replaces the\nold `null` display string). Display code joins names with \", \".",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "sort"
+        ],
+        "type": "object"
+      },
       "BookDetailDto": {
         "properties": {
           "authors": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "items": {
+              "$ref": "#/components/schemas/AuthorRef"
+            },
+            "type": "array"
           },
           "editable": {
             "description": "Whether the caller may edit this book's metadata: write on ≥1\ncollection holding a `present` file of the book (the single-edit\nPATCH gate — `book_is_writable`, not a new rule; admins: any\npresent file). UI gating only: the server re-checks on PATCH.",
@@ -216,6 +232,7 @@
           "uuid",
           "title",
           "title_sort",
+          "authors",
           "tags",
           "identifiers",
           "files",
@@ -226,10 +243,10 @@
       "BookDto": {
         "properties": {
           "authors": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "items": {
+              "$ref": "#/components/schemas/AuthorRef"
+            },
+            "type": "array"
           },
           "file_name": {
             "description": "Display fallback for books with no metadata: basename (never a\npath) of the first `present` file the caller may read (same\n`collection_access` rule as the list filter — the lookup is\nfiltered before the pick, never a global first file), or `null`\nwhen the caller can read no file of the book. Clients render\n`title || file_name || \"Untitled\"`.",
@@ -316,7 +333,8 @@
         "required": [
           "uuid",
           "title",
-          "title_sort"
+          "title_sort",
+          "authors"
         ],
         "type": "object"
       },
@@ -1304,10 +1322,10 @@
       "ReadingItemDto": {
         "properties": {
           "authors": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "items": {
+              "$ref": "#/components/schemas/AuthorRef"
+            },
+            "type": "array"
           },
           "file_id": {
             "description": "The `book_files.id` the stored reading position belongs to\n(`null` when the blob carries none). Clients deep-link into the\nreader with it (`/reader/{uuid}?file={file_id}`).",
@@ -1403,7 +1421,8 @@
         "required": [
           "uuid",
           "title",
-          "title_sort"
+          "title_sort",
+          "authors"
         ],
         "type": "object"
       },
@@ -1601,10 +1620,10 @@
       "SearchHitDto": {
         "properties": {
           "authors": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "items": {
+              "$ref": "#/components/schemas/AuthorRef"
+            },
+            "type": "array"
           },
           "file_name": {
             "description": "Display fallback, same rule as [`crate::dto_books::BookDto::file_name`]: basename\n(never a path) of the first `present` file the caller may read,\nor `null` when none is readable.",
@@ -1699,6 +1718,7 @@
           "uuid",
           "title",
           "title_sort",
+          "authors",
           "rank",
           "snippet"
         ],
@@ -1879,10 +1899,10 @@
         "description": "One visible member book of a suggestion. `file_name` follows the\nlibrary-wide rule (basename of the first present file the caller\nmay read, else `null`) — same shape as `BookDto`'s display fields,\nso the UI renders every book identically.",
         "properties": {
           "authors": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "items": {
+              "$ref": "#/components/schemas/AuthorRef"
+            },
+            "type": "array"
           },
           "book_uuid": {
             "type": "string"
@@ -1900,7 +1920,8 @@
         },
         "required": [
           "book_uuid",
-          "title"
+          "title",
+          "authors"
         ],
         "type": "object"
       },

@@ -31,7 +31,7 @@ pub(crate) async fn detail_response(
             return internal_error();
         }
     };
-    let (authors, tags, identifiers) = match detail_relations(db, row.id).await {
+    let (tags, identifiers) = match detail_relations(db, row.id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -67,7 +67,7 @@ pub(crate) async fn detail_response(
         pubdate: book.pubdate,
         language: book.language,
         source_rating: book.source_rating,
-        authors,
+        authors: book.authors,
         file_name: book.file_name,
         tags,
         identifiers,
@@ -88,25 +88,14 @@ pub(crate) async fn detail_response(
     .into_response()
 }
 
-/// Relation values for a detail response: the ordered author list
-/// joined as the legacy `authors` string (position order, so a
-/// multi-author edit round-trips deterministically), tags by name,
-/// and identifiers as a scheme → value map.
+/// Relation values for a detail response: tags by name and identifiers
+/// as a scheme → value map. Authors ride on the visible row itself
+/// (`VisibleBookRow.authors`, batch-loaded in position order), so the
+/// detail DTO's `authors` list is lossless without a second query.
 pub(crate) async fn detail_relations(
     db: &lgl_storage::Db,
     book_id: i64,
-) -> Result<
-    (
-        Option<String>,
-        Vec<String>,
-        std::collections::BTreeMap<String, String>,
-    ),
-    Response,
-> {
-    let author_names = db.book_author_names(book_id).await.map_err(|e| {
-        tracing::warn!(error = %e, "book detail authors failed");
-        internal_error()
-    })?;
+) -> Result<(Vec<String>, std::collections::BTreeMap<String, String>), Response> {
     let tag_names = db.book_tag_names(book_id).await.map_err(|e| {
         tracing::warn!(error = %e, "book detail tags failed");
         internal_error()
@@ -115,15 +104,10 @@ pub(crate) async fn detail_relations(
         tracing::warn!(error = %e, "book detail identifiers failed");
         internal_error()
     })?;
-    let authors = if author_names.is_empty() {
-        None
-    } else {
-        Some(author_names.join(", "))
-    };
     let identifiers = pairs
         .into_iter()
         .collect::<std::collections::BTreeMap<_, _>>();
-    Ok((authors, tag_names, identifiers))
+    Ok((tag_names, identifiers))
 }
 
 #[utoipa::path(

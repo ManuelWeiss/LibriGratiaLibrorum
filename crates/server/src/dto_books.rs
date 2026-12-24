@@ -3,6 +3,27 @@
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+/// One author of a book: the stored `name` (verbatim, e.g.
+/// "Flanagan, John") and the surname-aware `sort` key computed at
+/// ingest ("Flanagan John" for "John Flanagan", verbatim for inverted
+/// names). `authors` is an ordered list in `book_authors.position`
+/// order; an empty list means the book has no authors (it replaces the
+/// old `null` display string). Display code joins names with ", ".
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct AuthorRef {
+    pub name: String,
+    pub sort: String,
+}
+
+impl From<lgl_storage::AuthorRef> for AuthorRef {
+    fn from(a: lgl_storage::AuthorRef) -> Self {
+        Self {
+            name: a.name,
+            sort: a.sort,
+        }
+    }
+}
+
 /// Define one book DTO sharing the core book fields (list / detail /
 /// search hits carry the same nine-on-the-wire fields; each DTO adds
 /// its own trailing fields). The field list is written once here so
@@ -21,7 +42,7 @@ macro_rules! book_core_struct {
             pub pubdate: Option<String>,
             pub language: Option<String>,
             pub source_rating: Option<i64>,
-            pub authors: Option<String>,
+            pub authors: Vec<AuthorRef>,
             $($extra)*
         }
     };

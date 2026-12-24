@@ -12,6 +12,7 @@
 
 export type {
   AdminUserDto,
+  AuthorRef,
   BookDetailDto,
   BookDto,
   BookFileDto,

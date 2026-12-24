@@ -175,7 +175,7 @@ test("selection over 100 disables Add/Edit/Move with the cap note (Merge untouch
         pubdate: null,
         language: "en",
         source_rating: null,
-        authors: "Cap Author",
+        authors: [{ name: "Cap Author", sort: "Author Cap" }],
         file_name: null,
         user_rating: null,
         progress_percent: null,

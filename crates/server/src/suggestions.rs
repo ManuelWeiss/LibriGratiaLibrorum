@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::books::book_file_name;
-use crate::dto_books::BookListQuery;
+use crate::dto_books::{AuthorRef, BookListQuery};
 use crate::dto_suggestions::{
     AcceptSuggestionRequest, SuggestionBookDto, SuggestionDto, SuggestionRefreshResponse,
     SuggestionsResponse,
@@ -32,7 +32,7 @@ fn suggestion_dto(group: lgl_storage::SuggestionGroup) -> SuggestionDto {
         .map(|b| SuggestionBookDto {
             book_uuid: b.uuid,
             title: b.title,
-            authors: b.authors,
+            authors: b.authors.into_iter().map(AuthorRef::from).collect(),
             file_name: book_file_name(b.first_file_rel_path_raw.as_deref()),
         })
         .collect();

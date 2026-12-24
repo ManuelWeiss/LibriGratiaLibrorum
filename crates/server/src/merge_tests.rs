@@ -114,7 +114,13 @@ async fn merge_applies_conflict_shelf_and_progress_rules() {
     assert_eq!(v["title_sort"], "alice second");
     assert_eq!(v["language"], "fr");
     assert_eq!(v["files"].as_array().unwrap().len(), 2);
-    assert_eq!(v["authors"], "Zebra Author, Second Author");
+    assert_eq!(
+        v["authors"],
+        serde_json::json!([
+            {"name": "Zebra Author", "sort": "Author Zebra"},
+            {"name": "Second Author", "sort": "Author Second"},
+        ])
+    );
     assert_eq!(v["tags"], serde_json::json!(["second-tag", "zebra-tag"]));
     assert_eq!(v["identifiers"]["isbn"], "222");
     assert_eq!(v["identifiers"]["lccn"], "second-lccn");

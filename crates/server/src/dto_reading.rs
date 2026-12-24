@@ -3,7 +3,7 @@
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::dto_books::book_core_struct;
+use crate::dto_books::{AuthorRef, book_core_struct};
 
 book_core_struct!(ReadingItemDto, {
     /// Display fallback, same rule as [`crate::dto_books::BookDto::file_name`]: basename

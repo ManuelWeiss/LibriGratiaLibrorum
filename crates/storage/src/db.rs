@@ -55,6 +55,28 @@ impl Db {
                 .await
                 .map_err(db_err)?;
         }
+        // Backfill authors.sort with the surname-aware key (migration
+        // 0011 handles the two-token plain case in SQL; this Rust pass
+        // is the exact, idempotent authority for every row: it rewrites
+        // only rows whose stored sort differs from
+        // `author_sort_key(name)`, so inverted names and already-correct
+        // rows are untouched, and re-runs are no-ops).
+        let authors: Vec<(i64, String, String)> =
+            sqlx::query_as("SELECT id, name, sort FROM authors")
+                .fetch_all(&pool)
+                .await
+                .map_err(db_err)?;
+        for (id, name, sort) in authors {
+            let key = crate::exec::author_sort_key(&name);
+            if key != sort {
+                sqlx::query("UPDATE authors SET sort = ? WHERE id = ?")
+                    .bind(&key)
+                    .bind(id)
+                    .execute(&pool)
+                    .await
+                    .map_err(db_err)?;
+            }
+        }
         Ok(Self { pool })
     }
     /// Open an existing database read-only (readiness probes).

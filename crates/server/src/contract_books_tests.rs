@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 
 use crate::contract_client::*;
 use crate::contract_fixtures::*;
+use crate::contract_http::*;
 use crate::contract_spec::*;
 
 #[tokio::test]
@@ -82,7 +83,10 @@ async fn book_detail_contract() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["uuid"], fx.bob_book_uuid);
     assert_eq!(v["title"], "Bob Zebra");
-    assert_eq!(v["authors"], "Zed Author");
+    assert_eq!(
+        v["authors"],
+        serde_json::json!([{"name": "Zed Author", "sort": "Author Zed"}])
+    );
     assert_eq!(v["tags"], serde_json::json!([]));
     assert_eq!(v["identifiers"], serde_json::json!({}));
     assert_eq!(v["file_name"], "bob.epub");
@@ -103,4 +107,68 @@ async fn book_detail_contract() {
     let (s, h, b) = get_with_cookie(fx.app, &uri, None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_problem(&spec, &h, &b, s);
+}
+
+#[tokio::test]
+async fn authors_list_shape_contract() {
+    // `authors` is a `[{name, sort}]` list end-to-end (list, detail,
+    // search): "Flanagan, John" is ONE author, and multi-author order
+    // is `book_authors.position` order, not alphabetical.
+    let fx = fixture().await;
+    let spec = served_spec(fx.app.clone()).await;
+    let uri = format!("/api/v1/books/{}", fx.alice_book_uuid);
+    // Inverted name stays verbatim in both fields.
+    let v = patch_ok(
+        &spec,
+        fx.app.clone(),
+        &uri,
+        Some(&fx.alice_cookie),
+        &serde_json::json!({"authors": ["Flanagan, John"]}),
+    )
+    .await;
+    assert_eq!(
+        v["authors"],
+        serde_json::json!([{"name": "Flanagan, John", "sort": "Flanagan, John"}])
+    );
+    // List carries the same array.
+    let (status, _, body) =
+        get_with_cookie(fx.app.clone(), "/api/v1/books", Some(&fx.alice_cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", "/api/v1/books", status, &body);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v["items"][0]["authors"],
+        serde_json::json!([{"name": "Flanagan, John", "sort": "Flanagan, John"}])
+    );
+    // Search carries the same array.
+    let (status, _, body) = get_with_cookie(
+        fx.app.clone(),
+        "/api/v1/search?q=Zebra",
+        Some(&fx.alice_cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_valid_response_body(&spec, "get", "/api/v1/search", status, &body);
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v["items"][0]["authors"],
+        serde_json::json!([{"name": "Flanagan, John", "sort": "Flanagan, John"}])
+    );
+    // Plain name derives surname-first sort; multi-author keeps
+    // position order (not alphabetical).
+    let v = patch_ok(
+        &spec,
+        fx.app.clone(),
+        &uri,
+        Some(&fx.alice_cookie),
+        &serde_json::json!({"authors": ["Zed Author", "John Flanagan"]}),
+    )
+    .await;
+    assert_eq!(
+        v["authors"],
+        serde_json::json!([
+            {"name": "Zed Author", "sort": "Author Zed"},
+            {"name": "John Flanagan", "sort": "Flanagan John"},
+        ])
+    );
 }

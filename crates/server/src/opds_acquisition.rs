@@ -169,15 +169,13 @@ pub async fn opds_collection_acquisition(
             "    <dc:title>{}</dc:title>\n",
             xml_escape(&display_title)
         ));
-        if let Some(authors) = book.authors.as_deref() {
-            for name in authors.split(", ") {
-                let name = name.trim();
-                if !name.is_empty() {
-                    xml.push_str(&format!(
-                        "    <dc:creator>{}</dc:creator>\n",
-                        xml_escape(name)
-                    ));
-                }
+        for author in &book.authors {
+            let name = author.name.trim();
+            if !name.is_empty() {
+                xml.push_str(&format!(
+                    "    <dc:creator>{}</dc:creator>\n",
+                    xml_escape(name)
+                ));
             }
         }
         if let Some(series) = book.series_name.as_deref() {

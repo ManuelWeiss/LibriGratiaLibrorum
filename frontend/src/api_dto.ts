@@ -24,6 +24,12 @@ export interface CollectionDto {
   owner: boolean;
 }
 
+/** One author of a book (mirrors crates/server/src/dto_books.rs). */
+export interface AuthorRef {
+  name: string;
+  sort: string;
+}
+
 export interface BookDto {
   uuid: string;
   title: string;
@@ -34,7 +40,7 @@ export interface BookDto {
   pubdate: string | null;
   language: string | null;
   source_rating: number | null;
-  authors: string | null;
+  authors: AuthorRef[];
   file_name: string | null;
   // Per-user progress/rating (mirrors crates/server/src/dto_books.rs):
   // `user_rating` is this user's 0..=10 rating (never `source_rating`),
@@ -69,7 +75,7 @@ export interface BookDetailDto {
   pubdate: string | null;
   language: string | null;
   source_rating: number | null;
-  authors: string | null;
+  authors: AuthorRef[];
   file_name: string | null;
   tags: string[];
   identifiers: Record<string, string>;
@@ -93,7 +99,7 @@ export interface SearchHitDto {
   pubdate: string | null;
   language: string | null;
   source_rating: number | null;
-  authors: string | null;
+  authors: AuthorRef[];
   file_name: string | null;
   rank: number;
   snippet: string;
@@ -137,7 +143,7 @@ export interface ReadingItemDto {
   pubdate: string | null;
   language: string | null;
   source_rating: number | null;
-  authors: string | null;
+  authors: AuthorRef[];
   file_name: string | null;
   file_id: number | null;
   user_rating: number | null;
@@ -221,7 +227,7 @@ export interface MergeResponse {
 export interface SuggestionBookDto {
   book_uuid: string;
   title: string;
-  authors: string | null;
+  authors: AuthorRef[];
   file_name: string | null;
 }
 

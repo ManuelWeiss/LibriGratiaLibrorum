@@ -27,7 +27,7 @@ impl Db {
         let Some(shelf_id) = shelf_id else {
             return Ok(None);
         };
-        let rows = if is_admin {
+        let mut rows: Vec<VisibleBookRow> = if is_admin {
             sqlx::query_as(sqlx::AssertSqlSafe(visible_shelf_book_rows_sql(
                 FIRST_FILE_ADMIN,
                 VIS_ADMIN,
@@ -50,6 +50,7 @@ impl Db {
             .await
             .map_err(db_err)?
         };
+        self.attach_authors_visible(&mut rows).await?;
         Ok(Some(rows))
     }
     /// Add a visible book to an owned shelf (idempotent). Routes

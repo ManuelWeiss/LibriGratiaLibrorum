@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
 use crate::books::{book_file_name, resolve_collection_filter};
-use crate::dto_books::BookDto;
+use crate::dto_books::{AuthorRef, BookDto};
 use crate::dto_search::{
     FacetCountDto, SearchFacetsDto, SearchHitDto, SearchQuery, SearchResponse,
 };
@@ -25,6 +25,7 @@ pub(crate) const MAX_SEARCH_QUERY_LEN: usize = 500;
 /// spelling.
 fn search_hit_dto(r: lgl_storage::SearchRow) -> SearchHitDto {
     let lgl_storage::SearchRow {
+        book_id: _,
         uuid,
         title,
         title_sort,
@@ -49,7 +50,7 @@ fn search_hit_dto(r: lgl_storage::SearchRow) -> SearchHitDto {
         pubdate,
         language,
         source_rating,
-        authors,
+        authors: authors.into_iter().map(AuthorRef::from).collect(),
         file_name: book_file_name(first_file_rel_path_raw.as_deref()),
         user_rating: None,
         progress_percent: None,
