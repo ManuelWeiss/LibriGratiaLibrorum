@@ -11,6 +11,17 @@ services:
     environment:
       # EXPLICIT OPT-IN: bind 0.0.0.0 inside the container so `ports` works.
       LGL_BIND_ADDR: "0.0.0.0:8080"
+      # In-browser reader (isolated origin, Host-header routing on the
+      # same listener — no extra container or proxy). Two distinct
+      # hostnames on the same port are two origins: cookies are
+      # host-scoped (ports ignored), so app session cookies never reach
+      # the reader host. Browse the app via http://127.0.0.1:8080 so the
+      # reader iframe's http://localhost:8080 origin is distinct from
+      # it (localhost vs 127.0.0.1 is the classic dev pair). This only
+      # works while the browser runs on the Docker host: for remote/LAN
+      # browsers use two real hostnames (see docs/deployment.md).
+      LGL_READER_BASE_URL: "http://localhost:8080"
+      LGL_BASE_URL: "http://127.0.0.1:8080"
       RUST_LOG: "info"
     ports:
       - "8080:8080"

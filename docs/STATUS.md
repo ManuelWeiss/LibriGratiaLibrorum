@@ -3948,3 +3948,25 @@ Presentation-only: the bulk-edit field picker becomes a true overlay dialog with
 - Positive control (red pre-change): the new test run against the old bundle fails as expected — `expect(dialog).toHaveAttribute("aria-modal", "true")` → `Error: element(s) not found` for `getByRole('dialog')` (the old in-flow panel has no dialog role; full log in the slice report).
 - Ad-hoc checks (temporary spec, deleted after the run, not committed): validation banner ("Title is required.") renders inside the dialog with the dialog staying open and the checked field preserved; Tab from Apply wraps to the first checkbox and Shift+Tab wraps back; backdrop click at (5,5) closes and refocuses Actions; at 375px viewport the dialog fits and inputs still share a left edge (2 passed).
 - Note on the box: the disk was 100% full at the start (31 GB + 6 GB of `target/` build caches in the sibling worktrees `/home/opencode/LibriGratiaLibrorum{,-dyn}`); those regenerable caches were removed so the server could link. No source was touched outside this branch.
+
+## Docker reader defaults + actionable placeholder (`opencode/docker-reader-docs`)
+
+The isolated reader now works by default in the bundled Docker compose
+(two-hostnames trick, no proxy container), and the dev-fallback
+placeholder copy tells the operator what to set. No Rust, no CSP, no
+cookie handling changed.
+
+| Surface | Behaviour |
+|---|---|
+| `docker-compose.example.yml` | `lgl` gains `LGL_READER_BASE_URL: "http://localhost:8080"` and `LGL_BASE_URL: "http://127.0.0.1:8080"` (comment-explained: single-listener Host routing, two hostnames = two origins, cookies never reach the reader, browse via `127.0.0.1` so the `localhost` reader origin is distinct). `LGL_BIND_ADDR`, ports, volumes unchanged; no new service. |
+| Placeholder copy (`frontend/public/reader-frame.js`) | "In-browser reading is not configured on this server (no reader origin). Set reader_base_url (or LGL_READER_BASE_URL) to a second hostname — see README. You can still download the book file and read it in your e-reader app." Stating the cause + naming the config keys; download/MOBI fallback semantics and title/styling untouched. |
+| Docs | `README.md` "In-browser reader (Docker)" (placeholder meaning, the env pair, browse-via-`127.0.0.1` rule, host-local caveat + real-hostname pointer, `Host`-header curl checks); `docs/deployment.md` "In-browser reader (isolated origin)" (same rule for remote/LAN browsers); `docs/configuration.md` `reader_base_url` row + `config.example.toml` comment gain the Docker note. `DESIGN.md` skipped — no visual tokens. |
+| E2E | `reader-view.spec.ts` + `shelves-login-reader-phase5.spec.ts` assert the new copy with the same strength (`/not configured.*reader_base_url.*LGL_READER_BASE_URL/`, visible); the old wording does not match. |
+
+### Verification
+
+- Frontend gate: `cd frontend && npm ci && npm run build` green (tsc + vite). `cargo build -p lgl-server -p lgl-cli` green (re-run after each placeholder swap so the embedded `dist/` matches). `cargo fmt --check` clean (no Rust changed — workspace test counts unchanged at 489 per the entry above; nothing to re-count).
+- Compose: `docker compose version --short` → `5.8.1`; `docker compose -f docker-compose.example.yml config` renders the service with `LGL_BASE_URL: http://127.0.0.1:8080` + `LGL_READER_BASE_URL: http://localhost:8080` and `docker compose -f docker-compose.example.yml config --quiet` exits 0 (COMPOSE_OK). No nginx/proxy/Caddy config anywhere (the only "reverse proxy" mentions are pre-existing comments).
+- Live Host-routing check (debug `lgl-server`, temp config `bind 127.0.0.1:18081`, `base_url http://127.0.0.1:18081`, `reader_base_url http://localhost:18081` — the compose shape): reader `Host: localhost:18081` `GET /reader` → 200; same Host `GET /api/v1/auth/me` → 404 (reader origin carries no API); app `GET /healthz` → 200; reader `GET /healthz` → 404. Env-var path: the compose env pair + `LGL_BIND_ADDR=0.0.0.0:8080` passes `--check-config` (`config ok: bind=0.0.0.0:8080`, exit 0).
+- Playwright `npx playwright test e2e/reader-view.spec.ts e2e/shelves-login-reader-phase5.spec.ts`: **9 passed** on the new copy.
+- Positive control (red pre-change): with only the old `reader-frame.js` restored (stash, rebuilt frontend + server), the same run gives **2 failed / 7 passed** — both updated specs fail with `element(s) not found` for `/not configured.*reader_base_url.*LGL_READER_BASE_URL/`; restored via targeted `git checkout stash@{0} -- <file>` + `git stash drop stash@{0}` (no bare `stash pop`) and re-run to 9 passed.
