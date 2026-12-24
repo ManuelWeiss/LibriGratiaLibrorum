@@ -71,7 +71,10 @@ test("reader renders placeholder with stubbed mime/size, sandbox is allow-script
   const frame = page.frameLocator("iframe");
   await expect(frame.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
   // Phase 5 friendly fallback: no raw MIME/byte counts to users.
-  await expect(frame.getByText(/isn't switched on/)).toBeVisible();
+  // Actionable copy: names the not-configured reader origin and the
+  // config keys an operator must set (the old "isn't switched on"
+  // wording no longer matches).
+  await expect(frame.getByText(/not configured.*reader_base_url.*LGL_READER_BASE_URL/)).toBeVisible();
   await expect(frame.getByText("application/epub+zip")).toHaveCount(0);
   await expect(frame.getByText(`${STUB_SIZE} bytes`)).toHaveCount(0);
 });

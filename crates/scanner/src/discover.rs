@@ -1,7 +1,7 @@
 use crate::classify::{Candidate, format_of, match_ignore, norm_path};
 use crate::types::{ScanOutcome, ScanReport};
 use lgl_collfs::{FsError, RelativePath, SecureCollectionFs};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Owner-ordered tightening (fuzz-leftovers): subtrees deeper than 32
@@ -9,16 +9,25 @@ use std::path::Path;
 /// a count cap could break legitimate 100k-file libraries.
 pub(crate) const MAX_SCAN_DEPTH: usize = 32;
 
-/// Walk the tree. Returns candidates plus whether the walk itself was clean.
+/// Walk the tree. Returns candidates, whether the walk itself was clean,
+/// and the norms skipped after `stat` AND the rescue `open` both failed.
 /// Enumeration only: every security decision happens in `fs` calls.
+/// Fail-closed rule: only whole-walk failures (readdir/enumeration
+/// errors, root escape) set `walk_ok = false` and block missing-marking
+/// wholesale. A per-file `stat` failure is never a walk failure: it is
+/// rescued via `open` into a normal candidate, or (last resort, the file
+/// cannot even be opened) skipped with a warning and recorded in
+/// `stat_failed` so this scan never marks it missing. Either way the rest
+/// of the walk is certain, so missing-marking for other files proceeds.
 pub(crate) fn discover(
     root: &Path,
     fs: &dyn SecureCollectionFs,
     patterns: &[String],
     rep: &mut ScanReport,
-) -> (Vec<Candidate>, bool) {
+) -> (Vec<Candidate>, bool, HashSet<String>) {
     let mut out = Vec::new();
     let mut walk_ok = true;
+    let mut stat_failed: HashSet<String> = HashSet::new();
     let mut seen_norms: HashMap<String, String> = HashMap::new();
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)
@@ -133,10 +142,45 @@ pub(crate) fn discover(
                 rep.warnings.push(format!("skipped special file: {raw}"));
             }
             Err(e) => {
-                rep.warnings.push(format!("stat failed for {raw}: {e}"));
-                walk_ok = false;
+                // Rescue via open: some SMB servers refuse the stat
+                // (O_PATH + fstat) path with EPERM but allow a RDONLY
+                // open + fstat. Same `RelativePath`, same
+                // `SecureCollectionFs` guards (BENEATH, NO_SYMLINKS);
+                // the opened fd's metadata has the same `FileMetadata`
+                // shape as `stat`, so fingerprint trust is unchanged.
+                // Only a file that cannot even be opened is skipped
+                // (last resort, recorded in `stat_failed` so this scan
+                // never marks it missing). Neither arm sets `walk_ok`:
+                // the rest of the walk is certain.
+                let rescued = fs.open_read(&relp).ok().and_then(|opened| {
+                    let md = opened.metadata().ok()?;
+                    if !md.is_regular_file || md.mtime_ns < 0 {
+                        // mtime_ns < 0 skips exactly like the stat path;
+                        // non-regular after a successful open is a race,
+                        // treated as doubly-failed below.
+                        None
+                    } else {
+                        Some(md)
+                    }
+                });
+                match rescued {
+                    Some(md) => {
+                        rep.warnings
+                            .push(format!("stat failed for {raw}: {e} (rescued via open)"));
+                        out.push(Candidate {
+                            raw: raw.clone(),
+                            norm: norm.clone(),
+                            size: md.len,
+                            mtime_ns: md.mtime_ns,
+                        });
+                    }
+                    None => {
+                        rep.warnings.push(format!("stat failed for {raw}: {e}"));
+                        stat_failed.insert(norm.clone());
+                    }
+                }
             }
         }
     }
-    (out, walk_ok)
+    (out, walk_ok, stat_failed)
 }

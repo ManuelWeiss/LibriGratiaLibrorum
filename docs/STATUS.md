@@ -3949,6 +3949,7 @@ Presentation-only: the bulk-edit field picker becomes a true overlay dialog with
 - Ad-hoc checks (temporary spec, deleted after the run, not committed): validation banner ("Title is required.") renders inside the dialog with the dialog staying open and the checked field preserved; Tab from Apply wraps to the first checkbox and Shift+Tab wraps back; backdrop click at (5,5) closes and refocuses Actions; at 375px viewport the dialog fits and inputs still share a left edge (2 passed).
 - Note on the box: the disk was 100% full at the start (31 GB + 6 GB of `target/` build caches in the sibling worktrees `/home/opencode/LibriGratiaLibrorum{,-dyn}`); those regenerable caches were removed so the server could link. No source was touched outside this branch.
 
+
 ## Authors as a list + surname-aware sort (`opencode/authors-list`)
 
 By-Author split "Flanagan, John" into two fake authors because the API exposed a lossy `", "`-joined display string and the client split it back. `authors` is now a real `[{name, sort}]` list end-to-end (backward-incompatible, intentional); ingest computes the surname-aware `sort`, and By-Author groups by exact `name` ordered by `sort`.
@@ -3961,12 +3962,48 @@ By-Author split "Flanagan, John" into two fake authors because the API exposed a
 | Server DTOs | `AuthorRef { name, sort }` in `dto_books.rs`; `book_core_struct!` `authors: Vec<AuthorRef>` (empty = no authors, replaces `null`) for `BookDto` / `BookDetailDto` / `SearchHitDto` / `ReadingItemDto`, plus `SuggestionBookDto` for consistency. `book_detail` authors ride on the visible row (no second `book_author_names` join). OPDS (`opds_acquisition.rs`) emits one `<dc:creator>` per list entry (XML unchanged); provider query takes the first list entry (fixes the old `split(',')` that truncated "Flanagan, John" to "Flanagan"). `docs/openapi.json` regenerated. Edit PATCH semantics (`omit` vs `[]`) unchanged. |
 | Frontend | `AuthorRef` + guards (`isAuthorRef` array, never `isNullableString`) in `api_dto.ts` / `api_guards.ts`; single `joinNames` display helper in `ui.ts` (names joined `", "`, `""` when none) used at every card/row/detail/shelf/suggestion/reading site. `library.ts` `groupByAuthor` groups by exact `name`, sorts groups by `(sort \|\| name).toLowerCase()` then `name` (legacy empty-`sort` fallback); header stays the stored `name`. `book.ts` edit form seeds one row per author (was verbatim-single-row), list comparison for omit-vs-`[]`. `match.ts` provider shape untouched. |
 
+## Docker reader defaults + actionable placeholder (`opencode/docker-reader-docs`)
+
+The isolated reader now works by default in the bundled Docker compose
+(two-hostnames trick, no proxy container), and the dev-fallback
+placeholder copy tells the operator what to set. No Rust, no CSP, no
+cookie handling changed.
+
+| Surface | Behaviour |
+|---|---|
+| `docker-compose.example.yml` | `lgl` gains `LGL_READER_BASE_URL: "http://localhost:8080"` and `LGL_BASE_URL: "http://127.0.0.1:8080"` (comment-explained: single-listener Host routing, two hostnames = two origins, cookies never reach the reader, browse via `127.0.0.1` so the `localhost` reader origin is distinct). `LGL_BIND_ADDR`, ports, volumes unchanged; no new service. |
+| Placeholder copy (`frontend/public/reader-frame.js`) | "In-browser reading is not configured on this server (no reader origin). Set reader_base_url (or LGL_READER_BASE_URL) to a second hostname — see README. You can still download the book file and read it in your e-reader app." Stating the cause + naming the config keys; download/MOBI fallback semantics and title/styling untouched. |
+| Docs | `README.md` "In-browser reader (Docker)" (placeholder meaning, the env pair, browse-via-`127.0.0.1` rule, host-local caveat + real-hostname pointer, `Host`-header curl checks); `docs/deployment.md` "In-browser reader (isolated origin)" (same rule for remote/LAN browsers); `docs/configuration.md` `reader_base_url` row + `config.example.toml` comment gain the Docker note. `DESIGN.md` skipped — no visual tokens. |
+| E2E | `reader-view.spec.ts` + `shelves-login-reader-phase5.spec.ts` assert the new copy with the same strength (`/not configured.*reader_base_url.*LGL_READER_BASE_URL/`, visible); the old wording does not match. |
+
+### Verification
+
+- Frontend gate: `cd frontend && npm ci && npm run build` green (tsc + vite). `cargo build -p lgl-server -p lgl-cli` green (re-run after each placeholder swap so the embedded `dist/` matches). `cargo fmt --check` clean (no Rust changed — workspace test counts unchanged at 489 per the entry above; nothing to re-count).
+- Compose: `docker compose version --short` → `5.8.1`; `docker compose -f docker-compose.example.yml config` renders the service with `LGL_BASE_URL: http://127.0.0.1:8080` + `LGL_READER_BASE_URL: http://localhost:8080` and `docker compose -f docker-compose.example.yml config --quiet` exits 0 (COMPOSE_OK). No nginx/proxy/Caddy config anywhere (the only "reverse proxy" mentions are pre-existing comments).
+- Live Host-routing check (debug `lgl-server`, temp config `bind 127.0.0.1:18081`, `base_url http://127.0.0.1:18081`, `reader_base_url http://localhost:18081` — the compose shape): reader `Host: localhost:18081` `GET /reader` → 200; same Host `GET /api/v1/auth/me` → 404 (reader origin carries no API); app `GET /healthz` → 200; reader `GET /healthz` → 404. Env-var path: the compose env pair + `LGL_BIND_ADDR=0.0.0.0:8080` passes `--check-config` (`config ok: bind=0.0.0.0:8080`, exit 0).
+- Playwright `npx playwright test e2e/reader-view.spec.ts e2e/shelves-login-reader-phase5.spec.ts`: **9 passed** on the new copy.
+- Positive control (red pre-change): with only the old `reader-frame.js` restored (stash, rebuilt frontend + server), the same run gives **2 failed / 7 passed** —  both updated specs fail with `element(s) not found` for `/not configured.*reader_base_url.*LGL_READER_BASE_URL/`; restored via targeted `git checkout stash@{0} -- <file>` + `git stash drop stash@{0}` (no bare `stash pop`) and re-run to 9 passed.
+
+## Scanner rescue: open+fstat fallback when stat fails (`opencode/stat-robust`)
+
+Robust over optimal for SMB shares that refuse `stat` (O_PATH) with EPERM on some files but allow a RDONLY open + fstat: the book is still fingerprinted and indexed. Only a file that cannot even be opened is skipped with a warning, and that scan never marks it missing.
+
+| Surface | Behaviour |
+|---|---|
+| `crates/scanner/src/discover.rs` | Per-file `stat` failure no longer fails the walk closed. The `Err(e)` arm attempts rescue via `fs.open_read(&relp)` → `OpenedFile::metadata()` (same `FileMetadata` shape, same `RelativePath`/`SecureCollectionFs` guards). Regular + `mtime_ns >= 0` → normal `Candidate` + `stat failed for {raw}: {e} (rescued via open)` warning (prefix kept, paths only, `cap_scan_warnings` unchanged). Rescue error / non-regular → bare `stat failed for {raw}: {e}` warning + norm into `stat_failed`, never `walk_ok = false`. `discover` returns `(candidates, walk_ok, stat_failed)`; only walk-level failures (readdir/enumeration, root escape) set `walk_ok`. `NotFound`/`NotRegularFile` arms unchanged; `mtime_ns < 0` rescued skip is warned+excluded like a doubly-failed file (safer than the silent stat-path skip which could mark an existing pre-epoch file missing). No `rep.outcome` set on either per-file arm (like special-file/control skips), so the outcome stays `Completed` and missing-marking proceeds. |
+| `crates/scanner/src/scan.rs` + `scan_commit.rs` | `stat_failed` threaded `discover` → `run_scan` (`pub(crate)` now, for `FakeFs` tests) → `FreshSeen { fresh, seen, stat_failed }` → `commit_scan`. Missing ids exclude `stat_failed` norms (by `rel_path_norm`); the move-detection vanished set excludes them too (the file exists, so never a move candidate). A rescued file is byte-identical to a stat-succeeded file (same candidate, fingerprint comparison, seen set). |
+| `crates/collfs/src/lib.rs` | Minimal additive accessor `OpenedFile::metadata() -> FileMetadata` (fstat on the already-opened fd, `mtime_ns_of`, `is_file`, dev/ino on unix). Required because `OpenedFile` exposed only `len()` — real `mtime_ns`/`is_regular_file` cannot be obtained from the opened fd without it; the brief's `metadata()` call assumed it. No backend/open/stat syscall changed. |
+| Tests (`scanner_tests.rs`) | `FailFs` test double (per-path `fail_stat` EPERM while `open_read` succeeds — Manuel's pair) wrapping the real fs + 3 tests: rescued indexed (added includes it, row `present`, title parsed, chunk fingerprint matches, warning prefix, outcome `Completed` — the Completed-vs-CompletedWithWarnings choice), doubly-failed skipped (never newly imported, tracked row stays `present`, genuinely deleted file still `missing == 1`, warning present), walk-error still fail-closed (`CompletedWithWarnings`, `missing == 0`, chmod-000 dir, root-tolerant). |
+| Docs | README Highlights: one sentence (stat-EPERM files opened+indexed, only unopenable skipped). |
+
+
 ### Verification
 
 - Repo gates on the final tree: `cargo fmt --check` exit 0;
   `cargo clippy --workspace --all-targets -- -D warnings` clean;
   `cargo test --workspace` **492 passed, 0 failed** (per-crate:
   api 2, auth 7, calibre 10, cli 11, collfs 15, core 2, embed 8,
+
   formats 47, jobs 4, scanner 45, server 297, storage 44 —
   storage +2 author-sort tests, server +1 `authors_list_shape_contract`).
   `jscpd crates frontend/src --min-lines 10 --min-tokens 50
@@ -4002,3 +4039,25 @@ By-Author split "Flanagan, John" into two fake authors because the API exposed a
   cards keep the joined display string verbatim). README skipped —
   the author display contract is unchanged (display strings are
   identical `", "` joins; only the wire shape changed).
+
+  formats 47, jobs 4, scanner 48, server 296, storage 42 — scanner
+  +3). No frontend/API/OpenAPI/deps changes.
+- Positive control (red pre-change, `FailFs` + tests run before the
+  rescue): `stat_eperm_rescued_via_open_is_indexed` FAILED `left: 1
+  right: 2` on `added` (old code never opens on stat failure, the
+  quirk file gets no row/added); `stat_and_open_failed_skips_without_missing`
+  FAILED `left: 0 right: 1` on `missing` (old code blocks missing
+  wholesale). After the change both pass; `walk_error...` passes in both.
+- Live check (debug `target/debug/lgl`, temp `/tmp/opencode/stat-live`,
+  local ext4 — cannot reproduce SMB O_PATH EPERM + RDONLY success):
+  `stat` probe on the chmod-000 file exits 0, `open` probe denies
+  (so chmod-000 hits neither discover rescue arm: `stat` succeeds,
+  the candidate-loop `cannot open` fires); the symlink's `stat`
+  returns `NotRegularFile`, so it hits the special-file arm.
+  First `lgl scan main` → `CompletedWithWarnings gen=1 added=1`
+  with `warning: skipped special file: link.epub` +
+  `warning: cannot open secret.epub: I/O error: Permission denied`;
+  after `chmod 644` the rescan → `Completed gen=2 added=1` and both
+  rows `present`. Neither discover rescue arm ran live; the `FailFs`
+  unit tests are the contract for those arms (see report).
+

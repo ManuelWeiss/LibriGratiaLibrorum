@@ -85,6 +85,35 @@ docker compose run --rm --entrypoint lgl lgl --data-dir /data scan main
 
 Then open the published port (`8080`) and log in as the created user.
 
+### In-browser reader (Docker)
+
+The in-browser reader is served from an isolated origin (no app
+cookies there, ever) routed by `Host` header on the same listener —
+two distinct hostnames on the same port are two origins. The shipped
+`docker-compose.example.yml` therefore sets both of these (no extra
+container or proxy needed):
+
+```yaml
+LGL_READER_BASE_URL: "http://localhost:8080"
+LGL_BASE_URL: "http://127.0.0.1:8080"
+```
+
+Browse the app via `http://127.0.0.1:8080`, so the reader iframe's
+`localhost` origin is distinct from the app origin. If the reader view
+shows a note saying in-browser reading is not configured (no reader
+origin), that means `reader_base_url` / `LGL_READER_BASE_URL` was not
+set — the reading code is complete, only the second origin is missing.
+This `localhost` pair works only while the browser runs on the Docker
+host (`localhost` in a browser is that browser's own machine); for
+remote/LAN browsers, set both vars to two real hostnames per
+`docs/deployment.md`. Verify the routing with `Host` headers against a
+running server:
+
+```sh
+curl -s -H "Host: localhost:8080" http://127.0.0.1:8080/reader -o /dev/null -w "%{http_code}"  # 200: reader origin
+curl -s -H "Host: localhost:8080" http://127.0.0.1:8080/api/v1/auth/me -o /dev/null -w "%{http_code}"  # 404: the reader origin carries no API
+```
+
 ### Releases
 
 Releases are built only from version tags. Pushing a tag matching
@@ -242,7 +271,9 @@ Highlights of the design:
 
 - **Collections you already have** — register folders as read-only or managed
   collections; Calibre libraries work as plain collections, and a read-only
-  Calibre importer enriches metadata.
+  Calibre importer enriches metadata. A file the share refuses to stat (`stat`
+  EPERM) is now opened and indexed anyway; only a file that cannot be opened
+  is skipped with a warning.
 - **Family sharing** — share a whole collection with other users (read or
   write) in a couple of clicks; private collections are the default. No
   per-book ACLs, no user groups — sharing a collection means adding users to it.

@@ -99,7 +99,7 @@ test("reader: sub-header with Back to book + title, no switcher for one file, fr
   const frame = page.locator("iframe");
   await expect(frame).toBeVisible();
   const frameBody = frame.contentFrame()?.locator("body");
-  await expect(frameBody?.getByText(/isn't switched on/)).toBeVisible();
+  await expect(frameBody?.getByText(/not configured.*reader_base_url.*LGL_READER_BASE_URL/)).toBeVisible();
   await expect(frameBody?.getByText(/application\/epub\+zip/)).toHaveCount(0);
   await expect(frameBody?.getByText(/\d+ bytes/)).toHaveCount(0);
 

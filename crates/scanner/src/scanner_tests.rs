@@ -1,7 +1,11 @@
 use super::*;
+use lgl_collfs::{
+    FileMetadata, FsError, OpenedFile, RelativePath, SecureCollectionFs, open_collection,
+};
 use lgl_core::CollectionMode;
 use lgl_formats::ParseLimits;
 use lgl_storage::Db;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn test_opts(cache: &Path) -> ScanOptions {
@@ -518,4 +522,257 @@ fn scan_options_debug_hides_callback() {
         !dbg.contains("0x"),
         "debug must not print callback ptr: {dbg}"
     );
+}
+
+/// Test double for the SMB stat-EPERM case: per-path knobs make `stat`
+/// fail with `FsError::Io("Operation not permitted (os error 1)")`
+/// while `open_read` still succeeds (or, when the path is also in
+/// `fail_open`, fails too). All other calls delegate to the real
+/// collection fs, so fingerprint/parse/index run on real bytes.
+pub(crate) struct FailFs {
+    inner: Box<dyn SecureCollectionFs>,
+    fail_stat: HashSet<String>,
+    fail_open: HashSet<String>,
+}
+
+impl FailFs {
+    fn new(root: &Path, fail_stat: HashSet<String>, fail_open: HashSet<String>) -> Self {
+        Self {
+            inner: open_collection(root, false).unwrap(),
+            fail_stat,
+            fail_open,
+        }
+    }
+}
+
+impl SecureCollectionFs for FailFs {
+    fn open_read(&self, relative: &RelativePath) -> Result<OpenedFile, FsError> {
+        if self.fail_open.contains(&relative.raw) {
+            return Err(FsError::Io(
+                "Operation not permitted (os error 1)".to_string(),
+            ));
+        }
+        self.inner.open_read(relative)
+    }
+
+    fn stat(&self, relative: &RelativePath) -> Result<FileMetadata, FsError> {
+        if self.fail_stat.contains(&relative.raw) {
+            return Err(FsError::Io(
+                "Operation not permitted (os error 1)".to_string(),
+            ));
+        }
+        self.inner.stat(relative)
+    }
+
+    fn create_dir_all(&self, dir: &RelativePath) -> Result<(), FsError> {
+        self.inner.create_dir_all(dir)
+    }
+
+    fn write_stream(
+        &self,
+        relative: &RelativePath,
+        src: &mut dyn std::io::Read,
+    ) -> Result<u64, FsError> {
+        self.inner.write_stream(relative, src)
+    }
+
+    fn remove_file(&self, relative: &RelativePath) -> Result<(), FsError> {
+        self.inner.remove_file(relative)
+    }
+
+    fn rename_within(&self, from: &RelativePath, to: &RelativePath) -> Result<(), FsError> {
+        self.inner.rename_within(from, to)
+    }
+}
+
+async fn run_scan_with(db: &Db, cache: &Path, fs: &dyn SecureCollectionFs) -> ScanReport {
+    let coll = db.get_collection_by_name("main").await.unwrap();
+    let opts = test_opts(cache);
+    crate::scan::run_scan(db, &coll, fs, &opts, 1)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn stat_eperm_rescued_via_open_is_indexed() {
+    // Manuel's case: the share refuses stat (EPERM) but allows open.
+    // The file must still be fingerprinted/parsed/indexed as a normal
+    // candidate: DB row present, added includes it, title parsed.
+    let (_d, db, root, cache) = test_setup().await;
+    write(
+        &root,
+        "quirk.epub",
+        &sample_epub("Quirk", "Auth", "quirk-marker"),
+    );
+    write(
+        &root,
+        "normal.epub",
+        &sample_epub("Normal", "Auth", "normal-marker"),
+    );
+    let fs = FailFs::new(
+        &root,
+        HashSet::from(["quirk.epub".to_string()]),
+        HashSet::new(),
+    );
+    let rep = run_scan_with(&db, &cache, &fs).await;
+    // Behavioral core first (this is the red on old code: old code
+    // never opens on stat failure, so `quirk.epub` gets no row/added).
+    assert_eq!(rep.added, 2, "{:?}", rep.warnings);
+    // Per-file certain walk: like special-file/control skips, the
+    // rescued warning does not downgrade the outcome (walk is certain,
+    // the candidate is fully accounted) -- missing marking proceeds.
+    assert_eq!(rep.outcome, ScanOutcome::Completed, "{:?}", rep.warnings);
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.starts_with("stat failed for quirk.epub")),
+        "rescue warning must keep prefix: {:?}",
+        rep.warnings
+    );
+    // Warnings carry paths only, never book text.
+    for w in &rep.warnings {
+        assert!(
+            !w.contains("Quirk") && !w.contains("quirk-marker"),
+            "no book text in warning: {w}"
+        );
+    }
+    let rows = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(rows.len(), 2, "{:?}", rep.warnings);
+    let quirk = rows
+        .iter()
+        .find(|r| r.rel_path_raw == "quirk.epub")
+        .expect("rescued file must have a row");
+    assert_eq!(quirk.status, "present", "rescued file present");
+    assert!(!quirk.fingerprint.is_empty(), "fingerprint ran");
+    let book = db.get_book(quirk.book_id).await.unwrap();
+    assert_eq!(book.title, "Quirk", "parse ran on rescued bytes");
+    // Full-text indexing ran (EPUB chunk state matches stored fingerprint).
+    let state = db.chunk_state(quirk.id).await.unwrap();
+    assert!(
+        state
+            .as_ref()
+            .and_then(|s| s.fingerprint.as_deref())
+            .is_some_and(|f| f == quirk.fingerprint),
+        "index ran for rescued file: {state:?}"
+    );
+}
+
+#[tokio::test]
+async fn stat_and_open_failed_skips_without_missing() {
+    // Last resort: stat EPERM + open EPERM. The file is skipped with a
+    // warning, never newly imported, and a tracked row is never marked
+    // missing by this scan -- while a genuinely deleted file is.
+    let (_d, db, root, cache) = test_setup().await;
+    write(&root, "a.epub", &sample_epub("A", "Auth", "a-marker"));
+    write(
+        &root,
+        "ghost.epub",
+        &sample_epub("Ghost", "Auth", "ghost-marker"),
+    );
+    // First scan establishes both rows as present.
+    let r1 = scan(&db, &cache).await;
+    assert_eq!(r1.added, 2, "{:?}", r1.warnings);
+    // Delete `a.epub` (genuinely gone); ghost stays on disk but both
+    // metadata paths refuse it. `new-ghost.epub` is fresh + doubly-failed
+    // and must never be newly imported.
+    std::fs::remove_file(root.join("a.epub")).unwrap();
+    write(
+        &root,
+        "new-ghost.epub",
+        &sample_epub("NewGhost", "Auth", "new-ghost-marker"),
+    );
+    let fs = FailFs::new(
+        &root,
+        HashSet::from(["ghost.epub".to_string(), "new-ghost.epub".to_string()]),
+        HashSet::from(["ghost.epub".to_string(), "new-ghost.epub".to_string()]),
+    );
+    let rep = run_scan_with(&db, &cache, &fs).await;
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.starts_with("stat failed for ghost.epub")),
+        "{:?}",
+        rep.warnings
+    );
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.starts_with("stat failed for new-ghost.epub")),
+        "{:?}",
+        rep.warnings
+    );
+    for w in &rep.warnings {
+        assert!(
+            !w.contains("Ghost")
+                && !w.contains("ghost-marker")
+                && !w.contains("NewGhost")
+                && !w.contains("new-ghost-marker"),
+            "no book text in warning: {w}"
+        );
+    }
+    // Walk is certain: missing marking proceeds, but the doubly-failed
+    // tracked row is excluded -- only `a.epub` is marked missing.
+    // (Behavioral core first: old code blocks missing wholesale, so
+    // this is 0 on the old code.)
+    assert_eq!(rep.missing, 1, "{:?}", rep.warnings);
+    assert_eq!(rep.outcome, ScanOutcome::Completed, "{:?}", rep.warnings);
+    let rows = db.list_files_by_collection(1).await.unwrap();
+    assert_eq!(rows.len(), 2, "never newly import doubly-failed: {rows:?}");
+    let ghost = rows
+        .iter()
+        .find(|r| r.rel_path_raw == "ghost.epub")
+        .expect("tracked ghost row must remain");
+    assert_eq!(
+        ghost.status, "present",
+        "doubly-failed tracked row never marked missing"
+    );
+    let a = rows
+        .iter()
+        .find(|r| r.rel_path_raw == "a.epub")
+        .expect("deleted row must remain");
+    assert_eq!(a.status, "missing", "genuinely deleted file is missing");
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn walk_error_still_blocks_missing_marking() {
+    // Whole-walk failure stays fail-closed: an unreadable subtree makes
+    // the walk uncertain, so no file is marked missing by this scan.
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, db, root, cache) = test_setup().await;
+    write(&root, "a.epub", &sample_epub("A", "Auth", "a-walk"));
+    write(
+        &root,
+        "sub/inside.epub",
+        &sample_epub("In", "Auth", "in-walk"),
+    );
+    let r1 = scan(&db, &cache).await;
+    assert_eq!(r1.added, 2, "{:?}", r1.warnings);
+    std::fs::remove_file(root.join("a.epub")).unwrap();
+    std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let fs = open_collection(&root, false).unwrap();
+    let rep = run_scan_with(&db, &cache, &*fs).await;
+    // Restore first so the DB assertion below can read the tree if this
+    // test ever runs as root (walker error would not trigger there);
+    // under root the scan would be Completed -- the assertion still
+    // documents the intent, quiet when the FS cannot refuse.
+    let walk_failed = rep.warnings.iter().any(|w| w.contains("walk error"));
+    std::fs::set_permissions(root.join("sub"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if walk_failed {
+        assert_eq!(
+            rep.outcome,
+            ScanOutcome::CompletedWithWarnings,
+            "{:?}",
+            rep.warnings
+        );
+        assert_eq!(rep.missing, 0, "{:?}", rep.warnings);
+        let rows = db.list_files_by_collection(1).await.unwrap();
+        let a = rows.iter().find(|r| r.rel_path_raw == "a.epub").unwrap();
+        assert_eq!(a.status, "present", "walk failure must not mark missing");
+    } else {
+        // Running as root: perms do not refuse, the clean rescan below
+        // is the assertion (a is marked missing once the walk is clean).
+        let r2 = scan(&db, &cache).await;
+        assert_eq!(r2.missing, 1, "{:?}", r2.warnings);
+    }
 }

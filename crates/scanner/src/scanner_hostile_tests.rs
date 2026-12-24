@@ -530,6 +530,7 @@ async fn hashless_row_never_moves() {
         FreshSeen {
             fresh: vec![fresh],
             seen: HashSet::new(),
+            stat_failed: HashSet::new(),
         },
         &test_opts(&cache),
         &mut rep,
