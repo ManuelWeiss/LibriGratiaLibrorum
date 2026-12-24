@@ -14,12 +14,19 @@ pub(crate) async fn commit_scan(
     rep: &mut ScanReport,
     generation: i64,
 ) -> Result<(), ScanError> {
-    let FreshSeen { fresh, mut seen } = progress;
+    let FreshSeen {
+        fresh,
+        mut seen,
+        stat_failed,
+    } = progress;
     // Move detection: vanished present files vs fresh files by fingerprint.
+    // Per-file stat+open failures are excluded here too: the file still
+    // exists on disk, so it is never a vanished move candidate.
     let vanished: Vec<BookFileRow> = existing
         .by_raw
         .values()
         .filter(|r| r.status == "present" && !seen.contains(&r.rel_path_raw))
+        .filter(|r| !stat_failed.contains(&r.rel_path_norm))
         .cloned()
         .collect();
     let mut vanished_by_fp: HashMap<String, Vec<BookFileRow>> = HashMap::new();
@@ -194,12 +201,15 @@ pub(crate) async fn commit_scan(
         }
     }
 
-    // Missing: only on a fully clean scan.
+    // Missing: only on a fully clean scan. Per-file stat+open failures
+    // (last-resort skips) are excluded: they exist on disk, so this scan
+    // never marks them missing, while genuinely deleted files still are.
     if rep.outcome.may_mark_missing() {
         let missing_ids: Vec<i64> = existing
             .by_raw
             .values()
             .filter(|r| r.status == "present" && !seen.contains(&r.rel_path_raw))
+            .filter(|r| !stat_failed.contains(&r.rel_path_norm))
             .filter(|r| !moved_ids.contains(&r.id))
             .map(|r| r.id)
             .collect();
