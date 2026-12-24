@@ -69,13 +69,18 @@ fn emit_progress(opts: &ScanOptions, progress: ScanProgress) {
 }
 
 /// Candidate-loop output handed to the commit phase: newly parsed files
-/// plus the stored paths already accounted for in this scan.
+/// plus the stored paths already accounted for in this scan. `stat_failed`
+/// holds norms of per-file skips whose `stat` and rescue `open` both
+/// failed (last resort); they exist on disk but this scan must never
+/// mark them missing. Rescued files are normal candidates and never
+/// appear here.
 pub(crate) struct FreshSeen {
     pub(crate) fresh: Vec<ParsedFile>,
     pub(crate) seen: HashSet<String>,
+    pub(crate) stat_failed: HashSet<String>,
 }
 
-async fn run_scan(
+pub(crate) async fn run_scan(
     db: &Db,
     coll: &lgl_storage::CollectionRow,
     fs: &dyn SecureCollectionFs,
@@ -88,7 +93,7 @@ async fn run_scan(
         generation,
         ..Default::default()
     };
-    let (candidates, walk_ok) = discover(
+    let (candidates, walk_ok, stat_failed) = discover(
         Path::new(&coll.root_path),
         fs,
         &opts.ignore_patterns,
@@ -231,7 +236,11 @@ async fn run_scan(
         tx,
         coll,
         &existing,
-        FreshSeen { fresh, seen },
+        FreshSeen {
+            fresh,
+            seen,
+            stat_failed,
+        },
         opts,
         &mut rep,
         generation,

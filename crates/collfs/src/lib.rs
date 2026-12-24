@@ -99,6 +99,32 @@ impl OpenedFile {
         self.len == 0
     }
 
+    /// Metadata of the already-opened fd (fstat, no new path lookup).
+    /// The fd was resolved descriptor-relative to the collection root,
+    /// so this cannot name anything outside the collection. The scanner
+    /// rescue uses it when `stat` (O_PATH) is refused but `open_read`
+    /// (RDONLY) succeeds, to build the same `FileMetadata` shape.
+    pub fn metadata(&self) -> Result<FileMetadata, FsError> {
+        let md = self
+            .file
+            .metadata()
+            .map_err(|e| FsError::Io(e.to_string()))?;
+        #[cfg(unix)]
+        let (dev, ino) = {
+            use std::os::unix::fs::MetadataExt as _;
+            (md.dev(), md.ino())
+        };
+        #[cfg(not(unix))]
+        let (dev, ino) = (0, 0);
+        Ok(FileMetadata {
+            len: md.len(),
+            mtime_ns: mtime_ns_of(&md),
+            is_regular_file: md.file_type().is_file(),
+            dev,
+            ino,
+        })
+    }
+
     /// Read the whole file, refusing above `max_bytes`.
     pub fn read_all_limited(&mut self, max_bytes: u64) -> Result<Vec<u8>, FsError> {
         use std::io::Read as _;

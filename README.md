@@ -242,7 +242,9 @@ Highlights of the design:
 
 - **Collections you already have** — register folders as read-only or managed
   collections; Calibre libraries work as plain collections, and a read-only
-  Calibre importer enriches metadata.
+  Calibre importer enriches metadata. A file the share refuses to stat (`stat`
+  EPERM) is now opened and indexed anyway; only a file that cannot be opened
+  is skipped with a warning.
 - **Family sharing** — share a whole collection with other users (read or
   write) in a couple of clicks; private collections are the default. No
   per-book ACLs, no user groups — sharing a collection means adding users to it.

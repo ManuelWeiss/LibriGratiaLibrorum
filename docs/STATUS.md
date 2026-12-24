@@ -3948,3 +3948,42 @@ Presentation-only: the bulk-edit field picker becomes a true overlay dialog with
 - Positive control (red pre-change): the new test run against the old bundle fails as expected — `expect(dialog).toHaveAttribute("aria-modal", "true")` → `Error: element(s) not found` for `getByRole('dialog')` (the old in-flow panel has no dialog role; full log in the slice report).
 - Ad-hoc checks (temporary spec, deleted after the run, not committed): validation banner ("Title is required.") renders inside the dialog with the dialog staying open and the checked field preserved; Tab from Apply wraps to the first checkbox and Shift+Tab wraps back; backdrop click at (5,5) closes and refocuses Actions; at 375px viewport the dialog fits and inputs still share a left edge (2 passed).
 - Note on the box: the disk was 100% full at the start (31 GB + 6 GB of `target/` build caches in the sibling worktrees `/home/opencode/LibriGratiaLibrorum{,-dyn}`); those regenerable caches were removed so the server could link. No source was touched outside this branch.
+
+## Scanner rescue: open+fstat fallback when stat fails (`opencode/stat-robust`)
+
+Robust over optimal for SMB shares that refuse `stat` (O_PATH) with EPERM on some files but allow a RDONLY open + fstat: the book is still fingerprinted and indexed. Only a file that cannot even be opened is skipped with a warning, and that scan never marks it missing.
+
+| Surface | Behaviour |
+|---|---|
+| `crates/scanner/src/discover.rs` | Per-file `stat` failure no longer fails the walk closed. The `Err(e)` arm attempts rescue via `fs.open_read(&relp)` → `OpenedFile::metadata()` (same `FileMetadata` shape, same `RelativePath`/`SecureCollectionFs` guards). Regular + `mtime_ns >= 0` → normal `Candidate` + `stat failed for {raw}: {e} (rescued via open)` warning (prefix kept, paths only, `cap_scan_warnings` unchanged). Rescue error / non-regular → bare `stat failed for {raw}: {e}` warning + norm into `stat_failed`, never `walk_ok = false`. `discover` returns `(candidates, walk_ok, stat_failed)`; only walk-level failures (readdir/enumeration, root escape) set `walk_ok`. `NotFound`/`NotRegularFile` arms unchanged; `mtime_ns < 0` rescued skip is warned+excluded like a doubly-failed file (safer than the silent stat-path skip which could mark an existing pre-epoch file missing). No `rep.outcome` set on either per-file arm (like special-file/control skips), so the outcome stays `Completed` and missing-marking proceeds. |
+| `crates/scanner/src/scan.rs` + `scan_commit.rs` | `stat_failed` threaded `discover` → `run_scan` (`pub(crate)` now, for `FakeFs` tests) → `FreshSeen { fresh, seen, stat_failed }` → `commit_scan`. Missing ids exclude `stat_failed` norms (by `rel_path_norm`); the move-detection vanished set excludes them too (the file exists, so never a move candidate). A rescued file is byte-identical to a stat-succeeded file (same candidate, fingerprint comparison, seen set). |
+| `crates/collfs/src/lib.rs` | Minimal additive accessor `OpenedFile::metadata() -> FileMetadata` (fstat on the already-opened fd, `mtime_ns_of`, `is_file`, dev/ino on unix). Required because `OpenedFile` exposed only `len()` — real `mtime_ns`/`is_regular_file` cannot be obtained from the opened fd without it; the brief's `metadata()` call assumed it. No backend/open/stat syscall changed. |
+| Tests (`scanner_tests.rs`) | `FailFs` test double (per-path `fail_stat` EPERM while `open_read` succeeds — Manuel's pair) wrapping the real fs + 3 tests: rescued indexed (added includes it, row `present`, title parsed, chunk fingerprint matches, warning prefix, outcome `Completed` — the Completed-vs-CompletedWithWarnings choice), doubly-failed skipped (never newly imported, tracked row stays `present`, genuinely deleted file still `missing == 1`, warning present), walk-error still fail-closed (`CompletedWithWarnings`, `missing == 0`, chmod-000 dir, root-tolerant). |
+| Docs | README Highlights: one sentence (stat-EPERM files opened+indexed, only unopenable skipped). |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean;
+  `cargo test --workspace` **492 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 11, collfs 15, core 2, embed 8,
+  formats 47, jobs 4, scanner 48, server 296, storage 42 — scanner
+  +3). No frontend/API/OpenAPI/deps changes.
+- Positive control (red pre-change, `FailFs` + tests run before the
+  rescue): `stat_eperm_rescued_via_open_is_indexed` FAILED `left: 1
+  right: 2` on `added` (old code never opens on stat failure, the
+  quirk file gets no row/added); `stat_and_open_failed_skips_without_missing`
+  FAILED `left: 0 right: 1` on `missing` (old code blocks missing
+  wholesale). After the change both pass; `walk_error...` passes in both.
+- Live check (debug `target/debug/lgl`, temp `/tmp/opencode/stat-live`,
+  local ext4 — cannot reproduce SMB O_PATH EPERM + RDONLY success):
+  `stat` probe on the chmod-000 file exits 0, `open` probe denies
+  (so chmod-000 hits neither discover rescue arm: `stat` succeeds,
+  the candidate-loop `cannot open` fires); the symlink's `stat`
+  returns `NotRegularFile`, so it hits the special-file arm.
+  First `lgl scan main` → `CompletedWithWarnings gen=1 added=1`
+  with `warning: skipped special file: link.epub` +
+  `warning: cannot open secret.epub: I/O error: Permission denied`;
+  after `chmod 644` the rescan → `Completed gen=2 added=1` and both
+  rows `present`. Neither discover rescue arm ran live; the `FailFs`
+  unit tests are the contract for those arms (see report).
