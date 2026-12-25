@@ -46,6 +46,7 @@ async fn watch_fixture() -> WatchFx {
         delete_on_import: false,
         poll_secs: 60,
         max_upload_bytes: crate::config::default_max_upload_bytes(),
+        object_store_factory: crate::worker::test_factory(),
     };
     WatchFx {
         _dir: dir,

@@ -5,6 +5,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The write-path factory argument for the s3 write call sites
+/// (uploads, physical/copy, transfer — ADR-0004 Slice 5): the
+/// [`crate::object_store::ObjectStoreFactory`] `Arc` when the
+/// `s3` feature is on, `()` when off (mirrors
+/// [`crate::worker::WorkerFactory`], so every call site compiles
+/// in both feature states).
+#[cfg(feature = "s3")]
+pub(crate) type WriteFactory = Arc<crate::object_store::ObjectStoreFactory>;
+/// Factory argument for the write paths (feature-off form: no
+/// store exists, every s3 arm stays fail-closed).
+#[cfg(not(feature = "s3"))]
+pub(crate) type WriteFactory = ();
+
 const MAX_LOGIN_ATTEMPTS: u32 = 5;
 const LOGIN_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_MAX_KEYS: usize = 1024;
@@ -430,6 +443,22 @@ impl AppState {
         endpoint: Option<&str>,
     ) -> Result<Arc<dyn lgl_s3::ObjectStore>, lgl_s3::ObjectStoreError> {
         self.object_store_factory.store_for(region, endpoint).await
+    }
+
+    /// The write-path factory handle (ADR-0004 Slice 5): the
+    /// [`crate::state::WriteFactory`] alias — the factory `Arc`
+    /// when the `s3` feature is on, `()` when off, so callers can
+    /// name one parameter type across feature states.
+    #[allow(clippy::unused_unit)]
+    pub(crate) fn write_factory(&self) -> crate::state::WriteFactory {
+        #[cfg(feature = "s3")]
+        {
+            self.object_store_factory.clone()
+        }
+        #[cfg(not(feature = "s3"))]
+        {
+            ()
+        }
     }
 
     /// Override the embedding provider (search text semantic/hybrid).

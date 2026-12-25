@@ -185,8 +185,10 @@ pub(crate) async fn move_books(
     // Every planning failure is the generic not-movable (never ships
     // file/collection detail); storage failures are 500.
     let planned = match req.mode.as_str() {
-        "transfer" => plan_transfer(db, &dest, &loaded).await.map(|_| ()),
-        _ => crate::physical::plan_copy_move(db, &dest, &req.mode, &loaded)
+        "transfer" => plan_transfer(db, &dest, &loaded, &state.write_factory())
+            .await
+            .map(|_| ()),
+        _ => crate::physical::plan_copy_move(db, &dest, &req.mode, &loaded, &state.write_factory())
             .await
             .map(|_| ()),
     };

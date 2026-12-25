@@ -15,7 +15,10 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use futures_core::Stream;
 
-use crate::{ByteRange, FakeObjectStore, InputStream, ObjectStore, ObjectStoreError, ObjectStream};
+use crate::{
+    ByteRange, FakeObjectStore, InputStream, ObjectStore, ObjectStoreError, ObjectStream,
+    probe_conditional_write,
+};
 
 /// In-order byte stream over in-memory chunks (test helper).
 struct TestInput {
@@ -600,4 +603,95 @@ async fn seaweedfs_capability_probe() -> anyhow::Result<()> {
     }
     let _ = raw.delete_bucket().bucket(&bucket).send().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn probe_conditional_write_false_when_backend_ignores_header() {
+    // Default fake: conditional puts behave like plain
+    // overwrites (a header-ignoring backend), so the probe's
+    // second put succeeds and the probe reports false. The write
+    // path then falls back to head-then-put + hash compare.
+    let store = fake_with_bucket("bkt");
+    assert!(!store.conditional_put_supported());
+    assert!(!probe_conditional_write(&store, "bkt").await);
+    // The probe object never outlives the probe.
+    let all = store.list("bkt", ".lgl-s3-probe/").await.unwrap();
+    assert!(
+        all.is_empty(),
+        "probe object deleted after probing: {all:?}"
+    );
+}
+
+#[tokio::test]
+async fn probe_conditional_write_true_when_backend_honors_header() {
+    let store = fake_with_bucket("bkt");
+    store.set_conditional_put_supported(true);
+    assert!(probe_conditional_write(&store, "bkt").await);
+    let all = store.list("bkt", ".lgl-s3-probe/").await.unwrap();
+    assert!(
+        all.is_empty(),
+        "probe object deleted after probing: {all:?}"
+    );
+    // A missing bucket fails the probe (false = fallback), never
+    // an error (the probe is a capability question, not a query).
+    let empty = FakeObjectStore::new();
+    assert!(!probe_conditional_write(&empty, "nope").await);
+}
+
+#[tokio::test]
+async fn fake_put_if_absent_refuses_existing_preserving_bytes_when_supported() {
+    let store = fake_with_bucket("bkt");
+    store.set_conditional_put_supported(true);
+    store
+        .put("bkt", "k", input_of(b"first".to_vec()), 5)
+        .await
+        .unwrap();
+    let err = store
+        .put_if_absent("bkt", "k", input_of(b"other".to_vec()), 5)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ObjectStoreError::PreconditionFailed),
+        "existing key is a protocol outcome, not a transport error: {err:?}"
+    );
+    assert_eq!(
+        collect(
+            store
+                .get_range("bkt", "k", ByteRange::Whole, None)
+                .await
+                .unwrap()
+        )
+        .await,
+        b"first".to_vec()
+    );
+    store
+        .put_if_absent("bkt", "fresh", input_of(b"ok!!".to_vec()), 4)
+        .await
+        .unwrap();
+    assert_eq!(store.stat("bkt", "fresh").await.unwrap().size, 4);
+}
+
+#[tokio::test]
+async fn fake_put_if_absent_overwrites_when_unsupported() {
+    // Header-ignoring behavior: the conditional put overwrites.
+    // This is the exact shape the probe turns into a `false`.
+    let store = fake_with_bucket("bkt");
+    store
+        .put("bkt", "k", input_of(b"first".to_vec()), 5)
+        .await
+        .unwrap();
+    store
+        .put_if_absent("bkt", "k", input_of(b"other".to_vec()), 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        collect(
+            store
+                .get_range("bkt", "k", ByteRange::Whole, None)
+                .await
+                .unwrap()
+        )
+        .await,
+        b"other".to_vec()
+    );
 }

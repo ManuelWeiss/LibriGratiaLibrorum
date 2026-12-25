@@ -21,10 +21,15 @@
 //! default) and Cloudflare R2 (`endpoint_url` + `region = "auto"`).
 //! Capability probes (conditional write, versioning) are NEVER
 //! assumed: Slices 3/5 probe at runtime (ADR-0004 Consequences).
+//! The conditional-write probe lives in [`probe_conditional_write`]
+//! (one double-put against a random probe key, then deleted); the
+//! write path falls back to stat + hash compare when it reports
+//! false.
 
 mod client;
 mod error;
 mod fake;
+mod probe;
 
 #[cfg(test)]
 mod s3_tests;
@@ -34,6 +39,7 @@ pub use client::{
 };
 pub use error::ObjectStoreError;
 pub use fake::FakeObjectStore;
+pub use probe::probe_conditional_write;
 
 use bytes::Bytes;
 use futures_core::Stream;
@@ -176,6 +182,36 @@ pub trait ObjectStore: Send + Sync {
         body: InputStream,
         content_length: u64,
     ) -> Result<PutOutcome, ObjectStoreError>;
+
+    /// Upload `body` as one object ONLY if the key is absent
+    /// (`If-None-Match: *`) — the no-clobber fast path (ADR-0004).
+    /// A key that already exists fails with
+    /// [`ObjectStoreError::PreconditionFailed`]; the caller
+    /// re-stats + hash-compares (same hash = idempotent keep,
+    /// different hash = refuse). The stream is consumed exactly
+    /// like [`put`](Self::put).
+    ///
+    /// The default implementation reports the backend as not
+    /// supporting conditional writes. Backends that only accept the
+    /// header without honoring it must NOT override this: a backend
+    /// that silently overwrites would fake no-clobber. Only
+    /// override when the header is honored (`S3ObjectStore`
+    /// verified against SeaweedFS in ADR-0004 — but that verdict is
+    /// measured, not assumed: use
+    /// [`probe_conditional_write`] to find out about the backend
+    /// actually configured).
+    async fn put_if_absent(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: InputStream,
+        content_length: u64,
+    ) -> Result<PutOutcome, ObjectStoreError> {
+        let _ = (bucket, key, body, content_length);
+        Err(ObjectStoreError::Other(
+            "put_if_absent: unsupported".to_string(),
+        ))
+    }
 
     /// Delete an object. Idempotent like S3: deleting a missing key
     /// succeeds (deleting a missing bucket is `NotFound`).

@@ -28,7 +28,7 @@ mod scanner_tests;
 mod types;
 pub mod watch;
 
-pub use fingerprint::{fingerprint, full_hash};
+pub use fingerprint::{fingerprint, fingerprint_hash, full_hash};
 pub use lgl_storage::CollectionRow;
 pub use scan::scan_collection;
 #[cfg(feature = "s3")]

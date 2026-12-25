@@ -43,7 +43,16 @@ use crate::errors::{file_unavailable, not_found_response};
 
 /// Cached clients keyed by `(region, endpoint)` overrides.
 #[cfg(feature = "s3")]
-type ClientCache = HashMap<(Option<String>, Option<String>), Arc<lgl_s3::S3ObjectStore>>;
+type ClientCache = HashMap<(Option<String>, Option<String>), CachedClient>;
+
+/// One cached client plus its once-per-client conditional-write
+/// probe cell (Slice 5): intended behavior is probed lazily at
+/// first write (see [`WriteStore::conditional_write`]).
+#[cfg(feature = "s3")]
+struct CachedClient {
+    store: Arc<lgl_s3::S3ObjectStore>,
+    conditional: Arc<tokio::sync::OnceCell<bool>>,
+}
 
 /// Factory resolving one [`lgl_s3::ObjectStore`] per collection
 /// location, built once from `[s3]` at startup.
@@ -54,6 +63,9 @@ pub(crate) struct ObjectStoreFactory {
     /// Test-only override (the fake): every lookup returns it.
     #[cfg(test)]
     test_store: Option<Arc<dyn lgl_s3::ObjectStore>>,
+    /// Probe cell for the test-override store (one per factory).
+    #[cfg(test)]
+    test_conditional: Arc<tokio::sync::OnceCell<bool>>,
 }
 
 #[cfg(feature = "s3")]
@@ -73,6 +85,8 @@ impl ObjectStoreFactory {
             cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             #[cfg(test)]
             test_store: None,
+            #[cfg(test)]
+            test_conditional: Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 
@@ -89,8 +103,8 @@ impl ObjectStoreFactory {
         }
         let key = (region.map(str::to_string), endpoint.map(str::to_string));
         let mut cache = self.cache.lock().await;
-        if let Some(store) = cache.get(&key) {
-            let cloned: Arc<lgl_s3::S3ObjectStore> = Arc::clone(store);
+        if let Some(cached) = cache.get(&key) {
+            let cloned: Arc<lgl_s3::S3ObjectStore> = Arc::clone(&cached.store);
             let store: Arc<dyn lgl_s3::ObjectStore> = cloned;
             return Ok(store);
         }
@@ -100,15 +114,100 @@ impl ObjectStoreFactory {
         };
         let store = lgl_s3::S3ObjectStore::from_config(&self.config, Some(&overrides)).await?;
         let store = Arc::new(store);
-        cache.insert(key, Arc::clone(&store));
+        let conditional = Arc::new(tokio::sync::OnceCell::new());
+        cache.insert(
+            key,
+            CachedClient {
+                store: Arc::clone(&store),
+                conditional,
+            },
+        );
         let store: Arc<dyn lgl_s3::ObjectStore> = store;
         Ok(store)
+    }
+
+    /// The write store for one collection row (Slice 5): the
+    /// resolved client plus the once-per-client conditional-write
+    /// probe cell — see [`WriteStore`].
+    pub(crate) async fn store_for_write(
+        &self,
+        region: Option<&str>,
+        endpoint: Option<&str>,
+    ) -> Result<WriteStore, lgl_s3::ObjectStoreError> {
+        #[cfg(test)]
+        if let Some(store) = &self.test_store {
+            return Ok(WriteStore {
+                store: Arc::clone(store),
+                conditional: Arc::clone(&self.test_conditional),
+            });
+        }
+        let key = (region.map(str::to_string), endpoint.map(str::to_string));
+        let mut cache = self.cache.lock().await;
+        if let Some(cached) = cache.get(&key) {
+            let cloned: Arc<lgl_s3::S3ObjectStore> = Arc::clone(&cached.store);
+            let store: Arc<dyn lgl_s3::ObjectStore> = cloned;
+            return Ok(WriteStore {
+                store,
+                conditional: Arc::clone(&cached.conditional),
+            });
+        }
+        let overrides = lgl_s3::CollectionOverrides {
+            region: key.0.clone(),
+            endpoint_url: key.1.clone(),
+        };
+        let store = lgl_s3::S3ObjectStore::from_config(&self.config, Some(&overrides)).await?;
+        let store = Arc::new(store);
+        let conditional = Arc::new(tokio::sync::OnceCell::new());
+        cache.insert(
+            key,
+            CachedClient {
+                store: Arc::clone(&store),
+                conditional: Arc::clone(&conditional),
+            },
+        );
+        let store: Arc<dyn lgl_s3::ObjectStore> = store;
+        Ok(WriteStore { store, conditional })
     }
 
     #[cfg(test)]
     pub(crate) fn with_test_store(mut self, store: Arc<dyn lgl_s3::ObjectStore>) -> Self {
         self.test_store = Some(store);
         self
+    }
+}
+
+/// One write-side store: the resolved [`lgl_s3::ObjectStore`]
+/// plus the conditional-write probe cell for its client.
+///
+/// The probe (ADR-0004 consequence, Slice 5 decision 1) runs on
+/// the FIRST write per client (the `OnceCell`): a one-time
+/// double-put probe against the collection's bucket — see
+/// [`lgl_s3::probe_conditional_write`]. It is never recorded as a
+/// constant: SeaweedFS's measured `true` is data, AWS/R2 `true`
+/// must be measured the same way, and every deployment probes its
+/// own backend. The outcome is traced once (sanitized: only the
+/// decision), never logged with bucket/key/credential data.
+pub(crate) struct WriteStore {
+    pub store: Arc<dyn lgl_s3::ObjectStore>,
+    conditional: Arc<tokio::sync::OnceCell<bool>>,
+}
+
+#[cfg(feature = "s3")]
+impl WriteStore {
+    /// Whether this client's backend honors `If-None-Match: *`.
+    /// Probes on first call (one-time, per client pair), then
+    /// cached for the process lifetime.
+    pub(crate) async fn conditional_write(&self, bucket: &str) -> bool {
+        let store = Arc::clone(&self.store);
+        let bucket = bucket.to_string();
+        *self
+            .conditional
+            .get_or_init(|| async move {
+                let supported = lgl_s3::probe_conditional_write(&*store, &bucket).await;
+                tracing::info!(supported, "s3 conditional write probe");
+                supported
+            })
+            .await
     }
 }
 
@@ -149,6 +248,13 @@ pub(crate) fn map_store_error(
         // exists-but-not-allowed signal. Answer the same 404 as
         // invisible/nonexistent.
         E::Forbidden => not_found_response(),
+        // Never produced by the read path (only `put_if_absent`
+        // yields it): fail closed as a server-side inconsistency,
+        // like any other non-404 store failure.
+        E::PreconditionFailed => {
+            tracing::warn!(book_id, "{}", log);
+            file_unavailable()
+        }
         E::Transient(token) | E::Permanent(token) | E::Other(token) => {
             // `token` is the sanitized `<op>: <code>` string from
             // `lgl-s3`; it never carries bucket/key/credential data.

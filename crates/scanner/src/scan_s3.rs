@@ -44,19 +44,12 @@ use std::future::poll_fn;
 
 const HEAD_TAIL_PROBE: u64 = 65_536;
 
-/// Shared fingerprint hash: `blake3(size_le || head || tail?)`.
-/// `tail` is `None` when `size <= 64 KB` (matches
-/// `fingerprint.rs` exactly). Both the ranged probe and the
-/// buffered parse call this, so the two fingerprints agree.
-fn fingerprint_hash(size: u64, head: &[u8], tail: Option<&[u8]>) -> String {
-    let mut h = blake3::Hasher::new();
-    h.update(&size.to_le_bytes());
-    h.update(head);
-    if let Some(t) = tail {
-        h.update(t);
-    }
-    format!("{size:x}:{}", h.finalize().to_hex())
-}
+/// The S3 fingerprint construction is the scanner's own
+/// [`crate::fingerprint::fingerprint_hash`] (same `Hasher`
+/// sequence as `fingerprint.rs`, so the stored format is
+/// identical across backends — move detection compares
+/// fingerprints, never etags).
+use crate::fingerprint::fingerprint_hash;
 
 /// Drain one `get_range` stream into memory.
 async fn collect_range(

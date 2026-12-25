@@ -4370,3 +4370,92 @@ rows and the full default suite is green.
   and output strings are unchanged in shape (s3 reuses the same
   counts, only the backend dispatch is new). Docs/STATUS +
   report carry the contract.
+
+## S3 storage Slice 5: write path — uploads + physical move/copy into s3 (`opencode/s3-write`)
+
+Managed s3 collections now accept uploads (explicitly named via
+`uploads_collection`) and local↔s3 / s3↔local / s3↔s3 move/copy
+follow the existing hash-verify-then-commit protocol (source
+stat+hash → no-clobber copy → destination re-hash → one
+transaction → source delete only after commit). The default
+(feature-off) build is unchanged: every s3 arm is behind the `s3`
+feature, the full default suite is green, and no new dependency
+enters the graph (`Cargo.lock` / `Cargo.toml` untouched).
+
+| Surface | Behaviour |
+|---|---|
+| `lgl-s3` conditional-write surface | `ObjectStore::put_if_absent` (default: "unsupported"; the AWS impl sends `If-None-Match: *` via the SDK; HTTP 412 `PreconditionFailed` is mapped to a new `ObjectStoreError::PreconditionFailed` protocol outcome — never a transport error, never a distinct exists-but-forbidden signal). The fake's `put_impl` is shared by `put`/`put_if_absent` (one lock, atomic check-and-store) with a `conditional_put_supported` flag (default `false` = a header-ignoring backend). `probe_conditional_write` is the runtime capability probe (next row). The read path maps the new variant fail-closed to 503 (it cannot occur there). |
+| Probe design (ADR-0004 consequence, decision 1 — measured, never a constant) | On the FIRST write per client (the `OnceCell` in `WriteStore`, cached per `(region, endpoint)` in `ObjectStoreFactory`), the write path probes the configured backend with two `put_if_absent` writes of a small probe object (fresh random key `.lgl-s3-probe/<nanos>-<counter>-<pid>`: first must succeed, second must 412; then best-effort delete). A backend that ignores the header answers the second put with success (harmless probe-object overwrite) and the probe reports `false` → stat + hash compare fallback. Any error also reports `false`. Cost: 2 puts + 1 delete, once per process per client. The outcome is traced once, sanitized (`supported=true/false` only — no bucket/key/credential): SeaweedFS reports `true` live (below); AWS/R2 are measured per deployment, never assumed (`SeaweedFS said yes` is data only, per adaptation). |
+| No-clobber discipline (decision 2) | `put_no_clobber`: stat + full hash of an existing object → same hash = idempotent keep (no rewrite), different bytes = `Conflict` (physical: job fails like the local `AlreadyExists` refusal; upload placement: next suffix name, like local). Absent key → probed conditional/plain put → lost race (`PreconditionFailed`) re-stats + re-hashes with the same rule, never deletes the winner's object. A failed PUT or a verify mismatch deletes OUR partial object (idempotent delete) and fails; the source is never touched before the commit. Hash = `blake3` via the scanner's `full_hash` for local reads and streamed `blake3` over store streams (no reimplementation of the hash). |
+| Upload path (`upload_import.rs` + `s3_write.rs`) | `resolve_upload_collection` / `resolve_watched_collection`: the CONFIGURED destination (`uploads_collection` name) accepts a managed s3 collection (explicit operator choice — new arm); the UNCONFIGURED name-order pick stays local-only (an s3 collection can never win by name-order accident — decision 5). `import_validated` gains an s3 arm: unique flat placement through `place_upload_s3` (same `-1` suffix loop + DB unique fast-path as local; same-bytes object at a candidate is kept, different bytes takes the next suffix) → probed no-clobber put of the quarantine stream → re-hash from the stored object → the SAME `insert_imported` commit (row size/mtime from the verified stat; fingerprint = the validated quarantine one). Quarantine stays local and is removed on every exit path exactly as before (verified: failure upload leaves an empty quarantine). Watched imports work the same way via a factory field in `WatchedConfig`. |
+| Physical/copy (`physical.rs`) | `verify_source` (plan + job) and `stage_file`'s four-direction dispatch: local→local keeps the sync path byte-identical; local→s3 / s3→s3 run through `s3_write::stage_file_backends` (source hash → `put_no_clobber` → re-hash); s3→local pumps the store stream through collfs `write_stream` (NOREPLACE + fsync + rename — the exact local primitive) with parent-dir creation mirrored, then the same local re-hash + `lgl_scanner::fingerprint`. Stage error strings map to the existing job failure shape ("move {mode} -> {dest} failed, books remain in source: …" with sanitized fragments like `destination holds different bytes`, `object store: <op>: <code>`). Post-commit source deletes cover s3 objects (idempotent delete, warn-only on failure — the marker suppresses leftovers exactly like local); pre-commit staged cleanup deletes OUR s3 partials (keeps are never removed). |
+| Transfer (`transfer.rs`) | Reference-transfer arms mirror the same shapes: `dest_rel_path` admits mixed backends under the physical same-relative-path layout (local↔s3 / s3↔local / s3↔s3 all `None→same-rel` — never a fabricated root-strip), and `verify_present_under_dest` gains the s3 arm (`stat` + whole-object hash at `<prefix>/<norm>` vs the file row's size + stored hash, same `VerifyError` classes). The request-time and job-time paths both verify through the store (422/zero-writes on unverifiable, zero-copy transfer when the bytes pre-exist — the live test asserts put counters of 0). |
+| Fingerprint dedup | `lgl_scanner::fingerprint_hash` is now the single exported fingerprint construction (`fingerprint()` refactored onto it; `scan_s3.rs`'s duplicate deleted in favor of the import), shared by the scanner's ranged probes, the s3 write-path verify (head/tail captured during the re-hash GET), and local stages — stored rows are byte-compatible across backends (the move-then-scan test asserts a converging scan: `added=0 updated=0`). |
+| Unregister (existing rule, stated) | `DELETE /collections/{name}` stays SQL-only for every backend: it runs `Db::delete_collection` (pure SQL + cascades) and never touches objects — the live pass unregisters `s3-live` (204) and both bucket objects survive. A stored rule, now also stated for s3 in the register docs; no code path in this slice deletes objects on unregister, and no code path deletes objects at all except post-commit source deletes and OUR partial cleanup. |
+| Race window + multipart (stated, not hidden) | The plain-put fallback's no-clobber is exact against every pre-existing object, but a write landing inside the exact stat→put window can clobber (the reason conditional writes exist); conditional mode closes the window entirely (loser = 412 → re-hash rule). Multipart PUT is not built: the server's 500 MiB upload cap is far below S3's 5 GiB single-PUT limit, so one streamed PUT (SDK `ByteStream::from_body_1_x`, pump-bounded memory) serves every legal object. |
+| Tests | `s3_tests.rs` +4 (trait-level probe both ways + `put_if_absent` semantics incl. probe-object cleanup). `s3_write_tests.rs` (15, all `#[cfg(feature = "s3")]`) against a counting fake injected through both the `AppState` factory (HTTP) and the `ServerHandler` factory (jobs): upload→s3 commit + byte-parity, dedupe-by-hash (no rewrite), post-crash retry keeps the pre-landed object (no rewrite), put/verify failures → 500 with no row + no object + probe/put counters per mode + cleanup, move local→s3 + scan-converge, s3→local (source gone from the bucket), s3→s3, failed PUT leaves source untouched + dest clean, different-bytes dest never overwritten, retry idempotency (second copy writes nothing, one row), transfer both directions + unverifiable request 422. Fixtures reuse `test_build`/`test_library`/`test_support`; the fake's conditional flag steers both probe arms. |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` clean;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean
+  (default AND `--all-features`);
+  `cargo test --workspace` **521 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 11, collfs 15, core 2,
+  embed 8, formats 47, jobs 4, s3 16, scanner 48,
+  server 301, storage 50);
+  `cargo test --workspace --all-features` **558 passed, 0 failed**
+  (s3 16 = 12 + 4 probe tests; scanner 64 = 48 + 16 Slice-4;
+  server 322 = 301 + 6 Slice-3 + 15 Slice-5 new).
+  `cargo deny check` → `advisories ok, bans ok, licenses ok,
+  sources ok` exit 0. No `Cargo.lock` / `Cargo.toml` change —
+  no new dependency (one trait method + modules only).
+- Positive control (real red/green, written first against
+  pre-change seams): the three new write tests against the
+  untouched Slice-4 tree → **3 failed** (`400 invalid_input: no
+  writable managed collection for upload`; move local→s3 job
+  `dead: destination is not a local collection`; move s3→local
+  `422 not_editable`) → after implementation **15 passed**.
+  The moved-then-scanned fingerprint (local write → s3 verify
+  capture → `Completed added=0 updated=0`) is the byte-parity
+  proof for the unified fingerprint construction.
+- Live SeaweedFS pass (digest-pinned
+  `chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef`
+  — re-verified at pull, identical to ADR-0004; run shape
+  `server -s3 -dir /data -volume.max=100`, port 18333;
+  server `lgl-server --features s3` on 127.0.0.1:18094,
+  `[s3] region us-east-1, endpoint http://127.0.0.1:18333,
+  force_path_style true`, creds `test`/`test` via env,
+  `uploads_collection = s3-live`, admin `alice`):
+  ```
+  POST /api/v1/uploads (alice) → 201 {"book_uuid":"01a2ae3f-3251…","file_id":1,"deduplicated":false}
+  re-upload same bytes → 201 {"book_uuid":"01a2ae3f-3251…","file_id":1,"deduplicated":true}
+  boto3: books/main/novel.epub 1917 bytes; cmp == upload bytes  (BOTO3_STORED_BYTES_IDENTICAL)
+  GET .../books/<uuid>/files/1/download → 200; cmp == upload bytes  (API_DOWNLOAD_BYTES_IDENTICAL)
+  scan src-local (CLI): Completed gen=1 added=1
+  POST /api/v1/books/move {"mode":"physical","dest_collection":"s3-live"} → 202 {"job_id":1,"state":"queued"}
+  GET /api/v1/admin/jobs/1 → {"id":1,"kind":"move_files","state":"done",…,"summary":"move physical -> s3-live (1 book(s))"}
+  src/sub/ empty (source gone); boto3: books/main/sub/move.epub 1917
+  GET .../books/<uuid2>/files/2/download → 200; cmp == move.epub bytes (MOVED_API_DOWNLOAD_BYTES_IDENTICAL)
+  DELETE /api/v1/collections/s3-live → 204; boto3 still lists
+  ['books/main/novel.epub', 'books/main/sub/move.epub']  (unregister is SQL-only)
+  server log: "s3 conditional write probe supported=true"   (first write, SeaweedFS honors If-None-Match: *)
+  ```
+  Probe outcome recorded, not hardcoded: this deployment
+  measured `true`; the same binary against a header-ignoring
+  backend would log `supported=false` and use stat + hash
+  (the fake's two-way tests pin both paths).
+- File-size note: `s3_write.rs` (796 lines), `s3_write_tests.rs`
+  (1,033 lines) and the touched `physical.rs` (879, +~200
+  dispatch/cfg arms around the untouched sync local staging)
+  are each one cohesive area (the write protocol + bounded
+  sync/async bridges + four-direction dispatcher and stage
+  entry points respectively; tests are the s3 write matrix) —
+  kept whole per the no-splinters rule; `upload_import.rs`
+  (613, +~100 for the s3 import arm) shares dedupe/commit code
+  across backends and is not forked for that reason.
+- `DESIGN.md` skipped: no user-visible surface — no new route,
+  status code, or header; uploads/moves answer the same shapes
+  (201/deduplicated, 202 jobs, the same problem bodies); the
+  probe decision is observable only via a sanitized log line +
+  this report. Docs/STATUS + report carry the contract.

@@ -29,6 +29,13 @@ pub enum ObjectStoreError {
     /// is pointless. Sanitized token, same shape as `Transient`.
     #[error("permanent object-store error: {0}")]
     Permanent(String),
+    /// A conditional `put_if_absent` lost its race: the key already
+    /// exists (HTTP 412 `PreconditionFailed`). This is a protocol
+    /// outcome, not a transport failure — the caller re-stats and
+    /// hash-compares like the head-then-put fallback. Carries no
+    /// message (like `NotFound`): the key/bucket never reach logs.
+    #[error("object already exists (precondition failed)")]
+    PreconditionFailed,
     /// Unclassified failure (SDK construction / unparseable response).
     /// Sanitized token, same shape as `Transient`.
     #[error("object-store error: {0}")]
