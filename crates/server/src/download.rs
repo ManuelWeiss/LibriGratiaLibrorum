@@ -91,22 +91,111 @@ pub(crate) fn spawn_fd_stream(
     crate::channel_stream::ChannelStream { rx }
 }
 
-/// One visible `book_files` row opened descriptor-relative to its
-/// collection root, with the sniff head read from the same fd and the
-/// fd rewound for streaming. The single open is the security
-/// invariant for both download and content (plan §11): the path is
-/// never re-resolved, and the stream serves the opened snapshot.
-/// `log` names the caller in warn logs only (no uuid/path/secret).
+/// Bytes source for one visible file row, dispatched on the
+/// collection backend (Slice 3, ADR-0004 D1/D2):
+/// - `Local`: the single fd opened descriptor-relative to the
+///   collection root, with the sniff head read from the same fd and
+///   the fd rewound for streaming. The single open is the security
+///   invariant for both download and content (plan §11): the path is
+///   never re-resolved, and the stream serves the opened snapshot.
+/// - `S3` (feature `s3` only): the store handle plus the addressed
+///   object (`bucket`, `key`, and the `version_id` pinned by the
+///   `stat` at open when the store reports one). No bytes are fetched
+///   at open; the handler makes exactly one ranged `get_range` for
+///   the body (see [`s3_body_stream`]) and peeks its head for MIME
+///   sniffing. On an unversioned bucket there is nothing to pin and
+///   the single GET itself is the point-in-time read.
+pub(crate) enum OpenedBody {
+    Local {
+        opened: lgl_collfs::OpenedFile,
+        head: Vec<u8>,
+    },
+    #[cfg(feature = "s3")]
+    S3 {
+        store: std::sync::Arc<dyn lgl_s3::ObjectStore>,
+        bucket: String,
+        key: String,
+        version_id: Option<String>,
+    },
+}
+
 pub(crate) struct OpenedVisibleFile {
-    pub(crate) opened: lgl_collfs::OpenedFile,
+    pub(crate) body: OpenedBody,
     pub(crate) total: u64,
-    pub(crate) head: Vec<u8>,
+    /// Book row id (warn-log identity only; never bucket/key).
+    pub(crate) book_id: i64,
     /// Stored raw relative path (download's server-derived filename
     /// only; content never exposes it).
     pub(crate) rel_path_raw: String,
 }
 
+#[cfg(feature = "s3")]
+pub(crate) async fn s3_get_range(
+    store: &dyn lgl_s3::ObjectStore,
+    bucket: &str,
+    key: &str,
+    range: lgl_s3::ByteRange,
+    version_id: Option<&str>,
+    book_id: i64,
+    log: &'static str,
+) -> Result<lgl_s3::ObjectStream, Response> {
+    store
+        .get_range(bucket, key, range, version_id)
+        .await
+        .map_err(|e| crate::object_store::map_store_error(e, book_id, log))
+}
+
+/// One body stream for an s3 file: the single forwarded `get_range`
+/// for `range`, with its head buffered for MIME sniffing (the head
+/// is the first bytes of this same stream, never a second fetch).
+/// Returns `(sniff head, head-prefixed stream)`.
+#[cfg(feature = "s3")]
+pub(crate) async fn s3_body_stream(
+    store: &dyn lgl_s3::ObjectStore,
+    bucket: &str,
+    key: &str,
+    range: lgl_s3::ByteRange,
+    version_id: Option<&str>,
+    book_id: i64,
+    log: &'static str,
+) -> Result<(Vec<u8>, crate::object_store::HeadPrefixedStream), Response> {
+    let stream = s3_get_range(store, bucket, key, range, version_id, book_id, log).await?;
+    crate::object_store::peek_stream_head(stream, 4096, book_id, log).await
+}
+
+/// MIME head probe for a non-zero content range: the local path
+/// sniffs from the file head (offset 0) before seeking, so an s3
+/// range body starting past 0 needs the same head. This is a small
+/// head GET only — the body itself stays the one forwarded range.
+#[cfg(feature = "s3")]
+pub(crate) async fn s3_head_probe(
+    store: &dyn lgl_s3::ObjectStore,
+    bucket: &str,
+    key: &str,
+    version_id: Option<&str>,
+    total: u64,
+    book_id: i64,
+    log: &'static str,
+) -> Result<Vec<u8>, Response> {
+    let end = total.saturating_sub(1).min(4095);
+    let stream = s3_get_range(
+        store,
+        bucket,
+        key,
+        lgl_s3::ByteRange::Inclusive { start: 0, end },
+        version_id,
+        book_id,
+        log,
+    )
+    .await?;
+    let (head, _prefixed) =
+        crate::object_store::peek_stream_head(stream, 4096, book_id, log).await?;
+    Ok(head)
+}
+
 pub(crate) async fn open_visible_book_file(
+    // `_state` only when the s3 feature is off (no store to resolve).
+    _state: &AppState,
     db: &lgl_storage::Db,
     user_id: i64,
     is_admin: bool,
@@ -126,9 +215,63 @@ pub(crate) async fn open_visible_book_file(
             return Err(internal_error());
         }
     };
-    // S3 collections have no local root (Slice 3 serves them);
-    // an s3 file row is authorized but unavailable, never a
-    // filesystem open on a NULL root.
+    // Dispatch on the collection backend. The authz/404 gate above
+    // is shared and runs BEFORE any store call (invisible s3 rows
+    // answer the identical 404 with zero store operations).
+    if row.backend == "s3" {
+        #[cfg(feature = "s3")]
+        {
+            let (Some(bucket), Some(prefix)) = (row.s3_bucket.as_deref(), row.s3_prefix.as_deref())
+            else {
+                tracing::warn!(book_id = row.book_id, "{}", log);
+                return Err(file_unavailable());
+            };
+            let store = match _state
+                .object_store_for(row.s3_region.as_deref(), row.s3_endpoint.as_deref())
+                .await
+            {
+                Ok(store) => store,
+                Err(e) => {
+                    tracing::warn!(error = %e, book_id = row.book_id, "{}", log);
+                    return Err(file_unavailable());
+                }
+            };
+            let key = crate::object_store::s3_key(prefix, &row.rel_path_norm);
+            // Stat at open: total for Content-Length / 416, plus the
+            // version pin for the body GET (when the bucket reports
+            // one). `NotFound` here is the identical 404 (the DB
+            // says present but the store has no such object — the
+            // same answer an invisible row gives).
+            let meta = match store.stat(bucket, &key).await {
+                Ok(meta) => meta,
+                Err(e) => {
+                    return Err(crate::object_store::map_store_error(e, row.book_id, log));
+                }
+            };
+            return Ok(OpenedVisibleFile {
+                body: OpenedBody::S3 {
+                    store,
+                    bucket: bucket.to_string(),
+                    key,
+                    version_id: meta.version_id,
+                },
+                total: meta.size,
+                book_id: row.book_id,
+                rel_path_raw: row.rel_path_raw,
+            });
+        }
+        #[cfg(not(feature = "s3"))]
+        {
+            // Feature off: the Slice 1 fail-closed placeholder is
+            // preserved byte-for-byte (no store exists to call).
+            tracing::warn!(book_id = row.book_id, "{}", log);
+            return Err(file_unavailable());
+        }
+    }
+    if row.backend != "local" {
+        tracing::warn!(book_id = row.book_id, "{}", log);
+        return Err(file_unavailable());
+    }
     let Some(root_path) = row.root_path.as_deref() else {
         tracing::warn!(book_id = row.book_id, "{}", log);
         return Err(file_unavailable());
@@ -177,9 +320,9 @@ pub(crate) async fn open_visible_book_file(
         }
     }
     Ok(OpenedVisibleFile {
-        opened,
+        body: OpenedBody::Local { opened, head },
         total,
-        head,
+        book_id: row.book_id,
         rel_path_raw: row.rel_path_raw,
     })
 }
@@ -213,6 +356,7 @@ pub(crate) async fn download_book_file(
         Err(resp) => return resp,
     };
     let opened_file = match open_visible_book_file(
+        &state,
         db,
         ctx.user_id,
         ctx.is_admin(),
@@ -226,30 +370,70 @@ pub(crate) async fn download_book_file(
         Err(resp) => return resp,
     };
     let OpenedVisibleFile {
-        opened,
+        body,
         total,
-        head,
+        book_id: _book_id,
         rel_path_raw,
     } = opened_file;
-    let mime = sniff_download_mime(&head);
     let disposition = format!(
         "attachment; filename=\"{}\"",
         download_filename(&rel_path_raw)
     );
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&disposition).expect("filename is ASCII-sanitized"),
-    );
-    headers.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from_str(&total.to_string()).expect("content-length is numeric"),
-    );
-    (
-        StatusCode::OK,
-        headers,
-        Body::from_stream(spawn_fd_stream(opened, total)),
-    )
-        .into_response()
+    match body {
+        OpenedBody::Local { opened, head } => {
+            let mime = sniff_download_mime(&head);
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+            headers.insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_str(&disposition).expect("filename is ASCII-sanitized"),
+            );
+            headers.insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&total.to_string()).expect("content-length is numeric"),
+            );
+            (
+                StatusCode::OK,
+                headers,
+                Body::from_stream(spawn_fd_stream(opened, total)),
+            )
+                .into_response()
+        }
+        #[cfg(feature = "s3")]
+        OpenedBody::S3 {
+            store,
+            bucket,
+            key,
+            version_id,
+        } => {
+            // One whole-object GET (download never honours Range),
+            // head peeked from that same stream for sniffing.
+            let (head, stream) = match s3_body_stream(
+                store.as_ref(),
+                &bucket,
+                &key,
+                lgl_s3::ByteRange::Whole,
+                version_id.as_deref(),
+                _book_id,
+                "download s3 get failed",
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let mime = sniff_download_mime(&head);
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+            headers.insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_str(&disposition).expect("filename is ASCII-sanitized"),
+            );
+            headers.insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&total.to_string()).expect("content-length is numeric"),
+            );
+            (StatusCode::OK, headers, Body::from_stream(stream)).into_response()
+        }
+    }
 }

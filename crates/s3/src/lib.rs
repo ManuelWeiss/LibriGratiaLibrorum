@@ -29,7 +29,7 @@ mod fake;
 #[cfg(test)]
 mod s3_tests;
 
-pub use client::{CollectionOverrides, S3ObjectStore, StoreConfig};
+pub use client::{CollectionOverrides, S3ObjectStore, StoreConfig, resolve_credentials};
 pub use error::ObjectStoreError;
 pub use fake::FakeObjectStore;
 
@@ -144,11 +144,22 @@ pub trait ObjectStore: Send + Sync {
     /// A byte stream of `range` over one object. Missing object is
     /// `NotFound`; an unsatisfiable range is `Permanent`. The stream
     /// itself yields `Transient` when a connection dies mid-read.
+    ///
+    /// `version_id = Some(v)` pins the read to that version (the
+    /// snapshot rule for Slice 3: pin the `version_id` reported by
+    /// [`stat`](Self::stat) at open, so bytes served are the
+    /// point-in-time bytes even if the object is overwritten between
+    /// `stat` and this call). `None` reads the current version — on
+    /// an unversioned bucket that is the only read there is (a single
+    /// GET is the point-in-time read; there is no fd snapshot to
+    /// approximate). A pinned read of an unknown version is
+    /// `NotFound` (S3's `NoSuchVersion` is a 404-class answer).
     async fn get_range(
         &self,
         bucket: &str,
         key: &str,
         range: ByteRange,
+        version_id: Option<&str>,
     ) -> Result<ObjectStream, ObjectStoreError>;
 
     /// Upload `body` as one object, expecting exactly

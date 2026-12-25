@@ -133,6 +133,36 @@ impl S3ObjectStore {
     }
 }
 
+/// Resolve the standard AWS credential chain exactly as
+/// [`S3ObjectStore::from_config`] loads it (`aws_config::load_defaults`,
+/// behavior-version-latest), and verify it yields credentials.
+///
+/// This is the Slice 3 D4 startup check: storage is not optional, so
+/// when an s3 collection exists the server must refuse to start if no
+/// chain (env / shared files / IMDS / ECS / ...) resolves. Checking
+/// env vars alone would false-positive on file/IMDS credentials, so
+/// the check goes through the chain provider itself — which means it
+/// may reach IMDS and is deliberately NOT called from `--check-config`
+/// (which stays I/O-free, shape only).
+///
+/// The error carries no credential material and no provider detail:
+/// only the sanitized `Other` token. Never log a returned credential.
+pub async fn resolve_credentials() -> Result<(), ObjectStoreError> {
+    use aws_credential_types::provider::ProvideCredentials as _;
+    let sdk_config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+    let Some(provider) = sdk_config.credentials_provider() else {
+        return Err(ObjectStoreError::Other(
+            "credentials: no credentials in chain".to_string(),
+        ));
+    };
+    match provider.provide_credentials().await {
+        Ok(_) => Ok(()),
+        Err(_) => Err(ObjectStoreError::Other(
+            "credentials: chain did not resolve".to_string(),
+        )),
+    }
+}
+
 #[async_trait::async_trait]
 impl ObjectStore for S3ObjectStore {
     async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectMeta>, ObjectStoreError> {
@@ -205,8 +235,12 @@ impl ObjectStore for S3ObjectStore {
         bucket: &str,
         key: &str,
         range: ByteRange,
+        version_id: Option<&str>,
     ) -> Result<ObjectStream, ObjectStoreError> {
         let mut req = self.client.get_object().bucket(bucket).key(key);
+        if let Some(v) = version_id {
+            req = req.version_id(v);
+        }
         if let Some(header) = range.range_header() {
             req = req.range(header);
         }

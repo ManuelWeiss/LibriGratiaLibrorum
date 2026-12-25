@@ -63,6 +63,10 @@ http-body = "1"
 # chain (D4); behavior-version-latest per ADR.
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-s3 = { version = "1", features = ["behavior-version-latest"] }
+# Direct edge (already transitive via aws-config/aws-sdk-s3) so the
+# credential-chain resolution check (Slice 3 D4 startup) can call
+# `ProvideCredentials::provide_credentials` on the loaded chain.
+aws-credential-types = "1"
 rust-embed = "8"
 rustls = "0.23"
 tokio-rustls = "0.26"

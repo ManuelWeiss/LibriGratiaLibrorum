@@ -41,6 +41,11 @@ lgl-scanner.workspace = true
 lgl-jobs.workspace = true
 lgl-embed.workspace = true
 lgl-s3 = { workspace = true, optional = true }
+# Direct edges for the s3 read path (Slice 3): `bytes` for store
+# stream chunks, `async-trait` for the test counting wrapper's
+# `ObjectStore` impl. Both already in the lockfile transitively.
+bytes.workspace = true
+async-trait.workspace = true
 futures-core.workspace = true
 base64.workspace = true
 time.workspace = true
