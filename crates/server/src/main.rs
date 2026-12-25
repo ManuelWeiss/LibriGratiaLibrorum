@@ -355,11 +355,16 @@ async fn main() -> anyhow::Result<()> {
     // so in-process test fixtures never run a claim loop against
     // their scratch DB. No graceful-shutdown wiring (see
     // `crate::worker`): the task runs until process exit.
+    #[cfg(feature = "s3")]
+    let factory_arg = state.object_store_factory.clone();
+    #[cfg(not(feature = "s3"))]
+    let factory_arg = ();
     let _worker = worker::spawn_worker(
         db.clone(),
         cfg.data_dir.clone(),
         cfg.outbox_retention_days,
         embedder.clone(),
+        factory_arg,
     );
     // Watched import folder (optional, off by default). Spawned
     // only here at real startup, like the worker — test fixtures

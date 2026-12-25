@@ -147,12 +147,30 @@ pub(crate) async fn trigger_scan(
             );
         }
     }
-    let opts = lgl_scanner::ScanOptions {
+    #[allow(unused_mut)]
+    let mut opts = lgl_scanner::ScanOptions {
         deep: false,
         cache_dir: state.data_dir.join("cache"),
         embedder: state.embedder.clone(),
         ..Default::default()
     };
+    // S3 scan store (feature only): resolve through the same
+    // factory the read path uses (per-collection overrides win).
+    // Construction cannot fail today (credentials are lazy), but
+    // a failure is a server error, never a scan with no store.
+    #[cfg(feature = "s3")]
+    if coll.backend == "s3" {
+        match state
+            .object_store_for(coll.s3_region.as_deref(), coll.s3_endpoint.as_deref())
+            .await
+        {
+            Ok(store) => opts.s3_store = Some(store),
+            Err(e) => {
+                tracing::warn!(error = %e, "scan store resolution failed");
+                return internal_error();
+            }
+        }
+    }
     let rep = match lgl_scanner::scan_collection(&db, &name, &opts).await {
         Ok(rep) => rep,
         Err(lgl_scanner::ScanError::LockHeld(msg)) => {

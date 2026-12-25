@@ -42,6 +42,20 @@ pub(crate) struct Candidate {
     pub(crate) norm: String,
     pub(crate) size: u64,
     pub(crate) mtime_ns: i128,
+    /// S3 only: the full object key (`<prefix>/<raw>`); `None` locally.
+    /// Bytes are always fetched via this key (never by re-joining
+    /// `raw` into a path outside the prefix).
+    #[cfg(feature = "s3")]
+    pub(crate) s3_key: Option<String>,
+    /// S3 only: the `version_id` from `stat` (list entries never
+    /// carry one). Pins every GET in this scan; never stored and
+    /// never treated as a hash. `None` locally and on unversioned
+    /// buckets. ETag is deliberately NOT carried: it is never a
+    /// content hash (multipart ETags are `"<hash>-<count>"`), the
+    /// content fingerprint is the authority, and no code needs it
+    /// beyond the `version_id` pin.
+    #[cfg(feature = "s3")]
+    pub(crate) s3_version_id: Option<String>,
 }
 
 pub(crate) struct ParsedFile {

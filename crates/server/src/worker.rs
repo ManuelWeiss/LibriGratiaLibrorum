@@ -48,6 +48,32 @@ pub(crate) fn prune_due(last_run: Option<Instant>, now: Instant) -> bool {
     }
 }
 
+/// Factory argument for [`ServerHandler`] (ADR-0004, Slice 4):
+/// the `Arc` when the `s3` feature is on, `()` when off, so
+/// [`spawn_worker`] keeps one signature across feature states.
+#[cfg(feature = "s3")]
+pub(crate) type WorkerFactory = std::sync::Arc<crate::object_store::ObjectStoreFactory>;
+/// Factory argument for [`ServerHandler`] (feature-off form).
+#[cfg(not(feature = "s3"))]
+pub(crate) type WorkerFactory = ();
+
+/// Test-only factory for `ServerHandler` fixtures (feature on:
+/// default-config factory; feature off: the `()` form).
+#[cfg(test)]
+#[allow(clippy::unused_unit)]
+pub(crate) fn test_factory() -> WorkerFactory {
+    #[cfg(feature = "s3")]
+    {
+        std::sync::Arc::new(crate::object_store::ObjectStoreFactory::new(
+            lgl_s3::StoreConfig::default(),
+        ))
+    }
+    #[cfg(not(feature = "s3"))]
+    {
+        ()
+    }
+}
+
 /// Server-side job handler. Handles exactly the two kinds the CLI
 /// worker handles; anything else is a permanent error (never a
 /// retry loop on a kind this worker can never do).
@@ -58,6 +84,10 @@ pub(crate) struct ServerHandler {
     /// Local embedding provider for scan hooks (Phase B); `None` when
     /// embeddings are disabled (Phase A behaviour).
     pub(crate) embedder: Option<std::sync::Arc<dyn lgl_embed::EmbeddingProvider>>,
+    /// Object-store factory for s3 scans (feature only).
+    /// Feature-off the field is never read (reads are cfg'd).
+    #[allow(dead_code)]
+    pub(crate) object_store_factory: WorkerFactory,
 }
 
 impl JobHandler for ServerHandler {
@@ -73,7 +103,8 @@ impl JobHandler for ServerHandler {
                     .to_string();
                 let deep = v.get("deep").and_then(|d| d.as_bool()).unwrap_or(false);
                 let progress_collection = collection.clone();
-                let opts = lgl_scanner::ScanOptions {
+                #[allow(unused_mut)]
+                let mut opts = lgl_scanner::ScanOptions {
                     deep,
                     cache_dir: self.data_dir.join("cache"),
                     embedder: self.embedder.clone(),
@@ -93,6 +124,21 @@ impl JobHandler for ServerHandler {
                     })),
                     ..Default::default()
                 };
+                // S3 scan store (feature only): queued scans get
+                // the same factory-resolved store as inline scans
+                // and the CLI worker. Unknown collections keep
+                // their scan error path below.
+                #[cfg(feature = "s3")]
+                if let Ok(coll) = self.db.get_collection_by_name(&collection).await
+                    && coll.backend == "s3"
+                {
+                    let store = self
+                        .object_store_factory
+                        .store_for(coll.s3_region.as_deref(), coll.s3_endpoint.as_deref())
+                        .await
+                        .map_err(|e| HandlerError::retry(format!("scan store: {e}")))?;
+                    opts.s3_store = Some(store);
+                }
                 let rep = lgl_scanner::scan_collection(&self.db, &collection, &opts)
                     .await
                     .map_err(|e| HandlerError::retry(e.to_string()))?;
@@ -139,6 +185,7 @@ pub(crate) fn spawn_worker(
     data_dir: PathBuf,
     outbox_retention_days: u32,
     embedder: Option<std::sync::Arc<dyn lgl_embed::EmbeddingProvider>>,
+    object_store_factory: WorkerFactory,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // Startup recovery mirrors the CLI worker (`worker_run`):
@@ -151,6 +198,7 @@ pub(crate) fn spawn_worker(
             db: db.clone(),
             data_dir,
             embedder,
+            object_store_factory,
         };
         let prune_db = db.clone();
         let worker = Worker::new(

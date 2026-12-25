@@ -75,6 +75,48 @@ pub struct StoreConfig {
     pub force_path_style: bool,
 }
 
+impl StoreConfig {
+    /// Build the defaults from the `LGL_S3_*` environment (Slice 4:
+    /// the CLI scan path has no config file, so it shares exactly the
+    /// env names the server's `AppConfig` parses — one definition,
+    /// no drift). Empty/whitespace values mean unset; the boolean
+    /// accepts `1`/`true`/`yes`/`on` case-insensitively, matching
+    /// the server config parser.
+    pub fn from_env() -> Self {
+        let region = std::env::var("LGL_S3_REGION").ok().and_then(|v| {
+            let t = v.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        let endpoint_url = std::env::var("LGL_S3_ENDPOINT_URL").ok().and_then(|v| {
+            let t = v.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        let force_path_style = std::env::var("LGL_S3_FORCE_PATH_STYLE")
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+        Self {
+            region,
+            endpoint_url,
+            force_path_style,
+        }
+    }
+}
+
+/// The object key for one collection file: `<prefix>/<rel>`.
+/// `rel` is the collection-relative `norm` path (the same value the
+/// local descriptor-relative open uses); `prefix` carries no
+/// trailing slash (validated at creation), so this join is exact.
+/// Shared by the server read path and the scanner so the two
+/// cannot drift.
+pub fn object_key(prefix: &str, rel: &str) -> String {
+    format!("{prefix}/{rel}")
+}
+
 /// Per-collection location overrides from the collection row
 /// (`CollectionRow.s3_region` / `s3_endpoint`). Any `Some` value
 /// wins over [`StoreConfig`]; `None` inherits.

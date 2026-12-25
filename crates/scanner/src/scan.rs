@@ -17,9 +17,77 @@ pub async fn scan_collection(
     opts: &ScanOptions,
 ) -> Result<ScanReport, ScanError> {
     let coll = db.get_collection_by_name(collection_name).await?;
-    // S3 collections have no local root (Slice 4's scan path is not
-    // built yet): fail closed with the same Aborted shape as a
-    // missing root, never marking anything missing.
+    // Dispatch on the collection backend. S3 has no local root:
+    // with the `s3` feature + a configured store + bucket/prefix,
+    // the S3 path runs; anything else stays fail-closed with the
+    // same Aborted shape as a missing root (never marking
+    // anything missing).
+    if coll.backend == "s3" {
+        #[cfg(feature = "s3")]
+        {
+            let (Some(bucket), Some(prefix)) =
+                (coll.s3_bucket.as_deref(), coll.s3_prefix.as_deref())
+            else {
+                return Ok(ScanReport {
+                    collection: coll.name,
+                    outcome: ScanOutcome::Aborted,
+                    generation: 0,
+                    warnings: vec![
+                        "s3 collection missing bucket/prefix; nothing marked missing".to_string(),
+                    ],
+                    ..Default::default()
+                });
+            };
+            let Some(store) = opts.s3_store.as_deref() else {
+                return Ok(ScanReport {
+                    collection: coll.name,
+                    outcome: ScanOutcome::Aborted,
+                    generation: 0,
+                    warnings: vec![
+                        "s3 collection cannot be scanned without an object store; nothing marked missing"
+                            .to_string(),
+                    ],
+                    ..Default::default()
+                });
+            };
+            let generation = match db.claim_scan(coll.id).await {
+                Err(StorageError::Conflict(msg)) => return Err(ScanError::LockHeld(msg)),
+                r => r?,
+            };
+            let rep =
+                crate::scan_s3::run_scan_s3(db, &coll, store, bucket, prefix, opts, generation)
+                    .await;
+            return match rep {
+                Ok(mut rep) => {
+                    if !(rep.outcome.may_mark_missing() || rep.warnings.is_empty()) {
+                        rep.outcome = ScanOutcome::CompletedWithWarnings;
+                    }
+                    cap_scan_warnings(&mut rep);
+                    db.release_scan(coll.id, rep.outcome.as_str()).await?;
+                    Ok(rep)
+                }
+                Err(e) => {
+                    db.release_scan(coll.id, ScanOutcome::Failed.as_str())
+                        .await
+                        .ok();
+                    Err(e)
+                }
+            };
+        }
+        #[cfg(not(feature = "s3"))]
+        {
+            return Ok(ScanReport {
+                collection: coll.name,
+                outcome: ScanOutcome::Aborted,
+                generation: 0,
+                warnings: vec![
+                    "s3 collection cannot be scanned locally (backend s3); nothing marked missing"
+                        .to_string(),
+                ],
+                ..Default::default()
+            });
+        }
+    }
     let Some(root_path) = coll.root_path.as_deref() else {
         return Ok(ScanReport {
             collection: coll.name,
@@ -77,7 +145,7 @@ pub(crate) struct ExistingMaps {
 
 /// Invoke the progress callback if one is configured; `None` is a no-op
 /// so the callback-less path is behaviourally identical to before.
-fn emit_progress(opts: &ScanOptions, progress: ScanProgress) {
+pub(crate) fn emit_progress(opts: &ScanOptions, progress: ScanProgress) {
     if let Some(cb) = &opts.progress {
         cb(progress);
     }

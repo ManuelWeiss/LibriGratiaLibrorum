@@ -4279,3 +4279,94 @@ unchanged: `open_visible_book_file` keeps the Slice 1 fail-closed
 - `DESIGN.md` skipped: no visual tokens and no wire change — the
   same JSON endpoints, status codes, and headers as local
   (verified byte/curl-parity above).
+
+## S3 storage Slice 4: scanner for s3 collections (`opencode/s3-scan`)
+
+`lgl scan` now indexes an s3 collection's bucket prefix with the
+same DB outcomes as a local scan (added/updated/moved/restored/
+missing), via list-based discovery plus the unchanged parse/commit
+pipeline. The default (feature-off) build is byte-identical in
+behaviour: `scan_collection` keeps the Slice 1 `Aborted` for s3
+rows and the full default suite is green.
+
+| Surface | Behaviour |
+|---|---|
+| Feature graph (D6) | `lgl-scanner` gains `s3 = ["dep:lgl-s3"]`; `lgl-cli` and `lgl-server` `s3` features enable it (`"lgl-scanner/s3"`). Default `cargo tree -e no-dev -p lgl-cli` has 0 `aws-sdk-s3`/`h2` lines; `--features s3` has the full aws/smithy tree (one `aws-sdk-s3 1.167.0`, `aws-config`, `lgl-s3`). |
+| Discovery (`discover_s3.rs`) | `ObjectStore::list(bucket, prefix)` (all pages) → prefix-strip to collection-relative paths → same depth/control/ignore/extension/unicode-collision rules and warning shapes as `discover.rs` → one `stat` per key for fresh size, `last_modified` → `mtime_ns` (second precision), and `version_id` pin. Keys failing `check_components` (`..`/empty/absolute/NUL) log + skip without echoing the raw key (no log injection) and are never joined into a path; bytes are fetched only via the full listed key. ANY `list` error (pagination/transport/missing bucket) sets `walk_ok = false` so missing-marking is blocked, exactly the local rule; a missing bucket is a whole-scan failure, never "everything is missing". Per-key `stat` failures record `stat_failed` (that file never marked missing, rest proceeds) like the local rescue last resort. |
+| Change detection | Content fingerprint (`size` + first/last 64 KB `blake3`, same `Hasher` sequence and `"{size:x}:{hex}"` format as `fingerprint.rs`) is the authority, unchanged. The ported quick-path is the same `size`/`mtime_ns` compare; because second-precision `LastModified` cannot prove "unchanged" (a same-second same-size re-PUT shares both), S3 additionally verifies the ranged fingerprint before touching. Version/etag changes therefore always trigger a fingerprint; the fingerprint decides (identical bytes re-PUT = touch, new bytes = updated). ETag is never a hash and is not even carried in `Candidate` (only `s3_key` + `s3_version_id` pins, never stored). Stored `mtime_ns` is second-precision nanos (fake and live SeaweedFS tests assert `% 1e9 == 0`), so unchanged objects verify without mtime drift. `deep` skips the probe, byte-parity with local. |
+| Async bytes (`scan_s3.rs`) | Direct `.await` against the store (no `block_in_place`/`block_on`). `stat` pins every GET (`version_id` from discovery), so one scan reads one snapshot; unversioned = latest GET (Slice 3 approximation, same as reads). Fingerprint = ranged head/tail GETs through one shared hash helper; parse/hash = one whole-object GET buffered to `Vec`, then `Cursor` (exact `Read + Seek` parity for `Handler::extract_metadata/cover`) and `blake3` over the same bytes. Size mismatch between `stat` and streamed bytes warns and retries next scan (never stores a torn hash). Full-text indexing runs over the store (`index_collection_s3`, same progress/warning shapes, file-id-only warnings). |
+| Store construction + D4 (factored, no drift) | `lgl-s3::StoreConfig::from_env()` owns the `LGL_S3_REGION`/`LGL_S3_ENDPOINT_URL`/`LGL_S3_FORCE_PATH_STYLE` names/parsing (CLI has no config file); `lgl-s3::object_key(prefix, rel)` is the single `<prefix>/<rel>` join (server `s3_key` delegates to it). CLI `s3_store_for` = D4 `resolve_credentials` fail-closed (same message as server startup) + `StoreConfig::from_env()` + row `CollectionOverrides` → `S3ObjectStore::from_config` — the exact construction the server factory performs. Server inline scan and queued worker scans resolve through the same `AppState` factory; unknown collections keep the existing not-found path. |
+| Server wiring | `trigger_scan` (inline) and `ServerHandler` (queued `scan_collection`) set `ScanOptions.s3_store` from the factory when `backend = "s3"` (store errors → 500/retry, never a storeless scan). Worker `spawn_worker` takes `WorkerFactory` (`Arc` when on, `()` when off) so its signature is stable; test fixtures use `test_factory()`. |
+| Watch stays local-only | Directory watchers need a real fs; no polling was built (decision 5). `Watcher::run` still bails for s3 (`s3 collection cannot be watched locally (backend s3)`). `lgl index` skips s3 collections (`warning: s3 collection … skipped (no local files)`, exit 0) — the Slice 1 behavior, verified live below. |
+| Tests | `scan_s3_tests.rs` (16, all `#[cfg(feature = "s3")]`) against `FakeObjectStore`: added/converge (unversioned, second-precision mtime), versioned + unversioned same-size updates, moved-by-hash, missing + restored, enumeration-error blocks missing, missing bucket, empty bucket, without-store `Aborted` (Slice 1 control), unicode collision + blocks-missing parity, hostile keys (traversal/empty/control/marker/cross-prefix), stat-failure per-file scope, pagination + prefix isolation, deep refresh, ignored/unrecognized skip, `object_key` join. Fixtures reuse `sample_epub`/`test_opts`; storage/parser/commit are reused, not re-implemented. |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean
+  (default AND `--all-features`);
+  `cargo test --workspace` **517 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 11, collfs 15, core 2, embed 8,
+  formats 47, jobs 4, s3 12, scanner 48, server 301, storage 50 —
+  identical to Slice 3: s3 tests are feature-gated, no default
+  test added).
+  `cargo test --workspace --all-features` **539 passed, 0 failed**
+  (scanner 64 = 48 + 16 new, server 307 = 301 + 6 existing
+  s3-read, rest unchanged). `cargo deny check` →
+  `advisories ok, bans ok, licenses ok, sources ok` exit 0.
+- Feature-graph proof (`cargo tree -e no-dev -p lgl-cli`):
+  default = 0 `aws-sdk-s3` / 0 `h2 v` lines; `--features s3` =
+  1 `aws-sdk-s3 1.167.0` (+ `aws-config`, `h2 v0.4.21`, `lgl-s3`)
+  — default builds never link aws/smithy (D6), same method as
+  Slices 2–3.
+- Positive control (Slice 1 Aborted-path red/green pair, per
+  brief): pre-slice `scan.rs` returned `Aborted` ("cannot be
+  scanned locally… nothing marked missing") for every s3 row
+  (NULL `root_path`), so every `added = …` s3 assertion below
+  fails there. `s3_without_store_aborts` pins that shape
+  (no store → `Aborted`, zero rows); adding the store flips it
+  to `Completed` with `added = 1` — the red/green pair by
+  construction, without re-running the old tree.
+- Live CLI smoke against digest-pinned SeaweedFS
+  (`chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef`
+  — re-verified at pull, identical to ADR-0004; run shape
+  `server -s3 -dir /data -volume.max=100`, port 18333;
+  `lgl` built `--features s3`; bucket `scan-smoke` versioning
+  enabled, objects `books/main/{a,b,c}.epub` via boto3 with
+  distinct `version_id`s; collection row seeded by SQL since
+  `collection create --backend s3` is Slice 6):
+  ```
+  scan s3-main: 0/3 walk … 3/3 done
+  scan s3-main: Completed gen=1 added=3 updated=0 moved=0 restored=0 missing=0  (real 0m6.2s)
+  scan s3-main: Completed gen=2 added=0 updated=0 moved=0 restored=0 missing=0  (real 0m6.1s)
+  re-PUT books/main/a.epub (same size 1696, version_id 670b78aa… → 670b78a4…): 
+  scan s3-main: Completed gen=3 added=0 updated=1 moved=0 restored=0 missing=0  (real 0m6.1s)
+  warning: s3 collection s3-main skipped (no local files)
+  index: indexed=0 skipped=0 failed=0
+  Error: s3 collections exist but the AWS credential chain does not resolve… (exit 1, no creds)
+  ```
+  Wall-time note: ~6s per scan in this debug build is
+  dominated by SDK/credential-chain setup (env present, still
+  seconds locally), not per-file GETs (3 files, local
+  SeaweedFS). The honest S3-vs-local cost is the per-scan
+  fingerprint probe for unchanged files (one ranged probe per
+  file in `discover_s3`'s stat + probe loop), which a 3-file
+  smoke cannot distinguish from setup — no N× regression is
+  claimed or hidden; a 10k-book WAN deployment should budget
+  list + stat + probe per file per scan (see plan §2.1 cost
+  model). Live re-PUT also advanced `LastModified` seconds,
+  so the live `updated=1` does not isolate version-only
+  detection — the same-second same-size case is the fake
+  `s3_updated_same_size_via_fingerprint_versioned` test.
+- File-size note: `scan_s3.rs` (720 lines), `scan_s3_tests.rs`
+  (690 lines) and `s3/src/client.rs` (480 lines) are each one
+  cohesive area (S3 scan orchestration incl. the three
+  `parse.rs` mirrors + index mirror; the fake-backed s3
+  matrix; the AWS impl + `from_env`/`object_key`) — kept
+  whole per the no-splinters rule. `discover_s3.rs` is 160
+  lines.
+- `DESIGN.md` skipped: no user-visible surface — no new HTTP
+  route, status code, or header; the CLI `scan`/`index` verbs
+  and output strings are unchanged in shape (s3 reuses the same
+  counts, only the backend dispatch is new). Docs/STATUS +
+  report carry the contract.

@@ -7,6 +7,41 @@ use lgl_storage::{Db, JobRow, SearchHit};
 use std::path::Path;
 use std::sync::Arc;
 
+/// Build the scan store for one collection (ADR-0004 D4/D6,
+/// Slice 4): for local collections this is `None`; for s3
+/// collections it resolves the AWS credential chain fail-closed
+/// (exactly like the server startup check) and builds the client
+/// from the shared [`lgl_s3::StoreConfig::from_env`] defaults +
+/// the row's `CollectionOverrides` (the same construction the
+/// server factory performs — one definition, no drift).
+/// Unknown collections return `None` so `scan_collection` keeps
+/// its existing not-found error path.
+#[cfg(feature = "s3")]
+pub(crate) async fn s3_store_for(
+    db: &Db,
+    collection: &str,
+) -> anyhow::Result<Option<Arc<dyn lgl_s3::ObjectStore>>> {
+    let Ok(coll) = db.get_collection_by_name(collection).await else {
+        return Ok(None);
+    };
+    if coll.backend != "s3" {
+        return Ok(None);
+    }
+    lgl_s3::resolve_credentials().await.map_err(|_| {
+        anyhow::anyhow!(
+            "s3 collections exist but the AWS credential chain does not resolve; \
+             configure credentials (env / shared files / IMDS) and restart"
+        )
+    })?;
+    let config = lgl_s3::StoreConfig::from_env();
+    let overrides = lgl_s3::CollectionOverrides {
+        region: coll.s3_region.clone(),
+        endpoint_url: coll.s3_endpoint.clone(),
+    };
+    let store = lgl_s3::S3ObjectStore::from_config(&config, Some(&overrides)).await?;
+    Ok(Some(Arc::new(store) as Arc<dyn lgl_s3::ObjectStore>))
+}
+
 pub(crate) async fn scan_inline(
     db: &Db,
     data_dir: &Path,
@@ -32,7 +67,8 @@ pub(crate) async fn scan_inline(
         }
     }
     let progress_collection = collection.to_string();
-    let opts = lgl_scanner::ScanOptions {
+    #[allow(unused_mut)]
+    let mut opts = lgl_scanner::ScanOptions {
         deep,
         cache_dir: data_dir.join("cache"),
         progress: Some(Arc::new(move |p: ScanProgress| {
@@ -52,6 +88,13 @@ pub(crate) async fn scan_inline(
         })),
         ..Default::default()
     };
+    // S3 scan store (feature only): fail-closed credential check
+    // + factory-identical construction before scanning, so an
+    // unreachable store can never become a silent mis-scan.
+    #[cfg(feature = "s3")]
+    if let Some(store) = s3_store_for(db, collection).await? {
+        opts.s3_store = Some(store);
+    }
     let rep = lgl_scanner::scan_collection(db, collection, &opts).await?;
     println!(
         "scan {collection}: {:?} gen={} added={} updated={} moved={} restored={} missing={}",

@@ -93,6 +93,16 @@ pub fn scan_progress_step(total: usize) -> usize {
     (total / 100).max(1)
 }
 
+/// S3 scan store (ADR-0004 D2-A, `s3` feature only): the
+/// [`lgl_s3::ObjectStore`] the S3 scan path enumerates and reads
+/// through. `None` (default) reproduces the S3-absent behaviour
+/// exactly: an s3 collection aborts (nothing marked missing).
+/// The caller builds it from config + row overrides (CLI `lgl
+/// scan` mirrors the server factory via [`lgl_s3::StoreConfig`]
+/// + [`lgl_s3::CollectionOverrides`]).
+#[cfg(feature = "s3")]
+pub type S3Store = Arc<dyn lgl_s3::ObjectStore>;
+
 #[derive(Clone)]
 pub struct ScanOptions {
     pub deep: bool,
@@ -108,12 +118,16 @@ pub struct ScanOptions {
     /// pre-progress behaviour exactly: the scanner never invokes it.
     /// `current` paths carried to the callback are relative paths only.
     pub progress: Option<Arc<dyn Fn(ScanProgress) + Send + Sync>>,
+    /// S3 scan store (`s3` feature only, see [`S3Store`]): required
+    /// for s3 collections. Local scans ignore it.
+    #[cfg(feature = "s3")]
+    pub s3_store: Option<S3Store>,
 }
 
 impl std::fmt::Debug for ScanOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ScanOptions")
-            .field("deep", &self.deep)
+        let mut d = f.debug_struct("ScanOptions");
+        d.field("deep", &self.deep)
             .field("ignore_patterns", &self.ignore_patterns)
             .field("cache_dir", &self.cache_dir)
             .field("parse_limits", &self.parse_limits)
@@ -121,8 +135,10 @@ impl std::fmt::Debug for ScanOptions {
                 "embedder",
                 &self.embedder.as_ref().map(|e| e.model_name().to_string()),
             )
-            .field("progress", &self.progress.as_ref().map(|_| "<fn>"))
-            .finish()
+            .field("progress", &self.progress.as_ref().map(|_| "<fn>"));
+        #[cfg(feature = "s3")]
+        d.field("s3_store", &self.s3_store.as_ref().map(|_| "<store>"));
+        d.finish()
     }
 }
 
@@ -142,6 +158,8 @@ impl Default for ScanOptions {
             parse_limits: ParseLimits::default(),
             embedder: None,
             progress: None,
+            #[cfg(feature = "s3")]
+            s3_store: None,
         }
     }
 }

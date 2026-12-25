@@ -29,7 +29,9 @@ mod fake;
 #[cfg(test)]
 mod s3_tests;
 
-pub use client::{CollectionOverrides, S3ObjectStore, StoreConfig, resolve_credentials};
+pub use client::{
+    CollectionOverrides, S3ObjectStore, StoreConfig, object_key, resolve_credentials,
+};
 pub use error::ObjectStoreError;
 pub use fake::FakeObjectStore;
 

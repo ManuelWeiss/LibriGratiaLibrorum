@@ -135,6 +135,10 @@ pub(crate) fn discover(
                     norm,
                     size: md.len,
                     mtime_ns: md.mtime_ns,
+                    #[cfg(feature = "s3")]
+                    s3_key: None,
+                    #[cfg(feature = "s3")]
+                    s3_version_id: None,
                 });
             }
             Err(FsError::NotFound) => continue,
@@ -172,6 +176,10 @@ pub(crate) fn discover(
                             norm: norm.clone(),
                             size: md.len,
                             mtime_ns: md.mtime_ns,
+                            #[cfg(feature = "s3")]
+                            s3_key: None,
+                            #[cfg(feature = "s3")]
+                            s3_version_id: None,
                         });
                     }
                     None => {
