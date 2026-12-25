@@ -545,7 +545,7 @@ As-built (2026-12-16, subject to STATUS.md for detail and counts):
    Fuel/memory/time limits; uninstall cleans plugin jobs/fields/KV.
 3. Tier-1 compile-time plugins explicitly documented **trusted code**.
 4. OIDC/LDAP/proxy-header auth providers; Postgres; S3/WebDAV `collfs` backends —
-   each behind the existing port interfaces, each with its own security review before merge.
+   each behind the existing port interfaces, each with its own security review before merge. (S3: see ADR-0004, docs/adr/adr-0004-s3-storage.md; WebDAV stays deferred.)
 
 ---
 
