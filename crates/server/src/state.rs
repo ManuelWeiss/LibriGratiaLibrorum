@@ -244,6 +244,13 @@ pub struct AppState {
     /// provider traffic; config exposes no knob.
     #[cfg(test)]
     pub(crate) test_provider_base: Option<String>,
+    /// S3 object-store factory (ADR-0004 D6, Slice 3; `s3` feature
+    /// only): built once at startup from `AppConfig.s3`, resolves
+    /// one client per collection location per request. Feature-off
+    /// builds have no such field and the s3 read path keeps the
+    /// Slice 1 fail-closed 503 (byte-identical behaviour).
+    #[cfg(feature = "s3")]
+    pub(crate) object_store_factory: Arc<crate::object_store::ObjectStoreFactory>,
 }
 
 impl AppState {
@@ -267,6 +274,10 @@ impl AppState {
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
             test_provider_base: None,
+            #[cfg(feature = "s3")]
+            object_store_factory: Arc::new(crate::object_store::ObjectStoreFactory::new(
+                lgl_s3::StoreConfig::default(),
+            )),
         }
     }
 
@@ -315,6 +326,10 @@ impl AppState {
             login_guard: Arc::new(LoginGuard::default_guard()),
             #[cfg(test)]
             test_provider_base: None,
+            #[cfg(feature = "s3")]
+            object_store_factory: Arc::new(crate::object_store::ObjectStoreFactory::new(
+                lgl_s3::StoreConfig::default(),
+            )),
         }
     }
 
@@ -380,6 +395,41 @@ impl AppState {
         self.max_upload_bytes = max_upload_bytes;
         self.uploads_collection = uploads_collection;
         self
+    }
+
+    /// Wire the S3 factory from `AppConfig.s3` (Slice 3): region /
+    /// endpoint / path-style defaults for per-collection clients.
+    #[cfg(feature = "s3")]
+    pub fn with_s3_config(mut self, s3: &crate::config::S3Config) -> Self {
+        self.object_store_factory = Arc::new(crate::object_store::ObjectStoreFactory::new(
+            lgl_s3::StoreConfig {
+                region: s3.region.clone(),
+                endpoint_url: s3.endpoint_url.clone(),
+                force_path_style: s3.force_path_style,
+            },
+        ));
+        self
+    }
+
+    /// Test-only store override (the counting fake): every
+    /// collection lookup returns this store regardless of overrides.
+    #[cfg(all(feature = "s3", test))]
+    pub fn with_test_object_store(mut self, store: Arc<dyn lgl_s3::ObjectStore>) -> Self {
+        let factory = crate::object_store::ObjectStoreFactory::new(lgl_s3::StoreConfig::default())
+            .with_test_store(store);
+        self.object_store_factory = Arc::new(factory);
+        self
+    }
+
+    /// The object store for one collection row's location
+    /// (`s3_region`/`s3_endpoint` win over `[s3]`).
+    #[cfg(feature = "s3")]
+    pub(crate) async fn object_store_for(
+        &self,
+        region: Option<&str>,
+        endpoint: Option<&str>,
+    ) -> Result<Arc<dyn lgl_s3::ObjectStore>, lgl_s3::ObjectStoreError> {
+        self.object_store_factory.store_for(region, endpoint).await
     }
 
     /// Override the embedding provider (search text semantic/hybrid).

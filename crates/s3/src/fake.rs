@@ -6,6 +6,11 @@
 //! - ETags and version ids are synthetic (`fake-etag-<id>`,
 //!   `v<id>` — monotonic per put) and never content-derived, so a
 //!   test cannot accidentally depend on MD5-shaped ETags;
+//! - versioned buckets keep every put's bytes under its version id
+//!   (pinned reads return old bytes; `delete` removes only the
+//!   current version, like a delete marker — history stays
+//!   readable); unversioned buckets keep no history, so a pinned
+//!   read there is `NotFound`;
 //! - `last_modified` is truncated to whole seconds (S3's real
 //!   precision, per ADR-0004);
 //! - listing is server-side snapshot under the lock, with only the
@@ -51,6 +56,9 @@ struct FakeState {
     buckets: HashSet<String>,
     versioned_buckets: HashSet<String>,
     objects: HashMap<(String, String), StoredObject>,
+    /// Version history: `(bucket, key, version_id) -> bytes`, for
+    /// pinned reads on versioned buckets only.
+    history: HashMap<(String, String, String), Vec<u8>>,
     next_id: u64,
     page_size: usize,
     failures: HashMap<&'static str, VecDeque<ObjectStoreError>>,
@@ -261,18 +269,30 @@ impl ObjectStore for FakeObjectStore {
         bucket: &str,
         key: &str,
         range: ByteRange,
+        version_id: Option<&str>,
     ) -> Result<ObjectStream, ObjectStoreError> {
         let mut state = self.state.lock().expect("fake lock poisoned");
         if let Some(err) = state.take_failure("get_range") {
             return Err(err);
         }
         state.bucket_or_err(bucket)?;
-        let obj = state
-            .objects
-            .get(&(bucket.to_string(), key.to_string()))
-            .ok_or(ObjectStoreError::NotFound)?;
-        let (start, end) = slice_for_range(&obj.data, range)?;
-        Ok(stream_of(obj.data[start..end].to_vec()))
+        // Pinned read: serve the bytes recorded under that version id.
+        // An unknown version (or any pin on an unversioned bucket,
+        // which keeps no history) is NotFound.
+        let data: Vec<u8> = match version_id {
+            Some(v) => state
+                .history
+                .get(&(bucket.to_string(), key.to_string(), v.to_string()))
+                .cloned()
+                .ok_or(ObjectStoreError::NotFound)?,
+            None => state
+                .objects
+                .get(&(bucket.to_string(), key.to_string()))
+                .map(|obj| obj.data.clone())
+                .ok_or(ObjectStoreError::NotFound)?,
+        };
+        let (start, end) = slice_for_range(&data, range)?;
+        Ok(stream_of(data[start..end].to_vec()))
     }
 
     async fn put(
@@ -311,6 +331,12 @@ impl ObjectStore for FakeObjectStore {
             .contains(bucket)
             .then(|| format!("v{id:08x}"));
         let etag = format!("\"fake-etag-{id:08x}\"");
+        if let Some(v) = version_id.as_deref() {
+            state.history.insert(
+                (bucket.to_string(), key.to_string(), v.to_string()),
+                data.clone(),
+            );
+        }
         state.objects.insert(
             (bucket.to_string(), key.to_string()),
             StoredObject {

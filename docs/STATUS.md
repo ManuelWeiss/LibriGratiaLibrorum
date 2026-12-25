@@ -4207,3 +4207,75 @@ anywhere in the `lgl-server`/`lgl-cli` trees), and
   suite incl. the SeaweedFS probe) — kept whole per the no-
   splinters rule.
 - `DESIGN.md` skipped: no user-visible surface.
+
+
+## S3 storage Slice 3: read path — download + content for s3 collections (`opencode/s3-read`)
+
+Book bytes for `backend = "s3"` collections are now served through
+the existing download/content HTTP semantics (proxy reads, D1;
+async `await`, D2), with identical authz/404, sniff, Range/416, and
+header behaviour to local. The default (feature-off) build is
+unchanged: `open_visible_book_file` keeps the Slice 1 fail-closed
+503 for s3 rows and the full default suite is green.
+
+| Surface | Behaviour |
+|---|---|
+| `lgl-s3` trait (+ version pin) | `get_range(bucket, key, range, version_id)` gains the pin: `Some(v)` reads that version, `None` reads current. The AWS impl passes `version_id` to `GetObject`; the fake keeps per-version history on versioned buckets (pinned reads return old bytes; `delete` keeps history like a delete marker; any pin on an unversioned bucket is `NotFound`). New `resolve_credentials()` loads the same `aws_config` chain as `from_config` and verifies it yields credentials — the D4 check below. New direct dependency edge `aws-credential-types` (workspace; already transitive in the lockfile — no new packages). |
+| `AppState` factory (`object_store.rs`, `s3` feature only) | Built once at startup from `AppConfig.s3` (`with_s3_config`); per request `store_for(region, endpoint)` resolves the client for the collection row (`s3_region`/`s3_endpoint` win over `[s3]`), cached per override pair. Tests inject the fake via `with_test_object_store`. Feature-off builds have no such field. |
+| Download + content dispatch (`download.rs` / `content.rs`) | `open_visible_book_file` (now takes `&AppState`) runs the shared SQL authz/404 gate FIRST, then dispatches on `backend`: `local` = the existing fd path untouched; `s3` = `stat` (total + version pin) → one forwarded `get_range` body stream. Key = `<s3_prefix>/<rel_path_norm>`. Download never honours Range (200 whole); content parses the single range against the stat total (416 before any body fetch) and forwards `Inclusive{start,end}` to the store. MIME is sniffed from the body stream's own head (peeked + replayed via `HeadPrefixedStream`, no second body fetch); a non-zero content range adds one small head probe so sniffing still comes from offset 0 exactly like local. |
+| Snapshot rule (decision 4, stated not hidden) | When `stat` reports a `version_id`, the body GET is pinned to it: bytes served are the stat-time version even if the object is overwritten between stat and GET (fake test `s3_version_pinned_read_serves_stat_version`; SeaweedFS live bucket was versioned). On unversioned buckets there is nothing to pin and the single GET itself is the point-in-time read (`s3_unversioned_read_is_point_in_time_get` serves the post-stat bytes) — better than a local fd on a mutated file (no torn read), worse than the fd snapshot (no pin). That is the documented approximation of the "opened snapshot" invariant for s3. |
+| Error mapping | Store `NotFound` → identical 404 `not_found`; `Forbidden` → identical 404 too (never a distinct exists-but-forbidden signal); `Transient`/`Permanent`/`Other` → 503 `file_unavailable` (the DB says present, so this is a server-side inconsistency, same rule as missing-on-disk). Logs carry only the sanitized `<op>: <code>` token + book id — never bucket/key/credentials (verified in the live server log). |
+| D4 startup check (decision 3) | After `Db::open` in `main.rs` (`ensure_s3_credentials`, `s3` feature only): if any s3 collection exists, `resolve_credentials()` must succeed or the server exits 1 with `s3 collections exist but the AWS credential chain does not resolve; configure credentials (env / shared files / IMDS) and restart`. The check uses the same chain the client uses (no env-only false positives; it may reach IMDS, hence it is NOT in `--check-config`). `--check-config` stays I/O-free, shape only (`config.rs` comment updated to say so). |
+| Tests | `s3_read_tests.rs` (6, all `#[cfg(feature = "s3")]`): 200 whole download + content with sniffed MIME (incl. extension-lying), single/suffix/open/oversized Range byte-parity + 416s, invisible/nonexistent/non-numeric → byte-identical 404 with **zero** store calls on a counting fake (also 401/404-outrank-416), version-pinned vs unversioned mutation probes, and every store error class mapped. `s3_tests.rs` +1 pinned-GET test. Fixtures reuse `test_support`/`test_library`/`test_build`. |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean
+  (default AND `--all-features`);
+  `cargo test --workspace` **517 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 11, collfs 15, core 2, embed 8,
+  formats 47, jobs 4, s3 12, scanner 48, server 301, storage 50 —
+  s3 +1 pinned test, server unchanged at default features).
+  `cargo test --workspace --all-features` **523 passed, 0 failed**
+  (server 307 = 301 + 6 new s3-read tests). `cargo deny check` →
+  `advisories ok, bans ok, licenses ok, sources ok` exit 0.
+- Positive control (real red/green): with the s3 dispatch
+  temporarily forced to the Slice 1 placeholder 503,
+  `cargo test -p lgl-server --features s3 s3_read` → **5 failed /
+  1 passed** (`left: 503, right: 200` on the pinned/unversioned/
+  download/range/error tests; the invisible-404 test passes both
+  ways by design — it asserts the 404 itself). Dispatch restored;
+  the same run is 6 passed.
+- Live curl pass against digest-pinned SeaweedFS
+  (`chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef`
+  — re-verified at pull, identical to ADR-0004; run shape
+  `server -s3 -dir /data -volume.max=100`, port 18333; server
+  `lgl-server --features s3` on 127.0.0.1:18093, `[s3] region
+  us-east-1, endpoint http://127.0.0.1:18333, force_path_style
+  true`, creds `test`/`test` via env, versioning enabled on the
+  bucket, object `books/main/live.epub` put via boto3 with
+  `version_id 670b7da1f7c953c9cc672bfb30bef880`, book/file rows
+  seeded by SQL since the scanner is Slice 4): login → admin
+  create `s3-live` → download `200 application/epub+zip
+  attachment; filename="live.epub" content-length: 2048`,
+  `BYTES_IDENTICAL`; content `Range: bytes=0-99` → `206
+  bytes 0-99/2048`, `RANGE_BYTES_IDENTICAL`; `Range: bytes=-50`
+  → `206 bytes 1998-2047/2048 application/epub+zip`
+  (head-probe sniffing live), `SUFFIX_BYTES_IDENTICAL`;
+  `Range: bytes=99999-` → `416 bytes */2048
+  range_not_satisfiable`; logout `204`, `/me` `401
+  unauthenticated`. D4 live: restart with creds + s3 collection
+  present → `/healthz` ok; restart without creds
+  (`AWS_EC2_METADATA_DISABLED=true`, empty HOME) → `Error: s3
+  collections exist but the AWS credential chain does not
+  resolve...` exit 1; `--check-config` in the same env →
+  `config ok` exit 0. Full outputs in the slice report
+  (`/tmp/s3-read-report.md`).
+- File-size note: `object_store.rs` (~200 lines, factory + D4
+  check + error mapping + head-prefixed stream — one cohesive
+  s3-wiring area) and `s3_read_tests.rs` (~520 lines incl. the
+  counting/mutating wrapper + fixture) are kept whole by design.
+- `DESIGN.md` skipped: no visual tokens and no wire change — the
+  same JSON endpoints, status codes, and headers as local
+  (verified byte/curl-parity above).

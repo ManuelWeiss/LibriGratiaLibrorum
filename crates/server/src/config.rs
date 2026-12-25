@@ -331,7 +331,7 @@ impl AppConfig {
                 anyhow::bail!("unknown embeddings.model: {}", self.embeddings.model);
             }
         }
-        // [s3] shape validation only. The D4 credential-chain
+        // [s3] shape validation only here. The D4 credential-chain
         // fail-closed check ("an s3 collection exists but no
         // credential chain resolves") CANNOT live here, without
         // I/O:
@@ -344,8 +344,11 @@ impl AppConfig {
         //    (`.provide()`) can reach IMDS over the network, and
         //    checking env vars alone would false-positive on credentials
         //    from files or IMDS.
-        // Slice 3 runs the check at startup, after `Db::open`, where the
-        // database is available and the client chain load happens.
+        // Slice 3 therefore runs the check at real startup, after
+        // `Db::open` (`crate::object_store::ensure_s3_credentials`,
+        // `s3` feature only), where the database is available and the
+        // same chain the client uses is resolved. `--check-config`
+        // stays I/O-free by design: shape validation only.
         if let Some(region) = self.s3.region.as_deref()
             && lgl_storage::validate_s3_region(Some(region)).is_err()
         {

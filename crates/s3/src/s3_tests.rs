@@ -84,7 +84,7 @@ async fn fake_roundtrip_put_stat_get_delete() {
 
     let bytes = collect(
         store
-            .get_range("bkt", "books/a.epub", ByteRange::Whole)
+            .get_range("bkt", "books/a.epub", ByteRange::Whole, None)
             .await
             .unwrap(),
     )
@@ -98,7 +98,7 @@ async fn fake_roundtrip_put_stat_get_delete() {
     );
     assert!(matches!(
         store
-            .get_range("bkt", "books/a.epub", ByteRange::Whole)
+            .get_range("bkt", "books/a.epub", ByteRange::Whole, None)
             .await,
         Err(ObjectStoreError::NotFound)
     ));
@@ -195,7 +195,7 @@ async fn fake_range_clamping() {
         .unwrap();
     let get = |range: ByteRange| {
         let store = store.clone();
-        async move { collect(store.get_range("bkt", "k", range).await.unwrap()).await }
+        async move { collect(store.get_range("bkt", "k", range, None).await.unwrap()).await }
     };
     // End clamped to the last byte (S3 semantics).
     assert_eq!(
@@ -215,7 +215,7 @@ async fn fake_range_clamping() {
         ByteRange::Last { suffix: 0 },
     ] {
         assert!(matches!(
-            store.get_range("bkt", "k", range).await,
+            store.get_range("bkt", "k", range, None).await,
             Err(ObjectStoreError::Permanent(ref m)) if m == "invalid range"
         ));
     }
@@ -228,7 +228,7 @@ async fn fake_range_clamping() {
     assert_eq!(
         collect(
             store
-                .get_range("bkt", "empty", ByteRange::Whole)
+                .get_range("bkt", "empty", ByteRange::Whole, None)
                 .await
                 .unwrap()
         )
@@ -237,7 +237,7 @@ async fn fake_range_clamping() {
     );
     assert!(matches!(
         store
-            .get_range("bkt", "empty", ByteRange::From { start: 0 })
+            .get_range("bkt", "empty", ByteRange::From { start: 0 }, None)
             .await,
         Err(ObjectStoreError::Permanent(ref m)) if m == "invalid range"
     ));
@@ -261,7 +261,7 @@ async fn fake_error_mapping_all_classes() {
         ObjectStoreError::Transient("op: throttle".to_string()),
     );
     assert!(matches!(
-        store.get_range("bkt", "k", ByteRange::Whole).await,
+        store.get_range("bkt", "k", ByteRange::Whole, None).await,
         Err(ObjectStoreError::Transient(ref m)) if m == "op: throttle"
     ));
 
@@ -304,7 +304,7 @@ async fn fake_unknown_bucket_is_not_found() {
         Err(ObjectStoreError::NotFound)
     );
     assert!(matches!(
-        store.get_range("nope", "k", ByteRange::Whole).await,
+        store.get_range("nope", "k", ByteRange::Whole, None).await,
         Err(ObjectStoreError::NotFound)
     ));
     assert_eq!(
@@ -361,6 +361,78 @@ async fn fake_version_ids() {
         .unwrap();
     assert_eq!(out.version_id, None);
     assert_eq!(store.stat("plain", "k").await.unwrap().version_id, None);
+}
+
+#[tokio::test]
+async fn fake_pinned_get_serves_old_version() {
+    let store = fake_with_bucket("bkt");
+    store.enable_versioning("bkt");
+    let v1 = store
+        .put("bkt", "k", input_of(b"one".to_vec()), 3)
+        .await
+        .unwrap()
+        .version_id
+        .unwrap();
+    // Overwrite: current version is now v2, v1 stays pinned-readable.
+    store
+        .put("bkt", "k", input_of(b"two!!".to_vec()), 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        collect(
+            store
+                .get_range("bkt", "k", ByteRange::Whole, Some(&v1))
+                .await
+                .unwrap()
+        )
+        .await,
+        b"one"
+    );
+    assert_eq!(
+        collect(
+            store
+                .get_range("bkt", "k", ByteRange::Whole, None)
+                .await
+                .unwrap()
+        )
+        .await,
+        b"two!!"
+    );
+    // Pinned ranges slice the pinned bytes.
+    assert_eq!(
+        collect(
+            store
+                .get_range(
+                    "bkt",
+                    "k",
+                    ByteRange::Inclusive { start: 1, end: 1 },
+                    Some(&v1)
+                )
+                .await
+                .unwrap()
+        )
+        .await,
+        b"n"
+    );
+    // Unknown version is NotFound; any pin on an unversioned bucket is
+    // NotFound too (no history kept).
+    assert!(matches!(
+        store
+            .get_range("bkt", "k", ByteRange::Whole, Some("v-nope"))
+            .await,
+        Err(ObjectStoreError::NotFound)
+    ));
+    store.create_bucket("plain");
+    store
+        .put("plain", "k", input_of(vec![b'x']), 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .get_range("plain", "k", ByteRange::Whole, Some("v1"))
+            .await,
+        Err(ObjectStoreError::NotFound)
+    ));
 }
 
 #[test]
@@ -432,7 +504,7 @@ async fn seaweedfs_capability_probe() -> anyhow::Result<()> {
     assert_eq!(
         collect(
             store
-                .get_range(&bucket, "probe/key.txt", ByteRange::Whole)
+                .get_range(&bucket, "probe/key.txt", ByteRange::Whole, None)
                 .await?
         )
         .await,

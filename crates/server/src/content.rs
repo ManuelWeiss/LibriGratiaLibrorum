@@ -37,7 +37,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 
-use crate::download::{open_visible_book_file, sniff_download_mime, spawn_fd_stream};
+use crate::download::{OpenedBody, open_visible_book_file, sniff_download_mime, spawn_fd_stream};
 use crate::errors::{file_unavailable, range_not_satisfiable};
 use crate::session::{authenticated_user, db_ref};
 use crate::state::AppState;
@@ -168,6 +168,7 @@ pub(crate) async fn book_file_content(
         Err(resp) => return resp,
     };
     let opened_file = match open_visible_book_file(
+        &state,
         db,
         ctx.user_id,
         ctx.is_admin(),
@@ -180,45 +181,131 @@ pub(crate) async fn book_file_content(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let mime = sniff_download_mime(&opened_file.head);
     let total = opened_file.total;
-    let mut opened = opened_file.opened;
-
-    match headers.get(header::RANGE) {
-        None => {
-            let out = inline_headers(mime, total, None);
-            (
-                StatusCode::OK,
-                out,
-                Body::from_stream(spawn_fd_stream(opened, total)),
-            )
-                .into_response()
-        }
-        Some(range_value) => {
-            let parsed = range_value
-                .to_str()
-                .ok()
-                .and_then(|v| parse_single_range(v, total).ok());
-            let Some((start, end)) = parsed else {
-                return range_not_satisfiable(total);
-            };
-            // Seek the already-open snapshot (never re-open by path).
-            // The sniff read above already rewound to 0; this seek is
-            // relative to that same fd.
-            use std::io::{Seek as _, SeekFrom};
-            if let Err(e) = opened.seek(SeekFrom::Start(start)) {
-                tracing::warn!(error = %e, "content range seek failed");
-                return file_unavailable();
+    let _book_id = opened_file.book_id;
+    match opened_file.body {
+        OpenedBody::Local { mut opened, head } => {
+            let mime = sniff_download_mime(&head);
+            match headers.get(header::RANGE) {
+                None => {
+                    let out = inline_headers(mime, total, None);
+                    (
+                        StatusCode::OK,
+                        out,
+                        Body::from_stream(spawn_fd_stream(opened, total)),
+                    )
+                        .into_response()
+                }
+                Some(range_value) => {
+                    let parsed = range_value
+                        .to_str()
+                        .ok()
+                        .and_then(|v| parse_single_range(v, total).ok());
+                    let Some((start, end)) = parsed else {
+                        return range_not_satisfiable(total);
+                    };
+                    // Seek the already-open snapshot (never re-open by path).
+                    // The sniff read above already rewound to 0; this seek is
+                    // relative to that same fd.
+                    use std::io::{Seek as _, SeekFrom};
+                    if let Err(e) = opened.seek(SeekFrom::Start(start)) {
+                        tracing::warn!(error = %e, "content range seek failed");
+                        return file_unavailable();
+                    }
+                    let len = end - start + 1;
+                    let cr = format!("bytes {start}-{end}/{total}");
+                    let out = inline_headers(mime, len, Some(cr));
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        out,
+                        Body::from_stream(spawn_fd_stream(opened, len)),
+                    )
+                        .into_response()
+                }
             }
-            let len = end - start + 1;
-            let cr = format!("bytes {start}-{end}/{total}");
-            let out = inline_headers(mime, len, Some(cr));
-            (
-                StatusCode::PARTIAL_CONTENT,
-                out,
-                Body::from_stream(spawn_fd_stream(opened, len)),
-            )
-                .into_response()
+        }
+        #[cfg(feature = "s3")]
+        OpenedBody::S3 {
+            store,
+            bucket,
+            key,
+            version_id,
+        } => {
+            // Range is parsed against the stat total BEFORE any
+            // `get_range` (416 outranks nothing new: 401/404 already
+            // answered at open, and an unsatisfiable range makes no
+            // body fetch). The parsed range is forwarded as the S3
+            // range; the body is one `get_range` stream.
+            match headers.get(header::RANGE) {
+                None => {
+                    let (head, stream) = match crate::download::s3_body_stream(
+                        store.as_ref(),
+                        &bucket,
+                        &key,
+                        lgl_s3::ByteRange::Whole,
+                        version_id.as_deref(),
+                        _book_id,
+                        "content s3 get failed",
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                    let mime = sniff_download_mime(&head);
+                    let out = inline_headers(mime, total, None);
+                    (StatusCode::OK, out, Body::from_stream(stream)).into_response()
+                }
+                Some(range_value) => {
+                    let parsed = range_value
+                        .to_str()
+                        .ok()
+                        .and_then(|v| parse_single_range(v, total).ok());
+                    let Some((start, end)) = parsed else {
+                        return range_not_satisfiable(total);
+                    };
+                    // MIME head: from the body stream itself when the
+                    // slice starts at 0; a small head probe otherwise
+                    // (local sniffs offset 0 before seeking).
+                    let head = if start == 0 {
+                        None
+                    } else {
+                        match crate::download::s3_head_probe(
+                            store.as_ref(),
+                            &bucket,
+                            &key,
+                            version_id.as_deref(),
+                            total,
+                            _book_id,
+                            "content s3 head probe failed",
+                        )
+                        .await
+                        {
+                            Ok(head) => Some(head),
+                            Err(resp) => return resp,
+                        }
+                    };
+                    let (body_head, stream) = match crate::download::s3_body_stream(
+                        store.as_ref(),
+                        &bucket,
+                        &key,
+                        lgl_s3::ByteRange::Inclusive { start, end },
+                        version_id.as_deref(),
+                        _book_id,
+                        "content s3 get failed",
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                    let mime = sniff_download_mime(head.as_deref().unwrap_or(&body_head));
+                    let len = end - start + 1;
+                    let cr = format!("bytes {start}-{end}/{total}");
+                    let out = inline_headers(mime, len, Some(cr));
+                    (StatusCode::PARTIAL_CONTENT, out, Body::from_stream(stream)).into_response()
+                }
+            }
         }
     }
 }

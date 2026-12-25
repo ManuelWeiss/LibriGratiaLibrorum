@@ -1,11 +1,3 @@
-// S3 storage backend (ADR-0004 D6): the `s3` feature links `lgl-s3`
-// so the crate + feature compile/link; the client itself is consumed
-// starting in Slice 3. This import proves linkage for the cargo
-// unused-dependency lint and links nothing at runtime.
-#[cfg(feature = "s3")]
-#[allow(unused_imports)]
-use lgl_s3 as _s3_linked;
-
 mod app;
 mod auth;
 mod book_detail;
@@ -51,6 +43,8 @@ mod merge_exec;
 mod merge_load;
 mod merge_relations;
 mod merge_resolve;
+#[cfg(feature = "s3")]
+mod object_store;
 mod opds;
 mod opds_acquisition;
 mod opds_feeds;
@@ -238,6 +232,8 @@ mod reader_origin_tests;
 mod reader_tests;
 #[cfg(test)]
 mod reading_tests;
+#[cfg(all(test, feature = "s3"))]
+mod s3_read_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
@@ -306,6 +302,13 @@ async fn main() -> anyhow::Result<()> {
 
     std::fs::create_dir_all(&cfg.data_dir)?;
     let db = lgl_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
+    // D4 fail-closed at startup (Slice 3, `s3` feature only): with
+    // any s3 collection in the DB, the AWS credential chain must
+    // resolve or the server refuses to start (storage is not
+    // optional). `--check-config` returned above and never reaches
+    // this: it stays I/O-free, shape only (see `config::validate`).
+    #[cfg(feature = "s3")]
+    crate::object_store::ensure_s3_credentials(&db).await?;
     // Local embeddings (Phase B; OFF by default). Construction never
     // touches the network (lazy model init on first use); an
     // unusable provider degrades to FTS-only with a warning, never an
@@ -345,6 +348,8 @@ async fn main() -> anyhow::Result<()> {
     .with_base_url(cfg.base_url.clone())
     .with_upload_limits(cfg.max_upload_bytes, cfg.uploads_collection.clone())
     .with_embedder(embedder.clone());
+    #[cfg(feature = "s3")]
+    let state = state.with_s3_config(&cfg.s3);
     // Background worker (scan_collection + reindex + move_files). Spawned only
     // here, at real server startup — not in `AppState` construction,
     // so in-process test fixtures never run a claim loop against

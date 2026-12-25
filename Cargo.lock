@@ -2700,6 +2700,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-config",
+ "aws-credential-types",
  "aws-sdk-s3",
  "bytes",
  "futures-core",
@@ -2738,9 +2739,11 @@ name = "lgl-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "blake3",
+ "bytes",
  "clap",
  "futures-core",
  "http-body-util",
