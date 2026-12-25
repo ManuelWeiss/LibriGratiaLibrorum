@@ -331,9 +331,21 @@ impl AppConfig {
                 anyhow::bail!("unknown embeddings.model: {}", self.embeddings.model);
             }
         }
-        // [s3] shape validation only (Slice 1 performs no S3 I/O
-        // and builds no client, so reachability/credentials are
-        // deliberately not checked here).
+        // [s3] shape validation only. The D4 credential-chain
+        // fail-closed check ("an s3 collection exists but no
+        // credential chain resolves") CANNOT live here, without
+        // I/O:
+        // 1. `--check-config` never opens the database (it returns
+        //    before `Db::open` in `main`), and its trigger — "an s3
+        //    collection exists" — is only knowable from the database.
+        // 2. Resolving the AWS chain is not no-I/O either:
+        //    `aws_config::load_defaults` is itself lazy (parses env /
+        //    shared files), but verifying that the chain resolves
+        //    (`.provide()`) can reach IMDS over the network, and
+        //    checking env vars alone would false-positive on credentials
+        //    from files or IMDS.
+        // Slice 3 runs the check at startup, after `Db::open`, where the
+        // database is available and the client chain load happens.
         if let Some(region) = self.s3.region.as_deref()
             && lgl_storage::validate_s3_region(Some(region)).is_err()
         {

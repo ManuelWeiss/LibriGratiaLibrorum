@@ -6,6 +6,12 @@ license.workspace = true
 repository.workspace = true
 description = "Admin CLI: collections, scans, import, reindex, backup."
 
+[features]
+default = []
+# S3 storage backend (ADR-0004 D6): off by default, same as
+# lgl-server. Slice 6 adds `collection create --backend s3`.
+s3 = ["dep:lgl-s3"]
+
 [[bin]]
 name = "lgl"
 path = "src/main.rs"
@@ -24,6 +30,7 @@ lgl-auth.workspace = true
 lgl-jobs.workspace = true
 lgl-calibre.workspace = true
 lgl-embed.workspace = true
+lgl-s3 = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
