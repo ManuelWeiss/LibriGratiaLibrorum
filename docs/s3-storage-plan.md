@@ -6,7 +6,7 @@
 
 **Architecture:** Keep the SQLite metadata model unchanged (`book_files` rows keyed by collection + relative path). Add a backend discriminator on `collections`, a new `lgl-s3` crate behind a cargo feature (embeddings-style), and dispatch at the existing seams: `lgl_collfs::open_collection` call sites (download, scanner, upload, physical) and `discover` (which today walks a real directory with `ignore::WalkBuilder`).
 
-**Tech stack:** Rust workspace (edition 2024, `unsafe_code = forbid`), aws-sdk-s3 (official, verify currency in Slice 0), MinIO as the local S3-compatible test backend, SQLite migration `0012`.
+**Tech stack:** Rust workspace (edition 2024, `unsafe_code = forbid`), aws-sdk-s3 (official, verify currency in Slice 0), SeaweedFS as the local S3-compatible test backend, SQLite migration `0012`.
 
 ---
 
@@ -35,6 +35,7 @@
 - **SDK = aws-sdk-s3** (Slice 0 verifies currency, audit, binary cost; rusoto rejected).
 - Bucket layout (chosen 2026-12-25): one bucket, prefix per collection (schema supports both since bucket and prefix are independent columns).
 - **Target users (Manuel, 2026-12-25):** S3 is *optional-only* for online hosting (AWS, or Cloudflare R2). **Self-hosted installs change nothing:** default build byte-identical in behaviour, no new compose service by default, migration behavior-neutral with the feature off. MinIO is dev/test only, never shipped in default deployment.
+- **Deviation D-1 (2026-12-25, ADR-0004 — supersedes "MinIO test target" everywhere below):** MinIO community images/binaries are dead upstream (repo archived 2026-04, Docker Hub image deleted, dl.min.io 410). The hermetic test target is **SeaweedFS 4.59** instead (digest-pinned, runtime capability probes; see ADR-0004 for the measured behaviour table). Shipped targets (AWS, R2) and all other decisions unchanged.
 
 ### 2.1 AWS vs MinIO as the production target
 
@@ -154,7 +155,7 @@ Branch naming: follow existing style (`opencode/<slice>`). Every slice: `cargo f
 
 **Interface (pin in ADR from Slice 0; async per D2-A):** `list(bucket, prefix) -> paginated (key, size, last_modified, etag, version_id?)`, `stat(key)`, `get_range(key, range) -> stream`, `put(key, stream, content_length)`, `delete(key)`. Error enum with at least: NotFound / Forbidden / Transient (retryable) / Permanent. **ETag is never treated as a content hash.**
 
-**Tests:** fake-backed unit tests for every op incl. pagination across the 1000-key boundary, prefix isolation, range clamping, error mapping; one integration test against local MinIO gated behind `LGL_TEST_S3=1` env (default off so CI/offline stays green; document how to run it in the crate README section).
+**Tests:** fake-backed unit tests for every op incl. pagination across the 1000-key boundary, prefix isolation, range clamping, error mapping; one integration test against local SeaweedFS gated behind `LGL_TEST_S3=1` env (default off so CI/offline stays green; document how to run it in the crate README section).
 
 **Gate:** + `cargo deny check` + `cargo audit --json --file ./Cargo.lock` shows zero warnings (CI audit-check semantics, not plain exit 0; ignores only in `.cargo/audit.toml` with justification) + `--features s3` build of `lgl-server` and `lgl-cli` green.
 
@@ -164,7 +165,7 @@ Branch naming: follow existing style (`opencode/<slice>`). Every slice: `cargo f
 
 **Files:** modify `crates/server/src/download.rs` (`open_visible_book_file`: dispatch on collection backend; s3 arm reuses the same SQL authz/404 gate, then opens a ranged-get stream), `crates/server/src/content.rs` (Range → forwarded as S3 range; 416 semantics unchanged, authz first), `crates/server/src/state.rs` (client handle in `AppState`, cfg-gated). Snapshot rule: pin `version_id` from the `stat` at open when the object has one (versioned bucket); on unversioned buckets document that the stream is a point-in-time read of a single GET (better than local fd semantics on a mutated file, worse than fd snapshot — state it in the ADR, don't hide it).
 
-**Tests:** contract tests with the fake (authz matrix: invisible s3 book → 404, no S3 call made; Range single/suffix/unsatisfiable → 206/416; MIME sniffed from bytes; download filename sanitization unchanged). Positive control: s3 book URIs 404 pre-change. Manual curl pass against MinIO (login → download → range → logout), paste outputs.
+**Tests:** contract tests with the fake (authz matrix: invisible s3 book → 404, no S3 call made; Range single/suffix/unsatisfiable → 206/416; MIME sniffed from bytes; download filename sanitization unchanged). Positive control: s3 book URIs 404 pre-change. Manual curl pass against SeaweedFS (login → download → range → logout), paste outputs.
 
 **Non-goal:** presigned URLs (D1-B) — explicitly deferred.
 
@@ -176,7 +177,7 @@ Branch naming: follow existing style (`opencode/<slice>`). Every slice: `cargo f
 
 **Semantics to pin in the brief:** `LastModified` (second precision) becomes `mtime_ns` — change detection must survive it. The existing fingerprint is content-based (`size + first/last 64 KB hash`), so it is *not* affected; but `size`+`mtime` quick-paths must compare against the stored values from the previous scan — verify what `scan.rs` does today and port the rule, don't invent one. ETag/version_id change = "changed", trigger full fingerprint. Empty-prefix bucket vs missing bucket: missing bucket = whole-scan failure, never "everything is missing".
 
-**Tests:** fake-backed scanner tests (added/updated/moved-by-hash/missing-marking blocked on enumeration error/unicode-collision skip parity); CLI `lgl scan` happy path against MinIO smoke (paste output).
+**Tests:** fake-backed scanner tests (added/updated/moved-by-hash/missing-marking blocked on enumeration error/unicode-collision skip parity); CLI `lgl scan` happy path against SeaweedFS smoke (paste output).
 
 ### Slice 5 — Write path: uploads + physical move/copy into s3
 
@@ -190,9 +191,9 @@ Branch naming: follow existing style (`opencode/<slice>`). Every slice: `cargo f
 
 **Objective:** Documented commands work exactly as printed (repo rule: docs that print commands must be executed).
 
-**Files:** `crates/cli` (`collection create --backend s3 --bucket --prefix ...` + `lgl scan` already works), `docker-compose.example.yml` (MinIO as an *optional dev-only profile* only — the default compose is unchanged, per the "self-hosted installs change nothing" decision), `docs/deployment.md` + `docs/configuration.md` (`[s3]` + `LGL_S3_*`, credential chain for AWS and R2, feature-gated build instructions), `README.md` if it lists backends, `docs/STATUS.md`.
+**Files:** `crates/cli` (`collection create --backend s3 --bucket --prefix ...` + `lgl scan` already works), `docker-compose.example.yml` (SeaweedFS as an *optional dev-only profile* only — the default compose is unchanged, per the "self-hosted installs change nothing" decision), `docs/deployment.md` + `docs/configuration.md` (`[s3]` + `LGL_S3_*`, credential chain for AWS and R2, feature-gated build instructions), `README.md` if it lists backends, `docs/STATUS.md`.
 
-**Gate:** every command printed in the new docs is run verbatim in the report (localstack-style smoke against MinIO: create → scan → download → upload → delete collection → verify objects still in bucket).
+**Gate:** every command printed in the new docs is run verbatim in the report (localstack-style smoke against SeaweedFS: create → scan → download → upload → delete collection → verify objects still in bucket).
 
 ### Slice 7 (optional, not scheduled) — presigned downloads
 
@@ -203,7 +204,7 @@ Only after 3–6 are merged and only if bandwidth becomes a real complaint. 302 
 - **Sync/async seam (D2)** is the critical path — Slice 0 exists to de-risk it before any code. If the spike shows the blocking approach is fine in practice, Slice 3 shrinks considerably.
 - **RustSec audit on new deps** (smithy/hyper/h2 are a wide surface for `cargo audit`/`deny`): budget for `.cargo/audit.toml` ignores *with justification*, or the lighter-SDK fallback (hand-rolled SigV4 behind the same trait — only with eyes open about the crypto risk).
 - **mtime precision:** `LastModified` is second-precision; storing it as `mtime_ns` is a unit change vs local files. Fingerprint is content-based so correctness holds, but the brief must say what triggers re-hash.
-- **Local MinIO vs real AWS drift:** S3-compatible ≠ S3. MinIO is the test target because it's what self-hosters actually run; note checksum/conditional-PUT differences found in Slice 0 in the ADR.
+- **S3-compatible test backend vs real AWS drift:** S3-compatible ≠ S3. The hermetic backend is SeaweedFS (deviation D-1); note checksum/conditional-PUT differences found in Slice 0 in the ADR.
 - **Offline contract-test workflow:** the `s3` feature gate (D6) protects it; verify `cargo test --offline` still works in Slice 2's gate.
 - **Parallel slices:** max 2 on the box, one worktree each (own e2e port); expect `docs/STATUS.md` append conflicts at merge — keep both sections verbatim; re-check in-flight branches for stale claims (e.g. "s3 collections cannot be created" becomes false the day Slice 1 merges — fix on the affected branch before merging it).
 
