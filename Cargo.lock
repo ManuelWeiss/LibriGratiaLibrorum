@@ -2109,6 +2109,7 @@ name = "lgl-storage"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "lgl-collfs",
  "lgl-core",
  "serde",
  "serde_json",

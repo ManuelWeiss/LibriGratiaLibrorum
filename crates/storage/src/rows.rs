@@ -13,13 +13,22 @@ pub struct CollectionRow {
     pub id: i64,
     pub uuid: String,
     pub name: String,
-    pub root_path: String,
+    /// `None` only for `backend == "s3"` rows (migration 0012: the
+    /// local root is NULL there, never a display string). Local rows
+    /// always carry `Some`.
+    pub root_path: Option<String>,
     pub mode: String,
     pub follow_symlinks: bool,
     pub scan_interval_secs: Option<i64>,
     pub settings_json: String,
     pub owner_user_id: Option<String>,
     pub created_at: String,
+    /// `"local"` or `"s3"` (mirrors `collections.backend`).
+    pub backend: String,
+    pub s3_bucket: Option<String>,
+    pub s3_prefix: Option<String>,
+    pub s3_region: Option<String>,
+    pub s3_endpoint: Option<String>,
 }
 
 impl CollectionRow {
@@ -38,6 +47,11 @@ impl CollectionRow {
             },
             follow_symlinks: self.follow_symlinks,
             owner_user_id: self.owner_user_id.map(|s| parse(&s, "owner")).transpose()?,
+            backend: self.backend,
+            s3_bucket: self.s3_bucket,
+            s3_prefix: self.s3_prefix,
+            s3_region: self.s3_region,
+            s3_endpoint: self.s3_endpoint,
         })
     }
 }
@@ -48,13 +62,18 @@ pub struct VisibleCollection {
     pub id: i64,
     pub uuid: String,
     pub name: String,
-    pub root_path: String,
+    pub root_path: Option<String>,
     pub mode: String,
     pub follow_symlinks: bool,
     pub scan_interval_secs: Option<i64>,
     pub settings_json: String,
     pub owner_user_id: Option<String>,
     pub created_at: String,
+    pub backend: String,
+    pub s3_bucket: Option<String>,
+    pub s3_prefix: Option<String>,
+    pub s3_region: Option<String>,
+    pub s3_endpoint: Option<String>,
     pub level: String,
     pub book_count: i64,
 }
@@ -130,7 +149,10 @@ pub struct VisibleBookFileRow {
     pub rel_path_raw: String,
 }
 
-/// One downloadable file row plus its collection's on-disk root.
+/// One downloadable file row plus its collection's backend location.
+/// `root_path` is `Some` only for local collections; s3 collections
+/// carry `None` there plus the bucket/prefix fields (Slice 3+ resolves
+/// those; this slice never opens them).
 #[derive(Debug, Clone, FromRow)]
 pub struct VisibleDownloadRow {
     pub file_id: i64,
@@ -140,8 +162,13 @@ pub struct VisibleDownloadRow {
     pub rel_path_norm: String,
     pub format: String,
     pub size: i64,
-    pub root_path: String,
+    pub root_path: Option<String>,
     pub follow_symlinks: bool,
+    pub backend: String,
+    pub s3_bucket: Option<String>,
+    pub s3_prefix: Option<String>,
+    pub s3_region: Option<String>,
+    pub s3_endpoint: Option<String>,
 }
 
 /// Cover asset the actor may read (`asset_path` is the content-addressed

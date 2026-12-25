@@ -17,7 +17,22 @@ pub async fn scan_collection(
     opts: &ScanOptions,
 ) -> Result<ScanReport, ScanError> {
     let coll = db.get_collection_by_name(collection_name).await?;
-    let root = PathBuf::from(&coll.root_path);
+    // S3 collections have no local root (Slice 4's scan path is not
+    // built yet): fail closed with the same Aborted shape as a
+    // missing root, never marking anything missing.
+    let Some(root_path) = coll.root_path.as_deref() else {
+        return Ok(ScanReport {
+            collection: coll.name,
+            outcome: ScanOutcome::Aborted,
+            generation: 0,
+            warnings: vec![
+                "s3 collection cannot be scanned locally (backend s3); nothing marked missing"
+                    .to_string(),
+            ],
+            ..Default::default()
+        });
+    };
+    let root = PathBuf::from(root_path);
     if !root.is_dir() {
         return Ok(ScanReport {
             collection: coll.name,
@@ -93,12 +108,22 @@ pub(crate) async fn run_scan(
         generation,
         ..Default::default()
     };
-    let (candidates, walk_ok, stat_failed) = discover(
-        Path::new(&coll.root_path),
-        fs,
-        &opts.ignore_patterns,
-        &mut rep,
-    );
+    // Unreachable via `scan_collection` (s3/no-root aborts there);
+    // kept total so direct callers never panic on a NULL root_path.
+    let Some(root_path) = coll.root_path.as_deref() else {
+        return Ok(ScanReport {
+            collection: coll.name.clone(),
+            outcome: ScanOutcome::Aborted,
+            generation,
+            warnings: vec![
+                "s3 collection cannot be scanned locally (backend s3); nothing marked missing"
+                    .to_string(),
+            ],
+            ..Default::default()
+        });
+    };
+    let (candidates, walk_ok, stat_failed) =
+        discover(Path::new(root_path), fs, &opts.ignore_patterns, &mut rep);
     if !walk_ok {
         rep.outcome = ScanOutcome::CompletedWithWarnings;
     }

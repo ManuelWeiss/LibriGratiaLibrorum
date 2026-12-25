@@ -126,12 +126,17 @@ pub(crate) async fn open_visible_book_file(
             return Err(internal_error());
         }
     };
+    // S3 collections have no local root (Slice 3 serves them);
+    // an s3 file row is authorized but unavailable, never a
+    // filesystem open on a NULL root.
+    let Some(root_path) = row.root_path.as_deref() else {
+        tracing::warn!(book_id = row.book_id, "{}", log);
+        return Err(file_unavailable());
+    };
     // One open, descriptor-relative to the collection root. Everything
     // below reads this fd; the path is never re-resolved.
-    let fs = match lgl_collfs::open_collection(
-        std::path::Path::new(&row.root_path),
-        row.follow_symlinks,
-    ) {
+    let fs = match lgl_collfs::open_collection(std::path::Path::new(root_path), row.follow_symlinks)
+    {
         Ok(fs) => fs,
         Err(e) => {
             tracing::warn!(error = %e, book_id = row.book_id, "{}", log);

@@ -79,7 +79,7 @@ pub(crate) async fn resolve_upload_collection(
                 return Err(internal_error());
             }
         };
-        if !can_write || coll.mode != "managed" {
+        if !can_write || coll.mode != "managed" || coll.backend != "local" {
             return Err(problem(
                 axum::http::StatusCode::BAD_REQUEST,
                 "invalid_input",
@@ -96,9 +96,11 @@ pub(crate) async fn resolve_upload_collection(
         }
     };
     // Ordered by (name, id) in SQL; first writable managed wins.
+    // S3 destinations are excluded (Slice 5 owns the s3 upload
+    // path; uploads need local bytes).
     let picked = rows
         .iter()
-        .find(|r| r.mode == "managed" && r.level == "write");
+        .find(|r| r.mode == "managed" && r.level == "write" && r.backend == "local");
     match picked {
         Some(v) => db.get_collection(v.id).await.map_err(|e| {
             tracing::warn!(error = %e, "upload collection decode failed");
@@ -122,10 +124,10 @@ pub(crate) async fn resolve_watched_collection(
 ) -> Option<lgl_storage::CollectionRow> {
     if let Some(name) = uploads_collection {
         match db.get_collection_by_name(name).await {
-            Ok(coll) if coll.mode == "managed" => return Some(coll),
+            Ok(coll) if coll.mode == "managed" && coll.backend == "local" => return Some(coll),
             Ok(_) => {
                 tracing::warn!(
-                    "watched import destination {name:?} is not managed; skipping poll batch"
+                    "watched import destination {name:?} is not a managed local collection; skipping poll batch"
                 );
                 return None;
             }
@@ -142,8 +144,10 @@ pub(crate) async fn resolve_watched_collection(
             return None;
         }
     };
-    // `list_collections` is ORDER BY name; first managed wins.
-    all.into_iter().find(|c| c.mode == "managed")
+    // `list_collections` is ORDER BY name; first managed local wins.
+    // (S3 destinations need Slice 5; skip them here.)
+    all.into_iter()
+        .find(|c| c.mode == "managed" && c.backend == "local")
 }
 
 /// Import one validated quarantine file into `coll`. Handles the
@@ -192,7 +196,13 @@ pub(crate) async fn import_validated(
             deduplicated: true,
         });
     }
-    let fs = match lgl_collfs::open_collection(Path::new(&coll.root_path), coll.follow_symlinks) {
+    // S3 destinations have no local bytes (Slice 5); the resolvers
+    // above already exclude them, this is the fail-closed backstop.
+    let Some(coll_root) = coll.root_path.as_deref() else {
+        tracing::warn!("upload destination is not a local collection");
+        return Err(internal_error());
+    };
+    let fs = match lgl_collfs::open_collection(Path::new(coll_root), coll.follow_symlinks) {
         Ok(f) => f,
         Err(e) => {
             tracing::warn!(error = %e, "upload collection open failed");

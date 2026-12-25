@@ -556,8 +556,14 @@
       },
       "CreateCollectionRequest": {
         "additionalProperties": false,
-        "description": "Create-collection request. `name` is 1-200 chars after trimming\n(chars, not bytes; mirrors the shelf bound), `path` must be a\nnon-empty absolute directory path, `mode` is `readonly` or\n`managed`. Unknown fields are rejected (DTO convention).",
+        "description": "Create-collection request. `name` is 1-200 chars after trimming\n(chars, not bytes; mirrors the shelf bound), `mode` is `readonly`\nor `managed`. `backend` defaults to `local` when omitted (every\nexisting payload is therefore unchanged): `local` requires a\nnon-empty absolute `path`; `s3` requires `s3_bucket` +\n`s3_prefix` (`s3_region`/`s3_endpoint` optional, inheriting\n`[s3]` config) and rejects a non-empty `path`. Unknown fields are\nrejected (DTO convention).",
         "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "mode": {
             "type": "string"
           },
@@ -565,12 +571,38 @@
             "type": "string"
           },
           "path": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "s3_bucket": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "s3_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "s3_prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "s3_region": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "name",
-          "path",
           "mode"
         ],
         "type": "object"
@@ -4311,7 +4343,7 @@
         ]
       },
       "post": {
-        "description": "Create a private collection owned by the caller. Any authenticated user may create under admin-configured `allowed_roots`; admins may use a free-form absolute path. `name` must be 1-200 characters after trimming (chars, not bytes), `path` a non-empty absolute directory path, `mode` `readonly` or `managed`. Duplicate name or root path is 409. A missing or non-directory path is 422. Non-admins outside `allowed_roots` (or any non-admin when none are configured) are 403 `forbidden`.",
+        "description": "Create a private collection owned by the caller. Local (`backend` omitted or `\"local\"`, the default): any authenticated user may create under admin-configured `allowed_roots`; admins may use a free-form absolute path. `name` must be 1-200 characters after trimming (chars, not bytes), `path` a non-empty absolute directory path, `mode` `readonly` or `managed`. Duplicate name or root path is 409. A missing or non-directory path is 422. Non-admins outside `allowed_roots` (or any non-admin when none are configured) are 403 `forbidden`. S3 (`backend: \"s3\"`): ADMIN-ONLY (non-admins are 403 `forbidden`) because `allowed_roots` is filesystem-only and s3 needs credentials the caller must not supply. Requires `s3_bucket` + `s3_prefix` (key-prefix rules: no empty, `.`/`..` segments, leading/trailing slashes, or backslashes; empty prefix rejected); `s3_region`/`s3_endpoint` are optional (inherit `[s3]` config). A non-empty `path` with `s3` is 400. Skips `allowed_roots` and the existence check, performs no S3 I/O. Duplicate `(s3_bucket, s3_prefix)` is 409 `conflict`.",
         "operationId": "create_collection",
         "requestBody": {
           "content": {
@@ -4342,7 +4374,7 @@
                 }
               }
             },
-            "description": "Invalid name/path/mode or request body"
+            "description": "Invalid name/backend/mode/location or request body"
           },
           "401": {
             "content": {
@@ -4362,7 +4394,7 @@
                 }
               }
             },
-            "description": "Non-admin outside allowed_roots (or none configured)"
+            "description": "Non-admin outside allowed_roots (or none configured); non-admin creating an s3 collection"
           },
           "409": {
             "content": {
@@ -4372,7 +4404,7 @@
                 }
               }
             },
-            "description": "Collection name or root path already exists"
+            "description": "Collection name, root path, or s3 bucket/prefix already exists"
           },
           "422": {
             "content": {
@@ -4382,7 +4414,7 @@
                 }
               }
             },
-            "description": "Path does not exist or is not a directory"
+            "description": "Path does not exist or is not a directory (local only)"
           }
         },
         "tags": [

@@ -10,6 +10,108 @@ use crate::db_err;
 use crate::{CollectionRow, StorageError, VisibleCollection, new_uuid};
 use lgl_core::CollectionMode;
 
+/// Validate + normalize an s3 bucket name. Trimmed; must be
+/// non-empty afterwards with no `/`, `\`, NUL, whitespace, or control
+/// characters (a bucket is one object-store name, never a path).
+/// Full S3 bucket-naming rules (length, DNS subset) are deliberately
+/// NOT enforced: S3-compatible stores differ, and this slice
+/// performs no reachability check either way.
+pub fn validate_s3_bucket(raw: &str) -> Result<String, StorageError> {
+    let bucket = raw.trim().to_string();
+    if bucket.is_empty()
+        || bucket.contains('/')
+        || bucket.contains('\\')
+        || bucket.contains('\0')
+        || bucket.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(StorageError::InvalidInput(
+            "s3 bucket must be a non-empty name without slashes".to_string(),
+        ));
+    }
+    Ok(bucket)
+}
+
+/// Validate an s3 key prefix (the collection root inside the
+/// bucket) with `lgl_collfs::check_components` semantics: one or
+/// more `/`-separated non-empty segments, none `.`/`..`, no leading
+/// or trailing slash, no interior NUL. Backslashes are additionally
+/// rejected (a `\` is a valid filename char on local filesystems
+/// but never valid inside an S3 key segment here, and accepting it
+/// would invite separator confusion). The empty string (the bucket
+/// root) is rejected in this slice: a collection prefix must name
+/// a key prefix, not the whole bucket. The value is stored
+/// verbatim (no trimming: surrounding spaces are part of the key).
+pub fn validate_s3_prefix(raw: &str) -> Result<String, StorageError> {
+    if raw.contains('\\') || lgl_collfs::check_components(raw).is_err() {
+        return Err(StorageError::InvalidInput(
+            "s3 prefix must be a key prefix without empty, `.` or `..` segments".to_string(),
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+/// Validate an optional s3 region: `None` inherits `[s3].region` /
+/// `LGL_S3_REGION` at use time (Slices 2+). `Some` must be a
+/// non-empty token after trimming with no `/`, `\`, whitespace, or
+/// control characters (e.g. `us-east-1`, R2's `auto`).
+pub fn validate_s3_region(raw: Option<&str>) -> Result<Option<String>, StorageError> {
+    match raw {
+        None => Ok(None),
+        Some(v) => {
+            let region = v.trim().to_string();
+            if region.is_empty()
+                || region.contains('/')
+                || region.contains('\\')
+                || region.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(StorageError::InvalidInput(
+                    "s3 region must be a non-empty token".to_string(),
+                ));
+            }
+            Ok(Some(region))
+        }
+    }
+}
+
+/// Validate an optional s3 endpoint URL: `None` means AWS
+/// (virtual-hosted style at use time). `Some` must be an
+/// `http://`/`https://` URL with a non-empty host and no
+/// whitespace, backslash, or NUL. Shape only: the endpoint is
+/// never contacted in this slice (no S3 I/O).
+pub fn validate_s3_endpoint(raw: Option<&str>) -> Result<Option<String>, StorageError> {
+    match raw {
+        None => Ok(None),
+        Some(v) => {
+            let endpoint = v.trim().to_string();
+            let rest = endpoint
+                .strip_prefix("https://")
+                .or_else(|| endpoint.strip_prefix("http://"));
+            let valid = match rest {
+                Some(host_and_path) => {
+                    let host = host_and_path
+                        .split(['/', '?', '#', ':'])
+                        .next()
+                        .unwrap_or("");
+                    !host.is_empty()
+                }
+                None => false,
+            };
+            if !valid
+                || endpoint.contains('\\')
+                || endpoint.contains('\0')
+                || endpoint
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(StorageError::InvalidInput(
+                    "s3 endpoint must be an http(s) URL with a host".to_string(),
+                ));
+            }
+            Ok(Some(endpoint))
+        }
+    }
+}
+
 impl Db {
     pub async fn create_collection(
         &self,
@@ -38,6 +140,74 @@ impl Db {
         .await
         .map_err(db_err)?;
         self.get_collection_by_name(name).await
+    }
+    /// Register an s3-backed collection (ADR-0004 D3/D4, Slice 1):
+    /// backend `s3`, `root_path` NULL, bucket/prefix/region/endpoint
+    /// validated per [`validate_s3_bucket`] and friends. No S3 I/O
+    /// happens here (no client exists yet): this row is a
+    /// registration, not a probe. Duplicate `(bucket, prefix)`
+    /// surfaces as [`StorageError::Conflict`] through the partial
+    /// unique index, exactly like the existing name/root duplicates.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_s3_collection(
+        &self,
+        name: &str,
+        bucket: &str,
+        prefix: &str,
+        region: Option<&str>,
+        endpoint: Option<&str>,
+        mode: CollectionMode,
+        follow_symlinks: bool,
+        owner: Option<&str>,
+    ) -> Result<CollectionRow, StorageError> {
+        let bucket = validate_s3_bucket(bucket)?;
+        let prefix = validate_s3_prefix(prefix)?;
+        let region = validate_s3_region(region)?;
+        let endpoint = validate_s3_endpoint(endpoint)?;
+        let mode_s = match mode {
+            CollectionMode::Readonly => "readonly",
+            CollectionMode::Managed => "managed",
+        };
+        let uuid = new_uuid();
+        sqlx::query(
+            "INSERT INTO collections
+                 (uuid, name, root_path, mode, follow_symlinks, owner_user_id,
+                  backend, s3_bucket, s3_prefix, s3_region, s3_endpoint)
+             VALUES (?, ?, NULL, ?, ?, ?, 's3', ?, ?, ?, ?)",
+        )
+        .bind(&uuid)
+        .bind(name)
+        .bind(mode_s)
+        .bind(follow_symlinks)
+        .bind(owner)
+        .bind(&bucket)
+        .bind(&prefix)
+        .bind(region)
+        .bind(endpoint)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        self.get_collection_by_name(name).await
+    }
+    /// Whether any s3 collection already claims `(bucket, prefix)`.
+    /// Fast-path helper only (the partial unique index is
+    /// authoritative under races); callers still map an insert
+    /// `Conflict` to 409.
+    pub async fn s3_bucket_prefix_in_use(
+        &self,
+        bucket: &str,
+        prefix: &str,
+    ) -> Result<bool, StorageError> {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT EXISTS(SELECT 1 FROM collections
+              WHERE backend = 's3' AND s3_bucket = ? AND s3_prefix = ?)",
+        )
+        .bind(bucket)
+        .bind(prefix)
+        .fetch_one(&self.pool)
+        .await
+        .map(|v| v != 0)
+        .map_err(db_err)
     }
     pub async fn get_collection_by_name(&self, name: &str) -> Result<CollectionRow, StorageError> {
         sqlx::query_as::<_, CollectionRow>("SELECT * FROM collections WHERE name = ?")
@@ -86,7 +256,8 @@ impl Db {
             sqlx::query_as::<_, VisibleCollection>(
                 "SELECT c.id, c.uuid, c.name, c.root_path, c.mode, c.follow_symlinks,
                         c.scan_interval_secs, c.settings_json, c.owner_user_id,
-                        c.created_at,
+                        c.created_at, c.backend, c.s3_bucket, c.s3_prefix,
+                        c.s3_region, c.s3_endpoint,
                         'write' AS level,
                         (SELECT COUNT(DISTINCT bf.book_id)
                            FROM book_files bf
@@ -100,7 +271,8 @@ impl Db {
             sqlx::query_as::<_, VisibleCollection>(
                 "SELECT c.id, c.uuid, c.name, c.root_path, c.mode, c.follow_symlinks,
                         c.scan_interval_secs, c.settings_json, c.owner_user_id,
-                        c.created_at,
+                        c.created_at, c.backend, c.s3_bucket, c.s3_prefix,
+                        c.s3_region, c.s3_endpoint,
                         ca.level AS level,
                         (SELECT COUNT(DISTINCT bf.book_id)
                            FROM book_files bf

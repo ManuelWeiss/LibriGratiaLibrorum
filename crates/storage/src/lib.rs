@@ -29,6 +29,8 @@ mod sql_fragments;
 #[cfg(test)]
 mod storage_fulltext_tests;
 #[cfg(test)]
+mod storage_s3_tests;
+#[cfg(test)]
 mod storage_suggestions_tests;
 #[cfg(test)]
 mod storage_tests;
@@ -48,6 +50,9 @@ mod vectors;
 mod vectors_tests;
 mod visible;
 
+pub use collections::{
+    validate_s3_bucket, validate_s3_endpoint, validate_s3_prefix, validate_s3_region,
+};
 pub use db::Db;
 pub use error::{StorageError, new_uuid};
 pub use fts::fts_escape;
