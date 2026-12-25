@@ -53,7 +53,8 @@ impl JobHandler for CliHandler {
                     .to_string();
                 let deep = v.get("deep").and_then(|d| d.as_bool()).unwrap_or(false);
                 let progress_collection = collection.clone();
-                let opts = lgl_scanner::ScanOptions {
+                #[allow(unused_mut)]
+                let mut opts = lgl_scanner::ScanOptions {
                     deep,
                     cache_dir: self.data_dir.join("cache"),
                     progress: Some(Arc::new(move |p: ScanProgress| {
@@ -74,6 +75,16 @@ impl JobHandler for CliHandler {
                     })),
                     ..Default::default()
                 };
+                // S3 scan store (feature only): same factory-
+                // identical construction + D4 check as
+                // `scan_inline` (queued scans behave like inline).
+                #[cfg(feature = "s3")]
+                if let Some(store) = crate::cmd_helpers::s3_store_for(&self.db, &collection)
+                    .await
+                    .map_err(|e| HandlerError::permanent(e.to_string()))?
+                {
+                    opts.s3_store = Some(store);
+                }
                 let rep = lgl_scanner::scan_collection(&self.db, &collection, &opts)
                     .await
                     .map_err(|e| HandlerError::retry(e.to_string()))?;

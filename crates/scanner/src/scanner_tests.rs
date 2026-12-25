@@ -16,6 +16,8 @@ pub(crate) fn test_opts(cache: &Path) -> ScanOptions {
         parse_limits: ParseLimits::default(),
         embedder: None,
         progress: None,
+        #[cfg(feature = "s3")]
+        s3_store: None,
     }
 }
 

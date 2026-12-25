@@ -161,9 +161,11 @@ pub(crate) fn map_store_error(
 /// The object key for one file row: `<s3_prefix>/<rel_path_norm>`.
 /// `norm` is the canonical relative path (the same value the local
 /// descriptor-relative open uses); `prefix` is validated to have no
-/// trailing slash at creation, so this join is exact.
+/// trailing slash at creation, so this join is exact. Delegates to
+/// the shared [`lgl_s3::object_key`] so the server read path and
+/// the scanner cannot drift.
 pub(crate) fn s3_key(prefix: &str, rel_path_norm: &str) -> String {
-    format!("{prefix}/{rel_path_norm}")
+    lgl_s3::object_key(prefix, rel_path_norm)
 }
 
 /// Bytes buffered from the head of a store stream, replayed first.

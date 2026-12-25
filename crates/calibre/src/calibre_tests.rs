@@ -5,6 +5,11 @@ use lgl_scanner::{ScanOptions, scan_collection};
 use lgl_storage::Db;
 use std::path::{Path, PathBuf};
 
+/// `..Default::default()` keeps this literal correct both when the
+/// scanner is built without its `s3` feature (where every field is
+/// named, hence `needless_update`) and with it (where `s3_store`
+/// defaults to None). The allow is inert in the latter state.
+#[allow(clippy::needless_update)]
 pub(crate) fn test_opts(cache: &Path) -> ScanOptions {
     ScanOptions {
         deep: false,
@@ -13,6 +18,7 @@ pub(crate) fn test_opts(cache: &Path) -> ScanOptions {
         parse_limits: ParseLimits::default(),
         embedder: None,
         progress: None,
+        ..Default::default()
     }
 }
 

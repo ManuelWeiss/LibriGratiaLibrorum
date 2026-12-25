@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Collection walking, diffing, move detection (Phase 1+). Phase 0: outcome types."
 
+[features]
+s3 = ["dep:lgl-s3"]
+
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
@@ -17,6 +20,9 @@ lgl-collfs.workspace = true
 lgl-formats.workspace = true
 lgl-storage.workspace = true
 lgl-embed.workspace = true
+lgl-s3 = { workspace = true, optional = true }
+bytes.workspace = true
+futures-core.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 notify.workspace = true
