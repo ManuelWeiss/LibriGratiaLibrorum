@@ -6,6 +6,14 @@ license.workspace = true
 repository.workspace = true
 description = "Libri gratia librorum server binary: config, wiring, migrations."
 
+[features]
+default = []
+# S3 storage backend (ADR-0004 D6, embeddings precedent): off by
+# default, so default builds contain no aws/smithy tree and
+# `cargo test --offline` keeps working. Slice 3+ wires the client;
+# this slice only needs the crate to link.
+s3 = ["dep:lgl-s3"]
+
 [[bin]]
 name = "lgl-server"
 path = "src/main.rs"
@@ -32,6 +40,7 @@ lgl-calibre.workspace = true
 lgl-scanner.workspace = true
 lgl-jobs.workspace = true
 lgl-embed.workspace = true
+lgl-s3 = { workspace = true, optional = true }
 futures-core.workspace = true
 base64.workspace = true
 time.workspace = true

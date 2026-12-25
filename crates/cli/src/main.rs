@@ -1,5 +1,13 @@
 //! Admin CLI: collections, scans, inspection, integrity, backup.
 
+// S3 storage backend (ADR-0004 D6): the `s3` feature links `lgl-s3`
+// so the crate + feature compile/link; the client itself is consumed
+// starting in Slice 6. This import proves linkage for the cargo
+// unused-dependency lint and links nothing at runtime.
+#[cfg(feature = "s3")]
+#[allow(unused_imports)]
+use lgl_s3 as _s3_linked;
+
 mod backend;
 mod cmd_helpers;
 mod commands;

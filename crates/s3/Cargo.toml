@@ -1,0 +1,25 @@
+[package]
+name = "lgl-s3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "S3 object-store client + in-memory fake (ADR-0004): async ObjectStore trait over aws-sdk-s3, feature-gated behind `s3` on lgl-server/lgl-cli (D6)."
+
+[dependencies]
+thiserror.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+time.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+http-body.workspace = true
+aws-config.workspace = true
+aws-sdk-s3.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

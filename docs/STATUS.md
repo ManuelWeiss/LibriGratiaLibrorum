@@ -4130,3 +4130,80 @@ the handler still 400s a missing local path exactly as before).
 - `DESIGN.md` skipped: no visual tokens; the API change is
   additive (old payloads remain valid with identical responses).
 
+
+## S3 storage Slice 2: `lgl-s3` crate — client + fake, feature-gated (`opencode/s3-client`)
+
+The async object-store trait, its `aws-sdk-s3` implementation, and
+the in-memory fake now exist, behind the default-off `s3` feature
+(D6). Still zero user-visible behaviour change: nothing consumes
+the client yet (Slices 3–5), the default build's dependency graph
+is byte-identical in shape to this branch's base (no aws/smithy/h2
+anywhere in the `lgl-server`/`lgl-cli` trees), and
+`cargo test --offline` works after a feature build.
+
+| Surface | Behaviour |
+|---|---|
+| `crates/s3` (new workspace member `lgl-s3`) | `ObjectStore` async trait (D2-A): `list(bucket, prefix)` (walks all pages), `stat`, `get_range(bucket, key, ByteRange)` → `ObjectStream`, `put(bucket, key, InputStream, content_length)` → `PutOutcome`, `delete` (idempotent). `ObjectStoreError`: `NotFound`/`Forbidden`/`Transient`/`Permanent`/`Other(sanitized)` + `is_retryable` (Transient only). ETag is never a content hash — stated on `ObjectMeta.etag` and `PutOutcome.etag`. `ByteRange` = `Inclusive{start,end}`/`From{start}`/`Last{suffix}`/`Whole`; document contract: end clamped (S3), unsatisfiable ⇒ `Permanent`, `Whole` is the empty-object-safe read. |
+| `client.rs` (AWS impl) | `S3ObjectStore::from_config(&StoreConfig, Option<&CollectionOverrides>)`: std AWS chain via `aws-config` (D4 env-only; no credentials anywhere in config/DB/logs). Per-collection `s3_region`/`s3_endpoint` win over `[s3]`/env (Slice 3 maps rows; this crate does not depend on storage/server). AWS virtual-hosted default; R2 = `endpoint_url` + `region = "auto"` (config only); `force_path_style` for dev backends. Explicit bounded timeouts (SDK defaults rejected for a bulk scanner): connect 5s, read (first byte) 30s, `operation_attempt_timeout = operation_timeout = 900s` (the TOTAL budget incl. retries — covers the 500 MiB upload cap at ~4.6 Mbps, caps any op at 15 min), `RetryConfig::standard().with_max_attempts(3)`. Streaming put is one-shot (SDK cannot replay); exact `content_length` size hint fails short/long bodies instead of truncating. Error mapper: S3 code first, HTTP status second (`err.meta().code()` + raw-response status); messages carry only `"<op>: <code|status>"` tokens — never SDK Display text. |
+| `fake.rs` (`FakeObjectStore`) | In-memory impl: explicit `create_bucket`, `enable_versioning` (monotonic synthetic `v<id>`), synthetic `fake-etag-<id>` (never content-derived), second-precision `last_modified`, page-size/continuation list simulation, literal S3 range semantics (clamp + `Permanent`), `content_length` mismatch fails and stores nothing, per-op `inject_failure` queues (all four error classes, each consumed once). Clone = shared state. Limits documented in the module (no version history, snapshot listing). |
+| Workspace + feature wiring (D6) | Root `Cargo.toml`: member + workspace deps only (`aws-sdk-s3`/`aws-config` `behavior-version-latest`, `bytes`, `http-body` — all pinned versions verified against docs.rs/crates.io: `aws-sdk-s3 1.167.0`, `aws-config 1.15.0`, unchanged since ADR). `lgl-server` + `lgl-cli`: `[features] s3 = ["dep:lgl-s3"]` + cfg-gated linkage import in `main.rs` (consumption is Slice 3+/6; the import only proves linkage for the cargo unused-dependency lint). `crates/s3/README.md` documents the SeaweedFS test run. |
+| D4 `--check-config` (NOT implemented — documented) | The credential-chain fail-closed check stays in Slice 3: `--check-config` never opens the DB (returns before `Db::open`) so "an s3 collection exists" is unknowable there, and chain *resolution* is not no-I/O (`load_defaults` is lazy but `.provide()` can reach IMDS; env-only presence would false-positive on file/IMDS creds). `config.rs` comment rewritten with both reasons. |
+| `ammonia 4.2.6 → 4.2.7` (lockfile, 1 line) | Pre-existing repo baseline failure blocked the brief's deny/audit gates: `ammonia 4.2.6` is yanked and vulnerable (RUSTSEC-2026-0716, XSS via `set` tag — the formats description sanitizer). The ADR already recorded this baseline as unrelated to S3; fixed by the advisory's own remedy (`cargo update -p ammonia --precise 4.2.7`; constraint `"4"` unchanged, no API change). No `.cargo/audit.toml` ignore added. |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean
+  (default AND `--all-features`; the doc-list lint and the cargo
+  `unused_dependencies` warning for the not-yet-consumed dep were
+  both fixed in code, not silenced);
+  `cargo test --workspace` **516 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 11, collfs 15, core 2, embed 8,
+  formats 47, jobs 4, s3 11, scanner 48, server 301, storage 50 —
+  s3 +11 new, all else unchanged), re-run after the ammonia bump
+  and after every change (notably the SeaweedFS mapping fix below).
+- `cargo test --workspace --offline` **516 passed, 0 failed**
+  after a `--features s3` build (D6 proof).
+- `--features s3` builds of `lgl-server` and `lgl-cli` green.
+- `cargo deny check` → `advisories ok, bans ok, licenses ok,
+  sources ok` exit 0 (after the ammonia bump; bans/licenses cover
+  the new aws/smithy tree within the repo allowlist).
+- `cargo audit --json --file ./Cargo.lock` → `vulnerabilities
+  { found: false, count: 0 }`, `warnings {}` exit 0.
+- Dependency-graph proof (`cargo tree -e no-dev -p lgl-server`):
+  default = 0 lines matching `aws-sdk-s3`/`smithy`/`h2 v`/
+  `aws-config`/`lgl-s3`; `--features s3` = 1 / 94 / 2 / 1 / 1
+  (same for `lgl-cli`). Default graphs contain no aws/smithy/h2.
+- Binary A/B (release, same target dir, same method as ADR):
+  `lgl-server` default **27,711,064** bytes vs `--features s3`
+  **29,175,568** bytes → delta **1,464,504 bytes (1.40 MiB)**,
+  well under the ADR's 17.00 MiB upper bound. Note: this is the
+  link-only skeleton (no call sites yet, so the linker GCs most
+  of the SDK); the functional delta grows when Slice 3 calls the
+  SDK, still bounded by 17.00 MiB.
+- SeaweedFS integration (digest re-verified at pull:
+  `sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef`
+  — matches ADR-0004 exactly; same run shape `server -s3 -dir
+  /data -volume.max=100`): `LGL_TEST_S3=1 cargo test -p lgl-s3
+  -- seaweedfs --nocapture` green. Trait round-trip passed
+  (put/stat/get/list/delete + `NotFound` after delete).
+  Capability table (data only, per adaptation — probes belong to
+  Slices 3/5):
+  - conditional PUT `If-None-Match: *`: **supported (412 on existing key)**
+  - version_id: **supported (distinct version ids per put)**
+- Real bug found live: SeaweedFS `HEAD` on a missing key returns
+  code `NotFound`, not `NoSuchKey` → the mapper classified it
+  `Permanent`. Fixed by adding `"NotFound"` to the 404 arm; the
+  integration test was red before the fix and green after
+  (positive control for the mapping).
+- Positive control (zero-to-one crate, per brief): pre-change
+  `cargo test -p lgl-s3` fails with `package ID specification
+  lgl-s3 did not match any packages` (crate did not exist); the
+  dependency-graph proof above is the other half of the honest
+  evidence (default graph has no aws tree before or after).
+- File-size note: `s3/src/client.rs` 404 lines and `fake.rs` 341,
+  `s3_tests.rs` 531: each is one cohesive area (the AWS impl +
+  its two stream adapters + the error mapper; the fake; the test
+  suite incl. the SeaweedFS probe) — kept whole per the no-
+  splinters rule.
+- `DESIGN.md` skipped: no user-visible surface.

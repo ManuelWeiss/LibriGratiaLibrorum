@@ -12,6 +12,7 @@ members = [
     "crates/cli",
     "crates/calibre",
     "crates/embed",
+    "crates/s3",
 ]
 resolver = "2"
 
@@ -53,7 +54,15 @@ tower = "0.5"
 tower-http = { version = "0.6", features = ["set-header"] }
 utoipa = "5"
 base64 = "0.22"
+bytes = "1"
 http-body-util = "0.1"
+http-body = "1"
+# S3 storage (ADR-0004): feature-gated behind `s3` on lgl-server /
+# lgl-cli (D6 — never in the default dependency graph, so offline
+# builds keep working). aws-config loads the env-only credential
+# chain (D4); behavior-version-latest per ADR.
+aws-config = { version = "1", features = ["behavior-version-latest"] }
+aws-sdk-s3 = { version = "1", features = ["behavior-version-latest"] }
 rust-embed = "8"
 rustls = "0.23"
 tokio-rustls = "0.26"
@@ -129,6 +138,7 @@ lgl-jobs = { version = "0.1.0", path = "crates/jobs" }
 lgl-calibre = { version = "0.1.0", path = "crates/calibre" }
 lgl-api = { version = "0.1.0", path = "crates/api" }
 lgl-embed = { version = "0.1.0", path = "crates/embed" }
+lgl-s3 = { version = "0.1.0", path = "crates/s3" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

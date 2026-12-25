@@ -1,0 +1,170 @@
+//! S3 object-store client + in-memory fake (ADR-0004).
+//!
+//! The [`ObjectStore`] trait is the async backend seam (D2-A)::
+//! download/content, the scanner, uploads, and physical move/copy all
+//! `await` these five operations. `SecureCollectionFs` stays
+//! local-only; this crate is its S3 counterpart, never a replacement.
+//!
+//! Two implementations:
+//! - [`S3ObjectStore`]: `aws-sdk-s3` over a client built by
+//!   [`S3ObjectStore::from_config`] (per-collection region/endpoint
+//!   overrides win over `[s3]`; credentials are env-only via the
+//!   standard AWS chain, D4).
+//! - [`FakeObjectStore`]: in-memory, with version-id simulation and
+//!   fault injection, so Slices 3–5 tests are hermetic.
+//!
+//! The crate is only linked with the `s3` cargo feature on
+//! `lgl-server` / `lgl-cli` (D6): default builds never contain the
+//! aws/smithy tree, and `cargo test --offline` keeps working.
+//!
+//! Shipped targets (config only, no code fork): AWS S3 (virtual-hosted
+//! default) and Cloudflare R2 (`endpoint_url` + `region = "auto"`).
+//! Capability probes (conditional write, versioning) are NEVER
+//! assumed: Slices 3/5 probe at runtime (ADR-0004 Consequences).
+
+mod client;
+mod error;
+mod fake;
+
+#[cfg(test)]
+mod s3_tests;
+
+pub use client::{CollectionOverrides, S3ObjectStore, StoreConfig};
+pub use error::ObjectStoreError;
+pub use fake::FakeObjectStore;
+
+use bytes::Bytes;
+use futures_core::Stream;
+use std::pin::Pin;
+use time::OffsetDateTime;
+
+/// Chunk stream returned by [`ObjectStore::get_range`]: yields the
+/// object's bytes in order, ends with `None`, and fails mid-stream
+/// with a [`ObjectStoreError`] when the connection dies.
+pub type ObjectStream = Pin<Box<dyn Stream<Item = Result<Bytes, ObjectStoreError>> + Send + Sync>>;
+
+/// Chunk stream consumed by [`ObjectStore::put`]: yields the bytes to
+/// upload in order. One-shot by definition: a failed `put` consumes
+/// the stream and the caller must retry with a fresh one (the SDK
+/// cannot replay a streaming request body).
+pub type InputStream = Pin<Box<dyn Stream<Item = Result<Bytes, ObjectStoreError>> + Send + Sync>>;
+
+/// One stored object: the metadata half of `list` / `stat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectMeta {
+    /// Full object key (bucket + key are the request addressing).
+    pub key: String,
+    /// Object size in bytes.
+    pub size: u64,
+    /// Server-side last-modified, second precision on S3 (ADR-0004:
+    /// never rely on sub-second differences; the content fingerprint
+    /// is the change-detection authority, not this timestamp).
+    pub last_modified: Option<OffsetDateTime>,
+    /// Entity tag exactly as returned by the store, usually quoted.
+    ///
+    /// ETag is never treated as a content hash: single-part PUTs
+    /// happen to be MD5s, but multipart ETags are `"<hash>-<count>"`
+    /// and encode no content-hash meaning (ADR-0004).
+    pub etag: Option<String>,
+    /// Version id when the bucket has versioning enabled (`None` on
+    /// unversioned buckets; `list` entries never carry one — only
+    /// `stat` does, see [`client`](crate::client) docs).
+    pub version_id: Option<String>,
+}
+
+/// A byte range for [`ObjectStore::get_range`], in S3 `Range` syntax:
+///
+/// - [`ByteRange::Whole`]: the whole object (no `Range` header);
+///   the empty object reads as an empty stream.
+/// - [`ByteRange::Inclusive`]: `bytes=start-end`; `end` is CLAMPED
+///   to the last byte (S3 semantics); `start >= size` fails with
+///   [`ObjectStoreError::Permanent`].
+/// - [`ByteRange::From`]: `bytes=start-`; `start >= size` fails
+///   with `Permanent` (use [`ByteRange::Whole`] for empty objects —
+///   `From { start: 0 }` on one is unsatisfiable, exactly like S3).
+/// - [`ByteRange::Last`]: `bytes=-suffix`; `suffix` past the start
+///   returns the whole object; `suffix == 0` or an empty object
+///   fails with `Permanent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRange {
+    /// `bytes=start-end` (end inclusive, clamped by the store).
+    Inclusive { start: u64, end: u64 },
+    /// `bytes=start-` to the end of the object.
+    From { start: u64 },
+    /// `bytes=-suffix`, the last `suffix` bytes of the object.
+    Last { suffix: u64 },
+    /// The whole object (no `Range` header sent).
+    Whole,
+}
+
+impl ByteRange {
+    /// The S3 `Range` header value, or `None` for [`ByteRange::Whole`]
+    /// (no header is sent — the empty-object-safe whole read).
+    pub(crate) fn range_header(self) -> Option<String> {
+        match self {
+            ByteRange::Inclusive { start, end } => Some(format!("bytes={start}-{end}")),
+            ByteRange::From { start } => Some(format!("bytes={start}-")),
+            ByteRange::Last { suffix } => Some(format!("bytes=-{suffix}")),
+            ByteRange::Whole => None,
+        }
+    }
+}
+
+/// Result of a successful [`ObjectStore::put`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutOutcome {
+    /// Entity tag of the stored object.
+    ///
+    /// ETag is never treated as a content hash (single-part PUTs are
+    /// MD5-shaped, multipart ETags are `"<hash>-<count>"`).
+    pub etag: Option<String>,
+    /// Version id assigned when bucket versioning is enabled.
+    pub version_id: Option<String>,
+}
+
+/// The async S3 object-store seam (ADR-0004 D2-A).
+///
+/// All methods are direct `.await` calls (never `block_in_place`,
+/// `Handle::block_on`, or inline blocking — ADR's async spike
+/// measured the panics). `spawn_blocking` is the only sanctioned
+/// bridge if a legacy sync caller ever needs one.
+#[async_trait::async_trait]
+pub trait ObjectStore: Send + Sync {
+    /// Every object under `prefix` in `bucket`, walking all pages.
+    /// Keys come back in S3 order (lexicographic). Any enumeration
+    /// failure fails the whole call — there is no partial listing
+    /// (Slice 4 relies on this: an enumeration error blocks
+    /// missing-marking, exactly like the local walk rule).
+    async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectMeta>, ObjectStoreError>;
+
+    /// Metadata for one object. Missing bucket or key is
+    /// [`ObjectStoreError::NotFound`].
+    async fn stat(&self, bucket: &str, key: &str) -> Result<ObjectMeta, ObjectStoreError>;
+
+    /// A byte stream of `range` over one object. Missing object is
+    /// `NotFound`; an unsatisfiable range is `Permanent`. The stream
+    /// itself yields `Transient` when a connection dies mid-read.
+    async fn get_range(
+        &self,
+        bucket: &str,
+        key: &str,
+        range: ByteRange,
+    ) -> Result<ObjectStream, ObjectStoreError>;
+
+    /// Upload `body` as one object, expecting exactly
+    /// `content_length` bytes. The stream is consumed (see
+    /// [`InputStream`]). Errors: `NotFound` (bucket), `Forbidden`,
+    /// `Transient` (retryable), `Permanent` (e.g. length mismatch),
+    /// `Other` (unclassified).
+    async fn put(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: InputStream,
+        content_length: u64,
+    ) -> Result<PutOutcome, ObjectStoreError>;
+
+    /// Delete an object. Idempotent like S3: deleting a missing key
+    /// succeeds (deleting a missing bucket is `NotFound`).
+    async fn delete(&self, bucket: &str, key: &str) -> Result<(), ObjectStoreError>;
+}
