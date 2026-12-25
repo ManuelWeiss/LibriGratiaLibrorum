@@ -213,6 +213,16 @@ pub(crate) async fn index_cmd(
     let identity = embedder.map(|e| e.embedding_identity());
     let (mut indexed, mut skipped, mut failed) = (0usize, 0usize, 0usize);
     for coll in &colls {
+        // S3 collections have no local files to index (Slice 4's
+        // scan owns any future bytes); skip them, never open a
+        // NULL root.
+        let Some(coll_root) = coll.root_path.as_deref() else {
+            println!(
+                "warning: s3 collection {} skipped (no local files)",
+                coll.name
+            );
+            continue;
+        };
         for row in db.list_files_by_collection(coll.id).await? {
             if row.format != "epub" || row.status != "present" {
                 continue;
@@ -235,7 +245,7 @@ pub(crate) async fn index_cmd(
                 skipped += 1;
                 continue;
             }
-            let path = Path::new(&coll.root_path).join(&row.rel_path_raw);
+            let path = Path::new(coll_root).join(&row.rel_path_raw);
             let mut f = match std::fs::File::open(&path) {
                 Ok(f) => f,
                 Err(e) => {

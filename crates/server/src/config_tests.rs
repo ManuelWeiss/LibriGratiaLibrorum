@@ -167,3 +167,80 @@ fn embeddings_file_parses() {
     assert_eq!(cfg.embeddings.dims, 384);
     assert!(cfg.validate().is_ok());
 }
+
+#[test]
+fn s3_defaults_are_aws_sane() {
+    let c = AppConfig::default();
+    assert_eq!(c.s3.region, None);
+    assert_eq!(c.s3.endpoint_url, None);
+    assert!(!c.s3.force_path_style);
+    assert!(c.validate().is_ok());
+}
+
+#[test]
+fn s3_file_parses() {
+    let text = "[s3]\nregion = \"us-east-1\"\nendpoint_url = \"https://s3.example.com\"\nforce_path_style = true\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    let cfg = AppConfig::from_file(Some(path.to_str().unwrap())).unwrap();
+    assert_eq!(cfg.s3.region.as_deref(), Some("us-east-1"));
+    assert_eq!(
+        cfg.s3.endpoint_url.as_deref(),
+        Some("https://s3.example.com")
+    );
+    assert!(cfg.s3.force_path_style);
+    assert!(cfg.validate().is_ok());
+    // R2 shape: region `auto` + its endpoint, virtual-hosted false.
+    let text = "[s3]\nregion = \"auto\"\nendpoint_url = \"https://abc.r2.cloudflarestorage.com\"\n";
+    let path2 = tmp.path().join("config2.toml");
+    std::fs::write(&path2, text).unwrap();
+    let cfg2 = AppConfig::from_file(Some(path2.to_str().unwrap())).unwrap();
+    assert_eq!(cfg2.s3.region.as_deref(), Some("auto"));
+    assert!(!cfg2.s3.force_path_style);
+    assert!(cfg2.validate().is_ok());
+}
+
+#[test]
+fn s3_validate_rejects_bad_region_and_endpoint() {
+    for bad_region in ["", "bad region", "has/slash"] {
+        assert!(
+            AppConfig {
+                s3: crate::config::S3Config {
+                    region: Some(bad_region.to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .validate()
+            .is_err(),
+            "region {bad_region:?} must fail"
+        );
+    }
+    for bad_ep in ["ftp://host", "http://", "no-scheme", "http://has space"] {
+        assert!(
+            AppConfig {
+                s3: crate::config::S3Config {
+                    endpoint_url: Some(bad_ep.to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .validate()
+            .is_err(),
+            "endpoint {bad_ep:?} must fail"
+        );
+    }
+    assert!(
+        AppConfig {
+            s3: crate::config::S3Config {
+                region: Some("us-east-1".to_string()),
+                endpoint_url: Some("http://127.0.0.1:18333".to_string()),
+                force_path_style: true,
+            },
+            ..Default::default()
+        }
+        .validate()
+        .is_ok()
+    );
+}

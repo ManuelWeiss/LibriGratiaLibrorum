@@ -3,7 +3,8 @@
 # LGL_OUTBOX_RETENTION_DAYS, LGL_SSE_MAX_CONNECTIONS,
 # LGL_SSE_MAX_CONNECTIONS_PER_USER, LGL_MAX_UPLOAD_BYTES,
 # LGL_UPLOADS_COLLECTION, LGL_WATCHED_DIR,
-# LGL_WATCHED_DELETE_ON_IMPORT, LGL_WATCHED_POLL_SECS.
+# LGL_WATCHED_DELETE_ON_IMPORT, LGL_WATCHED_POLL_SECS,
+# LGL_S3_REGION, LGL_S3_ENDPOINT_URL, LGL_S3_FORCE_PATH_STYLE.
 
 # Loopback by default. Expose via reverse proxy or explicit Docker -p.
 bind_addr = "127.0.0.1:8080"
@@ -110,3 +111,17 @@ max_upload_bytes = 524288000
 # enabled = false
 # model = "nomic-embed-text-v1.5"      # or "...-quantized" (int8)
 # dims = 512                           # Matryoshka width 64..=768
+
+# S3 object storage (ADR-0004): endpoint defaults for s3-backed
+# collections. Credentials are NEVER in this file (standard AWS env
+# chain at use time; never in the DB, never in logs). Defaults are
+# AWS-sane: no forced endpoint (virtual-hosted style), no region
+# override, virtual-hosted addressing. Cloudflare R2 overrides
+# region = "auto" + endpoint_url = "https://<account>.r2.cloudflarestorage.com".
+# `--check-config` validates the shape of this table only; no bucket
+# is reached. Env overrides: LGL_S3_REGION, LGL_S3_ENDPOINT_URL,
+# LGL_S3_FORCE_PATH_STYLE.
+# [s3]
+# region = "us-east-1"                 # or "auto" for R2
+# endpoint_url = "https://s3.example.com"  # unset = AWS
+# force_path_style = false

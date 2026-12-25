@@ -64,10 +64,13 @@ fn dest_rel_path(
     dst: &CollectionRow,
     file: &BookFileRow,
 ) -> Option<(String, String)> {
-    let abs = std::path::PathBuf::from(&src.root_path).join(&file.rel_path_raw);
-    let under = abs
-        .strip_prefix(std::path::PathBuf::from(&dst.root_path))
-        .ok()?;
+    // S3 collections have no local root to strip (Slice 5 owns the
+    // s3 transfer path); `None` funnels into the generic
+    // not-movable refusal, never a fabricated path.
+    let src_root = src.root_path.as_ref()?;
+    let dst_root = dst.root_path.as_ref()?;
+    let abs = std::path::PathBuf::from(src_root).join(&file.rel_path_raw);
+    let under = abs.strip_prefix(std::path::PathBuf::from(dst_root)).ok()?;
     if under.as_os_str().is_empty() {
         return None;
     }
@@ -106,7 +109,12 @@ fn verify_present_under_dest(
     expected_size: i64,
 ) -> Result<String, VerifyError> {
     use std::io::Read as _;
-    let fs = lgl_collfs::open_collection(std::path::Path::new(&dst.root_path), dst.follow_symlinks)
+    // S3 destinations cannot be verified against local bytes (Slice
+    // 5); report them as not-there (a refusal), never open a NULL root.
+    let Some(dst_root) = dst.root_path.as_deref() else {
+        return Err(VerifyError::NotThere);
+    };
+    let fs = lgl_collfs::open_collection(std::path::Path::new(dst_root), dst.follow_symlinks)
         .map_err(|e| VerifyError::Io(e.to_string()))?;
     let rel = lgl_collfs::RelativePath {
         raw: raw.to_string(),

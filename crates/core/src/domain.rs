@@ -51,15 +51,25 @@ pub enum FileStatus {
     Missing,
 }
 
-/// A registered library root.
+/// A registered library root. For `backend == "local"` the root is a
+/// filesystem directory (`root_path` is `Some`); for `backend == "s3"`
+/// the root is a bucket + key prefix (`root_path` is `None` and the
+/// `s3_*` fields describe the object location). `root_path` is never a
+/// display string for s3 rows: it stays NULL in the database and here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Collection {
     pub uuid: Uuid,
     pub name: String,
-    pub root_path: String,
+    pub root_path: Option<String>,
     pub mode: CollectionMode,
     pub follow_symlinks: bool,
     pub owner_user_id: Option<Uuid>,
+    /// `"local"` or `"s3"` (mirrors `collections.backend`).
+    pub backend: String,
+    pub s3_bucket: Option<String>,
+    pub s3_prefix: Option<String>,
+    pub s3_region: Option<String>,
+    pub s3_endpoint: Option<String>,
 }
 
 /// A logical book: what users browse. Survives file moves and renames.

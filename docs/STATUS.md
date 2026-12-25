@@ -4061,3 +4061,72 @@ Robust over optimal for SMB shares that refuse `stat` (O_PATH) with EPERM on som
   rows `present`. Neither discover rescue arm ran live; the `FailFs`
   unit tests are the contract for those arms (see report).
 
+## S3 storage Slice 1: schema + config + collection CRUD, zero S3 I/O (`opencode/s3-schema`)
+
+A collection can now be *registered* as `backend = "s3"` (bucket /
+prefix / region / endpoint) and validated end-to-end, with no S3
+client, no `aws-sdk` dependency, and no bucket ever contacted. All
+local behaviour is byte-identical (full existing suite green; the
+only wire deltas are additive: the create DTO gains optional
+`backend`/`s3_*` fields and `path` becomes schema-optional while
+the handler still 400s a missing local path exactly as before).
+
+| Surface | Behaviour |
+|---|---|
+| Migration `0012` (`-- no-transaction`) | `collections` rebuilt: `root_path` nullable (NULL for s3, UNIQUE still allows many NULLs), `backend TEXT NOT NULL DEFAULT 'local' CHECK (backend IN ('local','s3'))`, `s3_bucket`/`s3_prefix`/`s3_region`/`s3_endpoint`, cross-column CHECK (local: root non-NULL + s3 NULLs; s3: root NULL + bucket/prefix non-NULL non-empty), partial unique index `(s3_bucket, s3_prefix) WHERE backend = 's3'`. `-- no-transaction` is required: `root_path` cannot lose NOT NULL without a rebuild, and a transactional `DROP` of the `collections` parent with FK on would cascade-delete `book_files` / `collection_access` / `scanner_state` children while `PRAGMA foreign_keys=OFF` is a no-op in a transaction; the file disables FK outside `BEGIN`, copies with explicit column lists (existing rows keep every value, now `backend='local'`), drops, renames, and restores FK `ON` before COMMIT. |
+| Storage rows | `CollectionRow` / `VisibleCollection` / `VisibleDownloadRow`: `root_path: Option<String>` + `backend` + four `s3_*` fields; `CollectionRow::into_domain` mirrors them into `lgl_core::Collection` (same shape change). Local rows map identically (`Some(path)`, `backend="local"`, s3 fields `None`). `visible_collections` and `visible_book_file` SELECTs carry the new columns for both backends. New dep edge: `lgl-storage` → `lgl-collfs` (workspace path dep only, so `Db::create_s3_collection` reuses `lgl_collfs::check_components` for prefix keys — no new external dep; `Cargo.lock` one edge only). |
+| `Db::create_s3_collection` + validators | `validate_s3_bucket` (trimmed, non-empty, no `/` `\` whitespace/control), `validate_s3_prefix` (verbatim, `check_components` + backslash rejection; empty prefix = bucket root rejected in this slice), `validate_s3_region`/`validate_s3_endpoint` (optional; endpoint must be `http(s)` with a host). All surface as `StorageError::InvalidInput`; duplicate `(bucket, prefix)` surfaces as `Conflict` via the partial index (exact parallel of name/root duplicates). `s3_bucket_prefix_in_use` is the fast-path helper; the index is authoritative under races. |
+| NULL `root_path` consumers (no panics, fail closed) | Scanner `scan_collection`/`run_scan` → `Aborted` + warning (nothing marked missing); `watch_sched` → bail; download+content (`open_visible_book_file`) → 503 `file_unavailable`; physical `verify_source`/`stage_and_commit`/cleanup/delete → `NotMovable`/job-failure/no-op (Slice 5 owns the s3 copy path); transfer `dest_rel_path`/`verify_present_under_dest` → generic not-movable; upload/watch destinations exclude s3 (`backend == "local"` filter) + `import_validated` backstop; CLI `index` skips s3 collections with a warning, `collection-list` prints `s3://bucket/prefix` as a human label only (DB stays NULL). |
+| `POST /api/v1/collections` | `backend` optional, default `local`; s3 requires `s3_bucket`+`s3_prefix` (`s3_region`/`s3_endpoint` optional), rejects a non-empty `path` (400), skips `allowed_roots` + `open_collection`, is ADMIN-ONLY (non-admin 403 `forbidden`, generic like the allowlist denial), duplicate bucket/prefix 409 `conflict`, bad location 400 `invalid_input`. Responses are the existing `CollectionDto` — no `root_path`/s3 fields leak (wire identical for local payloads). OpenAPI descriptions updated; `docs/openapi.json` regenerated. |
+| `[s3]` config | `S3Config { region, endpoint_url, force_path_style }` + `LGL_S3_REGION` / `LGL_S3_ENDPOINT_URL` / `LGL_S3_FORCE_PATH_STYLE` (empty env values ignored). Defaults AWS-sane (no region/endpoint, virtual-hosted). `--check-config` validates shape only; no client, no reachability, no credential-chain check in this slice (ADR D4 fail-closed is Slice 2+ work; `config.rs` documents the deferral). `config.example.toml` + `docs/configuration.md` updated. No secrets in config, DB (`settings_json` untouched), or logs. |
+| Tests | `storage_s3_tests.rs` (6): s3 round-trip incl. `into_domain` + both `visible_collections` arms, local-identical mapping, duplicate/variant matrix, validation rejects, validators, 0011→0012 upgrade proof (`run_to(11)`, local row + `book_files` + `scanner_state` preserved, `pragma_foreign_key_check` clean, partial-index + cross-CHECKs enforced, `integrity_check: ok`). `config_tests` (+3): defaults, file parse (AWS + R2 shapes), shape rejects. `contract_collections_tests::collections_create_s3_contract`: admin s3 201 (DTO has no root/s3 fields, DB row verified), non-admin 403, duplicate 409, bad backend/bucket/prefix/path 400s, original 3-field local payload unchanged. |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean
+  (one `derivable_impls` fixed by deriving `Default`, one
+  `too_many_arguments` allowed on `create_s3_collection` following
+  the existing `books.rs` pattern);
+  `cargo test --workspace` **505 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 11, collfs 15, core 2, embed 8,
+  formats 47, jobs 4, scanner 48, server 301, storage 50 —
+  storage +6 new, server +4 new, all else unchanged).
+  `LGL_WRITE_SPEC=1 cargo test -p lgl-server spec_export`
+  regenerated `docs/openapi.json` (drift check green after).
+- `--check-config`: sample `[s3]` (AWS + R2 shapes) →
+  `config ok: bind=127.0.0.1:18091 data_dir=/tmp/opencode/s3-live/data`
+  exit 0; malformed `endpoint_url = "ftp://not-http"` →
+  `Error: s3.endpoint_url must be an http(s) URL with a host`
+  exit 1; `LGL_S3_REGION="auto"` + R2 endpoint env → `config ok`
+  exit 0 (full outputs in the slice report).
+- Live curl (debug binaries, temp data dir, fresh admin + alice):
+  local 3-field create → 201 (DTO identical);
+  admin s3 create → 201 `{name: s3-live, level: write, owner: true}`;
+  alice s3 create → 403 `{"title":"forbidden",...}`;
+  duplicate `(my-bucket, books/main)` → 409
+  `{"title":"conflict","detail":"s3 bucket/prefix already in use"}`;
+  bad prefix `../escape` → 400 `{"title":"invalid_input",...}`;
+  list shows both collections with the same DTO shape.
+  DB: `s3-live|s3||my-bucket|books/main|...` (NULL `root_path`);
+  `lgl collection-list` shows the `s3://my-bucket/books/main` label;
+  `lgl scan s3-live` → `Aborted gen=0` + warning (exit 1 via CLI
+  bail, nothing marked missing); `lgl reindex` → `integrity_check: ok`.
+- Positive control (real red): the post-change s3 create curl
+  against the **pre-change** binary (clean worktree at `1dcea61`,
+  test file copied in) → `400 invalid request body` (the old DTO's
+  `deny_unknown_fields` rejects `backend`/`s3_*`); the new storage
+  tests against pre-change sources fail to compile
+  (`no method named create_s3_collection`, `no field backend`,
+  `no field s3_prefix`, …) since the surface does not exist yet —
+  a runtime assertion red is impossible for a zero-to-one surface,
+  so the HTTP 400-vs-201 pair + the compile-failure are the
+  honest evidence. Post-change the same flows are 201 / green.
+- File-size note: `storage/src/collections.rs` is now 418 lines
+  (was 246) and `server/src/collections.rs` 560 lines (was 401):
+  both stay whole by design (one module per cohesive area —
+  validators sit next to `create_s3_collection`, the handler's
+  validation order stays explicit in one place); no splinter split.
+- `DESIGN.md` skipped: no visual tokens; the API change is
+  additive (old payloads remain valid with identical responses).
+

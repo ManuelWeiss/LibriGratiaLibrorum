@@ -262,3 +262,151 @@ async fn collections_create_contract() {
         "empty-config message must say why: {v}"
     );
 }
+
+#[tokio::test]
+async fn collections_create_s3_contract() {
+    let (_dir, db, app) = db_app_with_roots(true, vec![]).await;
+    let _ = seed_library_users(&db).await;
+    let spec = served_spec(app.clone()).await;
+    let (admin_headers, _) = login_ok(app.clone(), "admin", "admin-password-123").await;
+    let admin_cookie = cookie_from(&admin_headers);
+    let (alice_cookie, bob_cookie) = alice_bob_cookies(app.clone()).await;
+
+    // Admin s3 create (no allowed_roots configured at all: the s3
+    // branch must not consult it). Wire shape is the existing DTO,
+    // with no root/s3 fields leaked.
+    let body = serde_json::json!({
+        "name": "s3-main",
+        "backend": "s3",
+        "s3_bucket": "my-bucket",
+        "s3_prefix": "books/main",
+        "s3_region": "us-east-1",
+        "s3_endpoint": "https://s3.example.com",
+        "mode": "readonly",
+    })
+    .to_string();
+    let (s, _, resp) = send(
+        app.clone(),
+        "POST",
+        "/api/v1/collections",
+        Some(&admin_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{}", String::from_utf8_lossy(&resp));
+    assert_valid_response_body(&spec, "post", "/api/v1/collections", s, &resp);
+    let created: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+    assert_eq!(created["name"], "s3-main");
+    assert_eq!(created["mode"], "readonly");
+    assert_eq!(created["level"], "write");
+    assert_eq!(created["owner"], true, "{created}");
+    assert!(
+        created.get("root_path").is_none(),
+        "root_path never exposed: {created}"
+    );
+    assert!(
+        created.get("s3_bucket").is_none(),
+        "s3 fields never exposed: {created}"
+    );
+    // The row is a real s3 registration (NULL root_path in the DB).
+    let stored = db.get_collection_by_name("s3-main").await.unwrap();
+    assert_eq!(stored.backend, "s3");
+    assert_eq!(stored.root_path, None);
+    assert_eq!(stored.s3_prefix.as_deref(), Some("books/main"));
+
+    // Non-admin s3 create is 403 forbidden (generic, mirroring the
+    // allowlist denial).
+    let body = serde_json::json!({
+        "name": "alice-s3",
+        "backend": "s3",
+        "s3_bucket": "my-bucket",
+        "s3_prefix": "books/alice",
+        "mode": "readonly",
+    })
+    .to_string();
+    let (s, h, b) = send(
+        app.clone(),
+        "POST",
+        "/api/v1/collections",
+        Some(&alice_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "forbidden");
+    assert_declared_status(&spec, "post", "/api/v1/collections", s);
+    let _ = bob_cookie;
+
+    // Duplicate (bucket, prefix) under a fresh name is 409.
+    let body = serde_json::json!({
+        "name": "s3-dup",
+        "backend": "s3",
+        "s3_bucket": "my-bucket",
+        "s3_prefix": "books/main",
+        "mode": "readonly",
+    })
+    .to_string();
+    let (s, h, b) = send(
+        app.clone(),
+        "POST",
+        "/api/v1/collections",
+        Some(&admin_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let v = assert_problem(&spec, &h, &b, s);
+    assert_eq!(v["title"], "conflict");
+    assert_declared_status(&spec, "post", "/api/v1/collections", s);
+
+    // Bad backend, bad bucket/prefix, and a non-empty path with s3
+    // are all 400 invalid_input.
+    for body in [
+        serde_json::json!({"name": "bad-be", "backend": "webdav", "s3_bucket": "b", "s3_prefix": "p", "mode": "readonly"}).to_string(),
+        serde_json::json!({"name": "bad-bucket", "backend": "s3", "s3_bucket": "", "s3_prefix": "p", "mode": "readonly"}).to_string(),
+        serde_json::json!({"name": "bad-prefix", "backend": "s3", "s3_bucket": "b", "s3_prefix": "../p", "mode": "readonly"}).to_string(),
+        serde_json::json!({"name": "bad-prefix2", "backend": "s3", "s3_bucket": "b", "s3_prefix": "a//b", "mode": "readonly"}).to_string(),
+        serde_json::json!({"name": "bad-path", "backend": "s3", "path": "/tmp", "s3_bucket": "b", "s3_prefix": "p", "mode": "readonly"}).to_string(),
+        serde_json::json!({"name": "local-missing-path", "mode": "readonly"}).to_string(),
+    ] {
+        let (s, h, b) = send(
+            app.clone(),
+            "POST",
+            "/api/v1/collections",
+            Some(&admin_cookie),
+            None,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "body {body}");
+        let v = assert_problem(&spec, &h, &b, s);
+        assert_eq!(v["title"], "invalid_input", "body {body}");
+    }
+
+    // Local creation with the original 3-field payload still works
+    // unchanged (needs a real dir; use the fixture's temp dir).
+    let local_dir = _dir.path().join("local-s3-check");
+    std::fs::create_dir_all(&local_dir).unwrap();
+    let body = serde_json::json!({
+        "name": "local-still-ok",
+        "path": local_dir.to_str().unwrap(),
+        "mode": "readonly",
+    })
+    .to_string();
+    let (s, _, resp) = send(
+        app.clone(),
+        "POST",
+        "/api/v1/collections",
+        Some(&admin_cookie),
+        None,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{}", String::from_utf8_lossy(&resp));
+    let created: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+    assert_eq!(created["name"], "local-still-ok");
+}

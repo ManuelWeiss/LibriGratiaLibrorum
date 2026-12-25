@@ -14,6 +14,7 @@ sqlx.workspace = true
 uuid.workspace = true
 blake3.workspace = true
 lgl-core.workspace = true
+lgl-collfs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

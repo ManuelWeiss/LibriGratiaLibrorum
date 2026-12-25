@@ -21,7 +21,8 @@ TOML file + `LGL_` env overrides. See `config.example.toml`.
 Validation (fail fast at startup): `trusted_proxies` without `base_url` is an
 error; `allow_basic_over_http_lan` with `https_enforced=true` is an error;
 `max_upload_bytes` zero or over 2 GB is an error; `watched_poll_secs` zero is
-an error.
+an error; a malformed `[s3]` (`region` not a token, `endpoint_url` not an
+`http(s)` URL with a host) is an error (shape only — see below).
 
 Validate without starting: `lgl-server --config config.toml --check-config`.
 
@@ -65,3 +66,20 @@ commands are in [`README.md`](../README.md), "Optional: semantic embeddings").
   (`search_document: ` / `search_query: ` prefixes are applied to
   documents/queries). Changing `model` or `dims` re-embeds on the next
   scan/`lgl index` (the stored identity invalidates).
+
+## S3 object storage (`[s3]`, ADR-0004 Slice 1)
+
+S3-backed collections register a bucket + key prefix (`POST
+/api/v1/collections` with `backend: "s3"`, admin-only). The `[s3]`
+table (`region`, `endpoint_url`, `force_path_style`) plus the
+`LGL_S3_REGION` / `LGL_S3_ENDPOINT_URL` / `LGL_S3_FORCE_PATH_STYLE`
+env overrides hold endpoint defaults only. Credentials are NEVER
+here: the standard AWS env chain (`AWS_ACCESS_KEY_ID` /
+`AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, or IAM roles)
+supplies them at use time; the config file, the database, and the
+logs never carry them. Defaults are AWS-sane (no forced endpoint,
+no region override, virtual-hosted addressing); Cloudflare R2
+overrides both (`region = "auto"`,
+`endpoint_url = "https://<account>.r2.cloudflarestorage.com"`).
+`--check-config` validates the shape of this table only — in
+Slice 1 no bucket is ever reached.

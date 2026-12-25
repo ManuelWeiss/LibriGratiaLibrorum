@@ -218,7 +218,8 @@ impl Db {
             sqlx::query_as(
                 "SELECT bf.id AS file_id, bf.book_id, bf.collection_id,
                         bf.rel_path_raw, bf.rel_path_norm, bf.format, bf.size,
-                        c.root_path, c.follow_symlinks
+                        c.root_path, c.follow_symlinks, c.backend, c.s3_bucket,
+                        c.s3_prefix, c.s3_region, c.s3_endpoint
                  FROM books b
                  JOIN book_files bf ON bf.book_id = b.id
                  JOIN collections c ON c.id = bf.collection_id
@@ -234,7 +235,8 @@ impl Db {
             sqlx::query_as(
                 "SELECT bf.id AS file_id, bf.book_id, bf.collection_id,
                         bf.rel_path_raw, bf.rel_path_norm, bf.format, bf.size,
-                        c.root_path, c.follow_symlinks
+                        c.root_path, c.follow_symlinks, c.backend, c.s3_bucket,
+                        c.s3_prefix, c.s3_region, c.s3_endpoint
                  FROM books b
                  JOIN book_files bf ON bf.book_id = b.id
                  JOIN collections c ON c.id = bf.collection_id

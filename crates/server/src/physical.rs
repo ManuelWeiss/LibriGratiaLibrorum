@@ -100,7 +100,14 @@ fn mode_allowed(mode: &str, src: &CollectionRow, dest: &CollectionRow) -> bool {
 /// refusal; genuine host I/O problems stay distinct so HTTP can 500
 /// them (mirror the transfer verifier's `VerifyError` split).
 fn verify_source(src: &CollectionRow, file: &BookFileRow) -> Result<String, TransferReject> {
-    let fs = lgl_collfs::open_collection(std::path::Path::new(&src.root_path), src.follow_symlinks)
+    // S3 sources have no local bytes to verify (Slice 5 owns the
+    // s3 copy path); refuse as not-movable, never open a NULL root.
+    let Some(src_root) = src.root_path.as_deref() else {
+        return Err(TransferReject::NotMovable(
+            "source is not a local collection".to_string(),
+        ));
+    };
+    let fs = lgl_collfs::open_collection(std::path::Path::new(src_root), src.follow_symlinks)
         .map_err(|e| TransferReject::Io(e.to_string()))?;
     let rel = RelativePath::new(file.rel_path_raw.clone(), file.rel_path_norm.clone());
     let meta = fs.stat(&rel).map_err(|e| match e {
@@ -377,9 +384,14 @@ async fn stage_and_commit(
     plan: &mut CopyMovePlan,
     files_by_id: &std::collections::HashMap<i64, BookFileRow>,
 ) -> Result<Vec<Staged>, (String, Vec<Staged>)> {
-    let dst_fs =
-        lgl_collfs::open_collection(std::path::Path::new(&dest.root_path), dest.follow_symlinks)
-            .map_err(|e| (format!("destination root unreadable: {e}"), Vec::new()))?;
+    let Some(dest_root) = dest.root_path.as_deref() else {
+        return Err((
+            "destination is not a local collection".to_string(),
+            Vec::new(),
+        ));
+    };
+    let dst_fs = lgl_collfs::open_collection(std::path::Path::new(dest_root), dest.follow_symlinks)
+        .map_err(|e| (format!("destination root unreadable: {e}"), Vec::new()))?;
     let mut staged: Vec<Staged> = Vec::new();
     let physical = mode == "physical";
     // One normalized staging loop (physical moves + copy inserts):
@@ -441,16 +453,20 @@ async fn stage_and_commit(
                     std::mem::take(&mut staged),
                 )
             })?;
-        let src_fs = lgl_collfs::open_collection(
-            std::path::Path::new(&src_coll.root_path),
-            src_coll.follow_symlinks,
-        )
-        .map_err(|e| {
-            (
-                format!("source root unreadable: {e}"),
+        let Some(src_root) = src_coll.root_path.as_deref() else {
+            return Err((
+                "source is not a local collection".to_string(),
                 std::mem::take(&mut staged),
-            )
-        })?;
+            ));
+        };
+        let src_fs =
+            lgl_collfs::open_collection(std::path::Path::new(src_root), src_coll.follow_symlinks)
+                .map_err(|e| {
+                (
+                    format!("source root unreadable: {e}"),
+                    std::mem::take(&mut staged),
+                )
+            })?;
         let (size, mtime_ns, fingerprint, wrote) =
             stage_file(&*src_fs, &*dst_fs, file, &item.dest_raw, &item.dest_norm).map_err(|m| {
                 (
@@ -515,8 +531,10 @@ fn cleanup_staged(dest: &CollectionRow, staged: &[Staged]) {
     if wrote.is_empty() {
         return;
     }
-    let Ok(fs) =
-        lgl_collfs::open_collection(std::path::Path::new(&dest.root_path), dest.follow_symlinks)
+    let Some(dest_root) = dest.root_path.as_deref() else {
+        return;
+    };
+    let Ok(fs) = lgl_collfs::open_collection(std::path::Path::new(dest_root), dest.follow_symlinks)
     else {
         return;
     };
@@ -562,8 +580,11 @@ async fn delete_one_source(db: &Db, collection_id: i64, raw: &str, norm: &str) {
             return;
         }
     };
-    let Ok(fs) =
-        lgl_collfs::open_collection(std::path::Path::new(&coll.root_path), coll.follow_symlinks)
+    let Some(coll_root) = coll.root_path.as_deref() else {
+        tracing::warn!(collection_id, "move source delete: not a local collection");
+        return;
+    };
+    let Ok(fs) = lgl_collfs::open_collection(std::path::Path::new(coll_root), coll.follow_symlinks)
     else {
         tracing::warn!(collection_id, "move source delete: root unreadable");
         return;

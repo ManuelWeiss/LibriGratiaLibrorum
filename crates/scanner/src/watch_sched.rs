@@ -18,7 +18,10 @@ impl Watcher {
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> anyhow::Result<()> {
         let coll = db.get_collection_by_name(&collection).await?;
-        let root = PathBuf::from(&coll.root_path);
+        let Some(root_path) = coll.root_path.as_deref() else {
+            anyhow::bail!("s3 collection cannot be watched locally (backend s3)");
+        };
+        let root = PathBuf::from(root_path);
         let settle = Duration::from_secs(opts.settle_secs);
         // Events inside the collection are filtered on paths relative to the
         // root. If the cache lives under the root it is compared in that

@@ -41,7 +41,17 @@ pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::CollectionList => {
             let db = open_db(&dir)?;
             for c in rt().block_on(db.list_collections())? {
-                println!("{}  {}  {}  {}", c.uuid, c.name, c.mode, c.root_path);
+                // Human label only: the stored `root_path` stays NULL
+                // for s3 rows (never a display string in the DB).
+                let location = match c.root_path.as_deref() {
+                    Some(p) => p.to_string(),
+                    None => format!(
+                        "s3://{}/{}",
+                        c.s3_bucket.as_deref().unwrap_or("-"),
+                        c.s3_prefix.as_deref().unwrap_or("-")
+                    ),
+                };
+                println!("{}  {}  {}  {}", c.uuid, c.name, c.mode, location);
             }
         }
         Cmd::Scan {

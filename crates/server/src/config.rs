@@ -87,6 +87,12 @@ pub struct AppConfig {
     /// `<data_dir>/fastembed_cache` (first run needs network).
     #[serde(default)]
     pub embeddings: EmbeddingsConfig,
+    /// S3 endpoint defaults (ADR-0004 D4, Slice 1): region /
+    /// endpoint_url / force_path_style for the s3 backend. Carries
+    /// NO credentials (env-only AWS chain, never in config), and is
+    /// never contacted in this slice (shape validation only).
+    #[serde(default)]
+    pub s3: S3Config,
 }
 
 /// `[embeddings]` table of `config.toml`.
@@ -120,6 +126,25 @@ impl Default for EmbeddingsConfig {
             dims: default_embedding_dims(),
         }
     }
+}
+
+/// `[s3]` table of `config.toml` (ADR-0004 D4/D6, Slice 1).
+///
+/// Defaults are sensible for AWS: no forced endpoint (virtual-
+/// hosted style), no region override (AWS chain default),
+/// virtual-hosted addressing (`force_path_style = false`).
+/// Cloudflare R2 overrides both: `region = "auto"` and
+/// `endpoint_url = "https://<account>.r2.cloudflarestorage.com"`.
+/// Credentials are NEVER here: standard AWS env chain plus
+/// `LGL_S3_*` for endpoint/region/style only.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct S3Config {
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub endpoint_url: Option<String>,
+    #[serde(default)]
+    pub force_path_style: bool,
 }
 
 fn default_bind() -> String {
@@ -167,6 +192,7 @@ impl Default for AppConfig {
             watched_delete_on_import: false,
             watched_poll_secs: default_watched_poll_secs(),
             embeddings: EmbeddingsConfig::default(),
+            s3: S3Config::default(),
         }
     }
 }
@@ -248,6 +274,28 @@ impl AppConfig {
                 .parse()
                 .map_err(|e| anyhow::anyhow!("LGL_EMBED_DIMS: {e}"))?;
         }
+        if let Ok(v) = std::env::var("LGL_S3_REGION") {
+            let trimmed = v.trim().to_string();
+            cfg.s3.region = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        }
+        if let Ok(v) = std::env::var("LGL_S3_ENDPOINT_URL") {
+            let trimmed = v.trim().to_string();
+            cfg.s3.endpoint_url = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        }
+        if let Ok(v) = std::env::var("LGL_S3_FORCE_PATH_STYLE") {
+            cfg.s3.force_path_style = matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
         Ok(cfg)
     }
 
@@ -282,6 +330,19 @@ impl AppConfig {
             {
                 anyhow::bail!("unknown embeddings.model: {}", self.embeddings.model);
             }
+        }
+        // [s3] shape validation only (Slice 1 performs no S3 I/O
+        // and builds no client, so reachability/credentials are
+        // deliberately not checked here).
+        if let Some(region) = self.s3.region.as_deref()
+            && lgl_storage::validate_s3_region(Some(region)).is_err()
+        {
+            anyhow::bail!("s3.region must be a non-empty token");
+        }
+        if let Some(endpoint) = self.s3.endpoint_url.as_deref()
+            && lgl_storage::validate_s3_endpoint(Some(endpoint)).is_err()
+        {
+            anyhow::bail!("s3.endpoint_url must be an http(s) URL with a host");
         }
         Ok(())
     }
