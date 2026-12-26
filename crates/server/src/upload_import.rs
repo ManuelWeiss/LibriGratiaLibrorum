@@ -30,6 +30,7 @@ use lgl_collfs::{FsError, RelativePath};
 use lgl_formats::{RawMetadata, clean_text_field, sort_key};
 
 use crate::errors::{internal_error, not_found_response, problem};
+use crate::state::WriteFactory;
 use crate::upload_validate::ValidatedUpload;
 
 /// Who initiated the import (for the audit log line only).
@@ -79,7 +80,13 @@ pub(crate) async fn resolve_upload_collection(
                 return Err(internal_error());
             }
         };
-        if !can_write || coll.mode != "managed" || coll.backend != "local" {
+        // The configured destination is an explicit operator
+        // choice (Slice 5): an s3 collection is eligible when
+        // named — but the unconfigured pick below stays
+        // local-only, so a managed s3 collection can never become
+        // the destination by name-order accident.
+        if !can_write || coll.mode != "managed" || !matches!(coll.backend.as_str(), "local" | "s3")
+        {
             return Err(problem(
                 axum::http::StatusCode::BAD_REQUEST,
                 "invalid_input",
@@ -96,8 +103,10 @@ pub(crate) async fn resolve_upload_collection(
         }
     };
     // Ordered by (name, id) in SQL; first writable managed wins.
-    // S3 destinations are excluded (Slice 5 owns the s3 upload
-    // path; uploads need local bytes).
+    // S3 destinations are deliberately excluded from the
+    // name-order pick (Slice 5: an s3 collection must never win
+    // by name-order accident): the operator names it explicitly
+    // through `uploads_collection` instead.
     let picked = rows
         .iter()
         .find(|r| r.mode == "managed" && r.level == "write" && r.backend == "local");
@@ -124,10 +133,14 @@ pub(crate) async fn resolve_watched_collection(
 ) -> Option<lgl_storage::CollectionRow> {
     if let Some(name) = uploads_collection {
         match db.get_collection_by_name(name).await {
-            Ok(coll) if coll.mode == "managed" && coll.backend == "local" => return Some(coll),
+            Ok(coll)
+                if coll.mode == "managed" && matches!(coll.backend.as_str(), "local" | "s3") =>
+            {
+                return Some(coll);
+            }
             Ok(_) => {
                 tracing::warn!(
-                    "watched import destination {name:?} is not a managed local collection; skipping poll batch"
+                    "watched import destination {name:?} is not a managed local/s3 collection; skipping poll batch"
                 );
                 return None;
             }
@@ -145,7 +158,9 @@ pub(crate) async fn resolve_watched_collection(
         }
     };
     // `list_collections` is ORDER BY name; first managed local wins.
-    // (S3 destinations need Slice 5; skip them here.)
+    // (S3 destinations need an explicit configured name; the
+    // unconfigured name-order pick stays local-only so an s3
+    // collection can never win by name-order accident.)
     all.into_iter()
         .find(|c| c.mode == "managed" && c.backend == "local")
 }
@@ -167,7 +182,10 @@ pub(crate) async fn import_validated(
     validated: &ValidatedUpload,
     stem: &str,
     actor: &ImportActor,
+    factory: &WriteFactory,
 ) -> Result<ImportOutcome, Response> {
+    #[cfg(not(feature = "s3"))]
+    let _ = factory;
     // Dedupe by content hash within this collection only (a hash
     // in another collection is a different book there and must
     // not leak through a dest-scoped response).
@@ -196,8 +214,13 @@ pub(crate) async fn import_validated(
             deduplicated: true,
         });
     }
-    // S3 destinations have no local bytes (Slice 5); the resolvers
-    // above already exclude them, this is the fail-closed backstop.
+    // S3 destination (Slice 5): quarantine file → `put` → re-hash
+    // from the stored object → commit (see `import_validated_s3`).
+    // Feature-off builds keep the fail-closed backstop below.
+    #[cfg(feature = "s3")]
+    if coll.backend == "s3" {
+        return import_validated_s3(db, data_dir, coll, validated, stem, actor, factory).await;
+    }
     let Some(coll_root) = coll.root_path.as_deref() else {
         tracing::warn!("upload destination is not a local collection");
         return Err(internal_error());
@@ -267,6 +290,78 @@ pub(crate) async fn import_validated(
     };
     let inserted =
         insert_imported(db, data_dir, coll, validated, &rel, &rel_ref.norm, &meta).await?;
+    audit(
+        actor,
+        coll,
+        validated,
+        &inserted.book_uuid,
+        inserted.file_id,
+        false,
+    );
+    Ok(inserted)
+}
+
+/// Import one validated quarantine file into an s3 collection
+/// (Slice 5): unique flat placement through the probed
+/// no-clobber put, re-hash from the stored object (the ranged
+/// GET inside `put_no_clobber`), then the same DB commit as the
+/// local path. The quarantine file is deleted by the caller on
+/// every exit path (unchanged). Store failures are sanitized
+/// tokens in logs only — never a bucket/key/credential.
+#[cfg(feature = "s3")]
+async fn import_validated_s3(
+    db: &lgl_storage::Db,
+    data_dir: &Path,
+    coll: &lgl_storage::CollectionRow,
+    validated: &ValidatedUpload,
+    stem: &str,
+    actor: &ImportActor,
+    factory: &WriteFactory,
+) -> Result<ImportOutcome, Response> {
+    let (Some(bucket), Some(prefix)) = (coll.s3_bucket.as_deref(), coll.s3_prefix.as_deref())
+    else {
+        tracing::warn!("upload destination s3 collection lacks bucket/prefix");
+        return Err(internal_error());
+    };
+    let write = match factory
+        .store_for_write(coll.s3_region.as_deref(), coll.s3_endpoint.as_deref())
+        .await
+    {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!(error = %e, "upload store unavailable");
+            return Err(internal_error());
+        }
+    };
+    let (rel, norm, outcome) =
+        match crate::s3_write::place_upload_s3(db, &write, bucket, prefix, coll, validated, stem)
+            .await
+        {
+            Ok(v) => v,
+            Err(crate::s3_write::StageError::Store(token)) => {
+                tracing::warn!(error = %token, "upload s3 placement failed");
+                return Err(internal_error());
+            }
+            Err(verify) => {
+                tracing::warn!(
+                    error = %verify.message(),
+                    "upload s3 placement failed"
+                );
+                return Err(internal_error());
+            }
+        };
+    // The row's size/mtime come from the verified destination
+    // stat (the landed object's real size + second-precision
+    // mtime); the fingerprint is the validated quarantine one
+    // (scanner-format, same bytes).
+    let meta = lgl_collfs::FileMetadata {
+        len: outcome.size,
+        mtime_ns: outcome.mtime_ns,
+        is_regular_file: true,
+        dev: 0,
+        ino: 0,
+    };
+    let inserted = insert_imported(db, data_dir, coll, validated, &rel, &norm, &meta).await?;
     audit(
         actor,
         coll,

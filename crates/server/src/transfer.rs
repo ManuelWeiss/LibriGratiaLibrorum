@@ -22,6 +22,8 @@
 
 use lgl_storage::{BookFileRow, BookRow, CollectionRow, Db, FileJoin, FileMove, StorageError};
 
+use crate::state::WriteFactory;
+
 /// Everything the two entry points (request and job) share: the
 /// plan a whole-book transfer must apply.
 #[derive(Debug, Default)]
@@ -59,16 +61,27 @@ pub(crate) struct LoadedBook {
 /// strip the destination root prefix. `None` when the file is not
 /// under the destination root (reference transfer is not applicable
 /// — use copy, a later slice — never fabricate a path).
+///
+/// When at least one side is s3 (Slice 5) there is no root overlap
+/// to strip (the collections live in different worlds): the
+/// same-relative-path layout applies — exactly `physical`'s
+/// placement rule — and the "(un)verifiable" question moves to
+/// [`verify_present_under_dest`]'s s3 arm (the object at
+/// `<prefix>/<norm>`).
 fn dest_rel_path(
     src: &CollectionRow,
     dst: &CollectionRow,
     file: &BookFileRow,
 ) -> Option<(String, String)> {
-    // S3 collections have no local root to strip (Slice 5 owns the
-    // s3 transfer path); `None` funnels into the generic
-    // not-movable refusal, never a fabricated path.
-    let src_root = src.root_path.as_ref()?;
-    let dst_root = dst.root_path.as_ref()?;
+    use unicode_normalization::UnicodeNormalization as _;
+    let (Some(src_root), Some(dst_root)) = (src.root_path.as_ref(), dst.root_path.as_ref()) else {
+        // At least one side is s3: same relative path under the
+        // destination (the physical-copy layout).
+        let raw = file.rel_path_raw.clone();
+        lgl_collfs::check_components(&raw).ok()?;
+        let norm: String = file.rel_path_norm.clone();
+        return Some((raw, norm));
+    };
     let abs = std::path::PathBuf::from(src_root).join(&file.rel_path_raw);
     let under = abs.strip_prefix(std::path::PathBuf::from(dst_root)).ok()?;
     if under.as_os_str().is_empty() {
@@ -83,7 +96,6 @@ fn dest_rel_path(
     }
     let raw = raw_parts.join("/");
     lgl_collfs::check_components(&raw).ok()?;
-    use unicode_normalization::UnicodeNormalization as _;
     let norm: String = raw.nfc().collect();
     Some((raw, norm))
 }
@@ -101,19 +113,49 @@ pub(crate) enum VerifyError {
 /// Verify one destination path: exists (regular file only), same size,
 /// same full content hash. Returns the computed hash (the ground
 /// truth for dedup, even when the stored row has none yet).
-fn verify_present_under_dest(
+/// The s3 arm applies the same checks through the object store
+/// (`stat` + whole-object hash at `<prefix>/<norm>`).
+async fn verify_present_under_dest(
     dst: &CollectionRow,
     raw: &str,
     norm: &str,
     expected_hash: Option<&str>,
     expected_size: i64,
+    factory: &WriteFactory,
 ) -> Result<String, VerifyError> {
+    #[cfg(not(feature = "s3"))]
+    let _ = factory;
     use std::io::Read as _;
-    // S3 destinations cannot be verified against local bytes (Slice
-    // 5); report them as not-there (a refusal), never open a NULL root.
-    let Some(dst_root) = dst.root_path.as_deref() else {
+    if dst.root_path.is_none() {
+        #[cfg(feature = "s3")]
+        {
+            if let (Some(bucket), Some(prefix)) =
+                (dst.s3_bucket.as_deref(), dst.s3_prefix.as_deref())
+            {
+                let write = factory
+                    .store_for_write(dst.s3_region.as_deref(), dst.s3_endpoint.as_deref())
+                    .await
+                    .map_err(|e| VerifyError::Io(e.to_string()))?;
+                let key = lgl_s3::object_key(prefix, norm);
+                return crate::s3_write::verify_s3_bytes(
+                    &*write.store,
+                    bucket,
+                    &key,
+                    expected_hash,
+                    expected_size,
+                )
+                .await
+                .map(|v| v.hash)
+                .map_err(|f| match f {
+                    crate::s3_write::VerifyFail::NotThere => VerifyError::NotThere,
+                    crate::s3_write::VerifyFail::Changed => VerifyError::BytesChanged,
+                    crate::s3_write::VerifyFail::Io(m) => VerifyError::Io(m),
+                });
+            }
+        }
         return Err(VerifyError::NotThere);
-    };
+    }
+    let dst_root = dst.root_path.as_deref().unwrap();
     let fs = lgl_collfs::open_collection(std::path::Path::new(dst_root), dst.follow_symlinks)
         .map_err(|e| VerifyError::Io(e.to_string()))?;
     let rel = lgl_collfs::RelativePath {
@@ -226,6 +268,7 @@ pub(crate) async fn plan_transfer(
     db: &Db,
     dest: &CollectionRow,
     books: &[LoadedBook],
+    factory: &WriteFactory,
 ) -> Result<TransferPlan, TransferReject> {
     let mut plan = TransferPlan::default();
     // Destination rel paths already claimed by an earlier planned
@@ -251,7 +294,9 @@ pub(crate) async fn plan_transfer(
                 &dest_norm,
                 file.content_hash.as_deref(),
                 file.size,
+                factory,
             )
+            .await
             .map_err(|e| match e {
                 VerifyError::Io(msg) => TransferReject::Io(msg),
                 _ => TransferReject::NotMovable(
@@ -473,12 +518,13 @@ pub(crate) async fn load_move_job_context(
 pub(crate) async fn run_transfer_job(
     db: &Db,
     payload_json: &str,
+    factory: &WriteFactory,
 ) -> Result<lgl_jobs::JobOutcome, lgl_jobs::HandlerError> {
     use lgl_jobs::{HandlerError, JobOutcome};
     let permanent = |msg: String| HandlerError::permanent(msg);
     let ctx = load_move_job_context(db, payload_json, &["transfer"]).await?;
     let dest = &ctx.dest;
-    let plan = plan_transfer(db, dest, &ctx.loaded)
+    let plan = plan_transfer(db, dest, &ctx.loaded, factory)
         .await
         .map_err(|e| match e {
             TransferReject::Storage(StorageError::InvalidInput(m)) => permanent(m),

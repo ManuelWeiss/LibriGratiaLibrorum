@@ -61,6 +61,12 @@ struct FakeState {
     history: HashMap<(String, String, String), Vec<u8>>,
     next_id: u64,
     page_size: usize,
+    /// Whether this fake's backend honors `If-None-Match: *`.
+    /// Default `false` (the fake steers both ways; tests set it
+    /// explicitly for the probe's `true` arm). When false, an
+    /// "if absent" put is an ordinary overwrite — exactly what a
+    /// header-ignoring backend does, which the probe detects.
+    conditional_put_supported: bool,
     failures: HashMap<&'static str, VecDeque<ObjectStoreError>>,
 }
 
@@ -131,7 +137,8 @@ impl FakeObjectStore {
     }
 
     /// Queue `err` for the next call of `op`: one of `"list"`,
-    /// `"stat"`, `"get_range"`, `"put"`, `"delete"`.
+    /// `"stat"`, `"get_range"`, `"put"`, `"put_if_absent"`,
+    /// `"delete"`.
     pub fn inject_failure(&self, op: &'static str, err: ObjectStoreError) {
         self.state
             .lock()
@@ -140,6 +147,27 @@ impl FakeObjectStore {
             .entry(op)
             .or_default()
             .push_back(err);
+    }
+
+    /// Whether this fake honors `If-None-Match: *` (the
+    /// conditional-put capability the probe measures): `true`
+    /// rejects an existing key with `PreconditionFailed`, `false`
+    /// overwrites like a header-ignoring backend (the probe then
+    /// reports `false` and the write path falls back). Default:
+    /// `false` — tests steer both ways explicitly.
+    pub fn set_conditional_put_supported(&self, supported: bool) {
+        self.state
+            .lock()
+            .expect("fake lock poisoned")
+            .conditional_put_supported = supported;
+    }
+
+    /// Current conditional-put flag (probe curling in tests).
+    pub fn conditional_put_supported(&self) -> bool {
+        self.state
+            .lock()
+            .expect("fake lock poisoned")
+            .conditional_put_supported
     }
 }
 
@@ -299,12 +327,51 @@ impl ObjectStore for FakeObjectStore {
         &self,
         bucket: &str,
         key: &str,
+        body: InputStream,
+        content_length: u64,
+    ) -> Result<PutOutcome, ObjectStoreError> {
+        self.put_impl(bucket, key, body, content_length, false)
+            .await
+    }
+
+    async fn put_if_absent(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: InputStream,
+        content_length: u64,
+    ) -> Result<PutOutcome, ObjectStoreError> {
+        self.put_impl(bucket, key, body, content_length, true).await
+    }
+
+    async fn delete(&self, bucket: &str, key: &str) -> Result<(), ObjectStoreError> {
+        let mut state = self.state.lock().expect("fake lock poisoned");
+        if let Some(err) = state.take_failure("delete") {
+            return Err(err);
+        }
+        state.bucket_or_err(bucket)?;
+        state.objects.remove(&(bucket.to_string(), key.to_string()));
+        Ok(())
+    }
+}
+
+impl FakeObjectStore {
+    /// Shared `put` / `put_if_absent` body: collect the stream,
+    /// then (under one lock) check the bucket, the conditional
+    /// gate, and store — so a `put_if_absent` check-and-store is
+    /// atomic, like S3's.
+    async fn put_impl(
+        &self,
+        bucket: &str,
+        key: &str,
         mut body: InputStream,
         content_length: u64,
+        if_absent: bool,
     ) -> Result<PutOutcome, ObjectStoreError> {
         {
             let mut state = self.state.lock().expect("fake lock poisoned");
-            if let Some(err) = state.take_failure("put") {
+            let op = if if_absent { "put_if_absent" } else { "put" };
+            if let Some(err) = state.take_failure(op) {
                 return Err(err);
             }
             state.bucket_or_err(bucket)?;
@@ -324,6 +391,17 @@ impl ObjectStore for FakeObjectStore {
             ));
         }
         let mut state = self.state.lock().expect("fake lock poisoned");
+        // A header-honoring backend rejects an existing key here;
+        // a header-ignoring one falls through and overwrites —
+        // exactly the difference the probe measures.
+        if if_absent
+            && state.conditional_put_supported
+            && state
+                .objects
+                .contains_key(&(bucket.to_string(), key.to_string()))
+        {
+            return Err(ObjectStoreError::PreconditionFailed);
+        }
         state.next_id += 1;
         let id = state.next_id;
         let version_id = state
@@ -353,15 +431,5 @@ impl ObjectStore for FakeObjectStore {
             etag: Some(etag),
             version_id,
         })
-    }
-
-    async fn delete(&self, bucket: &str, key: &str) -> Result<(), ObjectStoreError> {
-        let mut state = self.state.lock().expect("fake lock poisoned");
-        if let Some(err) = state.take_failure("delete") {
-            return Err(err);
-        }
-        state.bucket_or_err(bucket)?;
-        state.objects.remove(&(bucket.to_string(), key.to_string()));
-        Ok(())
     }
 }

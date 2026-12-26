@@ -55,6 +55,8 @@ mod providers;
 mod reader;
 mod reader_origin;
 mod reading;
+#[cfg(feature = "s3")]
+mod s3_write;
 mod scan;
 mod scan_admin;
 mod search;
@@ -234,6 +236,8 @@ mod reader_tests;
 mod reading_tests;
 #[cfg(all(test, feature = "s3"))]
 mod s3_read_tests;
+#[cfg(all(test, feature = "s3"))]
+mod s3_write_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
@@ -359,6 +363,11 @@ async fn main() -> anyhow::Result<()> {
     let factory_arg = state.object_store_factory.clone();
     #[cfg(not(feature = "s3"))]
     let factory_arg = ();
+    #[cfg(feature = "s3")]
+    let factory_arg_watched = factory_arg.clone();
+    #[allow(clippy::let_unit_value)]
+    #[cfg(not(feature = "s3"))]
+    let factory_arg_watched = factory_arg;
     let _worker = worker::spawn_worker(
         db.clone(),
         cfg.data_dir.clone(),
@@ -379,6 +388,7 @@ async fn main() -> anyhow::Result<()> {
                 delete_on_import: cfg.watched_delete_on_import,
                 poll_secs: cfg.watched_poll_secs,
                 max_upload_bytes: cfg.max_upload_bytes,
+                object_store_factory: factory_arg_watched,
             },
         )
     });

@@ -42,6 +42,10 @@ pub(crate) struct WatchedConfig {
     pub delete_on_import: bool,
     pub poll_secs: u64,
     pub max_upload_bytes: u64,
+    /// Write-path factory (Slice 5): watermarks named s3
+    /// destinations need the store; the `()` form (feature off)
+    /// keeps the local-only behavior.
+    pub object_store_factory: crate::state::WriteFactory,
 }
 
 /// One observed stat: `(size, mtime_ns)` — the stability key.
@@ -257,9 +261,16 @@ pub(crate) async fn import_watched_file(
         .unwrap_or_default();
     let stem = crate::upload_validate::sanitize_stem(Some(&stem_name), &validated.content_hash);
     let actor = crate::upload_import::ImportActor { user_id: None };
-    let outcome =
-        crate::upload_import::import_validated(db, &cfg.data_dir, coll, &validated, &stem, &actor)
-            .await;
+    let outcome = crate::upload_import::import_validated(
+        db,
+        &cfg.data_dir,
+        coll,
+        &validated,
+        &stem,
+        &actor,
+        &cfg.object_store_factory,
+    )
+    .await;
     let _ = std::fs::remove_file(&qpath);
     match outcome {
         Ok(o) if o.deduplicated => {

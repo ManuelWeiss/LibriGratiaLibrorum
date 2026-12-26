@@ -243,6 +243,7 @@ pub(crate) async fn upload_book(
         &validated,
         &stem,
         &actor,
+        &state.write_factory(),
     )
     .await
     {

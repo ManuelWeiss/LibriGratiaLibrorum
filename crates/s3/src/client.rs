@@ -299,25 +299,19 @@ impl ObjectStore for S3ObjectStore {
         body: InputStream,
         content_length: u64,
     ) -> Result<PutOutcome, ObjectStoreError> {
-        let stream_body = StreamBody {
-            inner: body,
-            ended: false,
-            expected: content_length,
-        };
-        let output = self
-            .client
-            .put_object()
-            .bucket(bucket)
-            .key(key)
-            .body(ByteStream::from_body_1_x(stream_body))
-            .content_length(i64::try_from(content_length).unwrap_or(i64::MAX))
-            .send()
+        self.put_common(bucket, key, body, content_length, false)
             .await
-            .map_err(|e| map_error("put", &e))?;
-        Ok(PutOutcome {
-            etag: output.e_tag.clone(),
-            version_id: output.version_id.clone(),
-        })
+    }
+
+    async fn put_if_absent(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: InputStream,
+        content_length: u64,
+    ) -> Result<PutOutcome, ObjectStoreError> {
+        self.put_common(bucket, key, body, content_length, true)
+            .await
     }
 
     async fn delete(&self, bucket: &str, key: &str) -> Result<(), ObjectStoreError> {
@@ -329,6 +323,41 @@ impl ObjectStore for S3ObjectStore {
             .await
             .map_err(|e| map_error("delete", &e))?;
         Ok(())
+    }
+}
+
+impl S3ObjectStore {
+    /// Shared `put` / `put_if_absent` body. `if_absent` sends
+    /// `If-None-Match: *`; the 412 it elicits is mapped to
+    /// [`ObjectStoreError::PreconditionFailed`] by [`map_error`].
+    async fn put_common(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: InputStream,
+        content_length: u64,
+        if_absent: bool,
+    ) -> Result<PutOutcome, ObjectStoreError> {
+        let stream_body = StreamBody {
+            inner: body,
+            ended: false,
+            expected: content_length,
+        };
+        let mut req = self
+            .client
+            .put_object()
+            .bucket(bucket)
+            .key(key)
+            .body(ByteStream::from_body_1_x(stream_body))
+            .content_length(i64::try_from(content_length).unwrap_or(i64::MAX));
+        if if_absent {
+            req = req.if_none_match("*");
+        }
+        let output = req.send().await.map_err(|e| map_error("put", &e))?;
+        Ok(PutOutcome {
+            etag: output.e_tag.clone(),
+            version_id: output.version_id.clone(),
+        })
     }
 }
 
@@ -356,6 +385,7 @@ where
                 },
             };
             match (code, status) {
+                (Some("PreconditionFailed"), _) => ObjectStoreError::PreconditionFailed,
                 (Some("NoSuchKey"), _) | (Some("NoSuchBucket"), _) | (Some("NotFound"), _) => {
                     ObjectStoreError::NotFound
                 }
