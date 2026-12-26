@@ -4712,3 +4712,51 @@ unchanged); the CLI is unchanged.
   route, or SPA behavior; the only wire change is the opt-in
   302/416 on the download route, declared in the OpenAPI spec.
   Docs/STATUS + report carry the contract.
+
+## S3 storage Slice 7 follow-up: `lgl-s3` aws deps made compile-time optional (`opencode/s3-presigned`)
+
+Wiring-only tightening (no behaviour, no API-shape change): the aws
+deps were unconditional in `lgl-s3`, so `cargo test --workspace`
+(default features) compiled the whole SDK tree even with `s3` off
+on the binaries (linkage was gated, compilation was not). Now the
+crates compile the aws tree ONLY when the `client` feature enables
+it (embeddings precedent: `lgl-embed`'s `fastembed`/`ort` are
+optional inside the crate).
+
+| Surface | Behaviour |
+|---|---|
+| `crates/s3/Cargo.toml` | `aws-config`, `aws-sdk-s3`, `aws-credential-types` (+ client-only `tokio`/`http-body`, whose only uses are the client read/write adapters) are `optional`, behind `client = ["dep:aws-config", "dep:aws-sdk-s3", "dep:aws-credential-types", "dep:tokio", "dep:http-body"]`; `default = []`. Trait/error/fake/types stay always-compiled; `Cargo.lock` untouched. |
+| `crates/s3/src/lib.rs` | `mod client` + `pub use client::{S3ObjectStore, StoreConfig, CollectionOverrides, object_key, resolve_credentials}` are `#[cfg(feature = "client")]`. `probe.rs` was checked and stays always-compiled (it takes only `&dyn ObjectStore`, no aws deps). `ByteRange::range_header` gets `#[cfg_attr(not(feature = "client"), allow(dead_code))]` (client is the consumer; the `range_header_strings` test is the default-mode consumer; `-D warnings` must stay green in both feature states). |
+| Consumers | `lgl-server` / `lgl-cli`: `s3 = ["dep:lgl-s3", "lgl-s3/client", "lgl-scanner/s3"]`; `lgl-scanner`: `s3 = ["dep:lgl-s3", "lgl-s3/client"]`. A shipped `--features s3` build links exactly the same client as before (all `lgl_s3::` call sites sit behind the consumers' `s3` feature, and `s3` now enables `client`, so no call site changes). Default = trait + fake only, no aws compile anywhere. |
+| Tests | The two SeaweedFS tests (`seaweedfs_capability_probe`, `seaweedfs_presign_get_shape`) gain `#[cfg(feature = "client")]` alongside the existing runtime `LGL_TEST_S3=1` early-return; all fake tests (incl. `range_header_strings`) run in both feature states. |
+
+### Verification
+
+- `cargo tree -e no-dev -p lgl-s3` (default): **25 lines, 0
+  `aws-sdk-s3`/`smithy`/`h2` lines** (pre-change baseline: 605
+  lines with the full aws stack — that IS the red); with
+  `--features client`: **605 lines** (identical aws tree, nothing
+  dropped or added). `cargo tree -e no-dev -p lgl-server` default:
+  0 aws lines, 0 `lgl-s3` lines; `--features s3`: aws present.
+  `lgl-scanner` default: 0 aws lines.
+- Repo gates on the final tree: `cargo fmt --check` clean;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean
+  (default AND `--all-features`); `cargo test --workspace`
+  **533 passed, 0 failed** (per-crate: api 2, auth 7, calibre 10,
+  cli 20, collfs 15, core 2, embed 8, formats 47, jobs 4,
+  s3 **16**, scanner 48, server 304, storage 50 — s3 −2 vs the
+  Slice 7 baseline 535, exactly the two gated SeaweedFS tests);
+  `cargo test --workspace --all-features` **583 passed, 0 failed**
+  (s3 18; scanner 64; server 336 — identical to the Slice 7
+  baseline, so the full feature surface is unchanged);
+  `cargo deny check` → `advisories ok, bans ok, licenses ok,
+  sources ok` exit 0. No new dependency (`Cargo.lock` untouched).
+- Feature surface statement: with `client` on (i.e. any
+  `--features s3` build) the crate exports exactly what it exported
+  before (same trait, same client, same tests semantics, gated
+  tests gate on `client` AND `LGL_TEST_S3=1`). With default
+  features it exports trait + error + fake + probe + types only.
+  `presigned_downloads` stays `false` by default; no server/scanner
+  /CLI behaviour change; no multipart.
+- DESIGN.md skipped: no user-visible surface — wiring only.
+  STATUS + report carry the contract.

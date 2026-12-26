@@ -26,6 +26,7 @@
 //! write path falls back to stat + hash compare when it reports
 //! false.
 
+#[cfg(feature = "client")]
 mod client;
 mod error;
 mod fake;
@@ -34,6 +35,7 @@ mod probe;
 #[cfg(test)]
 mod s3_tests;
 
+#[cfg(feature = "client")]
 pub use client::{
     CollectionOverrides, S3ObjectStore, StoreConfig, object_key, resolve_credentials,
 };
@@ -90,7 +92,7 @@ pub struct ObjectMeta {
     pub etag: Option<String>,
     /// Version id when the bucket has versioning enabled (`None` on
     /// unversioned buckets; `list` entries never carry one — only
-    /// `stat` does, see [`client`](crate::client) docs).
+    /// `stat` does, see `client` module docs).
     pub version_id: Option<String>,
 }
 
@@ -122,6 +124,9 @@ pub enum ByteRange {
 impl ByteRange {
     /// The S3 `Range` header value, or `None` for [`ByteRange::Whole`]
     /// (no header is sent — the empty-object-safe whole read).
+    /// Used by the client (`client` feature); in default builds the
+    /// `range_header_strings` test is the consumer.
+    #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn range_header(self) -> Option<String> {
         match self {
             ByteRange::Inclusive { start, end } => Some(format!("bytes={start}-{end}")),

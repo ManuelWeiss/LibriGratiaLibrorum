@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Collection walking, diffing, move detection (Phase 1+). Phase 0: outcome types."
 
 [features]
-s3 = ["dep:lgl-s3"]
+s3 = ["dep:lgl-s3", "lgl-s3/client"]
 
 [dependencies]
 serde.workspace = true

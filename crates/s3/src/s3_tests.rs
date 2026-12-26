@@ -458,6 +458,7 @@ fn range_header_strings() {
 /// SeaweedFS capability probe, gated behind `LGL_TEST_S3=1`
 /// (default off). Records — never asserts — conditional-PUT and
 /// version-id outcomes. Run shape + digest: docs/adr/adr-0004-s3-storage.md.
+#[cfg(feature = "client")]
 #[tokio::test]
 async fn seaweedfs_capability_probe() -> anyhow::Result<()> {
     if std::env::var("LGL_TEST_S3").is_err() {
@@ -747,6 +748,7 @@ async fn fake_presign_get_stub_shape_and_ttl() {
 /// — no bucket is touched — but the URL shape is asserted against
 /// the real SDK signer: bucket/key, expiry, version pin, and the
 /// response-override encodings the fake's stub mirrors.
+#[cfg(feature = "client")]
 #[tokio::test]
 async fn seaweedfs_presign_get_shape() -> anyhow::Result<()> {
     if std::env::var("LGL_TEST_S3").is_err() {
