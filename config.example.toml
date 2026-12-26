@@ -113,13 +113,17 @@ max_upload_bytes = 524288000
 # dims = 512                           # Matryoshka width 64..=768
 
 # S3 object storage (ADR-0004): endpoint defaults for s3-backed
-# collections. Credentials are NEVER in this file (standard AWS env
-# chain at use time; never in the DB, never in logs). Defaults are
+# collections (`lgl collection-add --backend s3`, `lgl scan
+# <s3-collection>`). Credentials are NEVER in this file (standard AWS
+# env chain at use time; never in the DB, never in logs). Defaults are
 # AWS-sane: no forced endpoint (virtual-hosted style), no region
 # override, virtual-hosted addressing. Cloudflare R2 overrides
 # region = "auto" + endpoint_url = "https://<account>.r2.cloudflarestorage.com".
-# `--check-config` validates the shape of this table only; no bucket
-# is reached. Env overrides: LGL_S3_REGION, LGL_S3_ENDPOINT_URL,
+# The binaries need `--features s3` (off by default, D6) for the
+# server to use S3 at all. `--check-config` validates the shape of
+# this table only; no bucket is reached, no credential check there.
+# Env overrides (shared with `lgl scan` on the CLI, which has no
+# config file): LGL_S3_REGION, LGL_S3_ENDPOINT_URL,
 # LGL_S3_FORCE_PATH_STYLE.
 # [s3]
 # region = "us-east-1"                 # or "auto" for R2

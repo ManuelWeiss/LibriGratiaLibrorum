@@ -128,6 +128,222 @@ placeholder note instead.
 
 **Backups, encryption, upgrades:** see `docs/backup-restore.md` (§8.6).
 
+## S3 object storage (optional, online hosting)
+
+A collection's book files may live in an object bucket instead of a
+local directory (`CREATE` via the CLI below, scan + download/upload
+through the same server). This is **opt-in**: self-hosted installs
+change nothing (default build byte-identical, no new compose service
+by default, migration behavior-neutral with the feature off — D6).
+Shipped targets are **AWS S3** and **Cloudflare R2**; SeaweedFS is the
+dev-only stand-in (`s3-test` compose profile below). No AWS credentials
+are needed for the default build or CI.
+
+**Feature-gated build.** The S3 code is behind the `s3` cargo feature
+(D6, the embeddings precedent), off by default. An S3 hosting deploy
+builds with it enabled for both binaries (verbatim command — the same
+one the smoke test below runs):
+
+```sh
+cargo build -p lgl-server -p lgl-cli --features s3
+```
+
+The default (no-feature) build, tarball, and stock Docker image carry
+no aws/smithy tree; there is no separate "s3 edition" packaged artifact
+— building with the flag is the enablement step. With the feature
+off, `lgl scan`/`lgl-server` simply have no S3 support compiled in,
+and creating an s3 collection at the HTTP layer remains registration
+only.
+
+**Credentials (env-only, D4).** NEVER in `config.toml`/compose/DB/logs.
+The chain, in aws-config order: `AWS_ACCESS_KEY_ID` +
+`AWS_SECRET_ACCESS_KEY` (+ optional `AWS_SESSION_TOKEN`), then shared
+files (`~/.aws/credentials` / `~/.aws/config`), then IMDS/ECS instance
+credentials. `LGL_S3_*` carries endpoint defaults only (never keys):
+
+| Env | Meaning (same names in `[s3]` + `lgl scan`) |
+|---|---|
+| `LGL_S3_REGION` | Region default; AWS uses the chain default unless set (`us-east-1` etc.). Cloudflare R2 uses `auto`. |
+| `LGL_S3_ENDPOINT_URL` | Endpoint default; empty = AWS. R2: `https://<account>.r2.cloudflarestorage.com`; SeaweedFS: your local URL. |
+| `LGL_S3_FORCE_PATH_STYLE` | `1`/`true`/`yes`/`on` = path-style addressing (dev/test backends); AWS default is virtual-hosted (`false`). |
+
+`lgl scan`/`lgl-server` refuse to run against s3 collections when no
+credential resolves (fail-closed, exit 1) — storage is not optional.
+
+**CLI creation (registration only — no S3 I/O at create time).**
+The flags mirror the HTTP API fields; `--backend s3` needs `--name`,
+`--bucket`, `--prefix` (`--region`/`--endpoint` optional overrides),
+and the duplicate-`(bucket,prefix)` conflict surfaces as an error
+(the CLI equivalent of HTTP 409):
+
+```sh
+lgl collection-add --backend s3 --bucket library --prefix books/main --name s3-main --mode readonly
+lgl collection-list
+```
+
+(`collection-create` is accepted as an alias for `collection-add`.)
+Non-s3 invocations are unchanged. A collection created here is admin-visible
+like local CLI collections — this is the local-database posture of
+`lgl collection-add` today (no new auth model).
+
+**Dev smoke test (SeaweedFS, dev/test only — never shipped).** Runs
+the exact commands below (verbatim) against the pinned image; it is
+the same shape Slice 5's live pass used. SeaweedFS digest was
+re-verified at pull (`chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef`,
+identical to ADR-0004; if it moves, use the new digest in compose and
+docs — never silently pin a dead one):
+
+```sh
+cp docker-compose.example.yml docker-compose.yml
+docker compose --profile s3-test up -d seaweedfs
+for i in $(seq 1 30); do curl -fsS http://127.0.0.1:18333/ >/dev/null 2>&1 && break; sleep 1; done
+```
+
+The dev environment for the rest of the smoke (SeaweedFS stands in for
+AWS/R2 with the same env var names; `LGL_S3_*` is only endpoint
+defaults, keys come from the standard chain):
+
+```sh
+export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test LGL_S3_REGION=us-east-1 LGL_S3_ENDPOINT_URL=http://127.0.0.1:18333 LGL_S3_FORCE_PATH_STYLE=true LGL_DATA_DIR=/tmp/lgl-s3-example
+cargo build -p lgl-server -p lgl-cli --features s3
+```
+
+Bucket + two EPUB objects (boto3 — the `aws` CLI is not shipped or
+required; these two objects are what `scan` then indexes):
+
+```sh
+python3 - <<'PYEOF'
+import boto3, io, zipfile
+s3 = boto3.client("s3", endpoint_url="http://127.0.0.1:18333", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+s3.create_bucket(Bucket="library")
+def epub(title, marker):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("META-INF/container.xml", '<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n</container>')
+        z.writestr("OEBPS/content.opf", f'<?xml version="1.0" encoding="utf-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">\n  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n    <dc:title>{title}</dc:title>\n    <dc:creator>Auth</dc:creator>\n    <dc:language>en</dc:language>\n  </metadata>\n  <manifest><item id="t" href="t.xhtml" media-type="application/xhtml+xml"/></manifest>\n  <spine><itemref idref="t"/></spine>\n</package>')
+        z.writestr("OEBPS/t.xhtml", f"<html><body>{marker}</body></html>")
+    return buf.getvalue()
+a = epub("Alpha", "alpha-one")
+b = epub("Beta", "beta-two")
+s3.put_object(Bucket="library", Key="books/main/alpha.epub", Body=a)
+s3.put_object(Bucket="library", Key="books/main/beta.epub", Body=b)
+print("bucket=library keys:", sorted(o["Key"] for o in s3.list_objects_v2(Bucket="library")["Contents"]))
+PYEOF
+```
+
+Create both collections + scan (the second `scan` converges to zeros;
+`index` skips s3 collections with a warning and stays exit 0; `watch`
+on an s3 collection fails fast with exit 1 — there is no polling
+watcher; re-index with `lgl scan`):
+
+```sh
+./target/debug/lgl collection-add --backend s3 --bucket library --prefix books/main --name s3-main --mode readonly
+./target/debug/lgl collection-add --backend s3 --bucket library --prefix books/managed --name s3-managed --mode managed
+./target/debug/lgl collection-list
+./target/debug/lgl scan s3-main
+./target/debug/lgl scan s3-main
+./target/debug/lgl index
+./target/debug/lgl watch s3-main 2>&1; echo "watch exit=$?"
+```
+
+Server (LAN config — `https_enforced = false` so cookie login works
+over loopback; the `[s3]` table only sets endpoint defaults):
+
+```sh
+cat > /tmp/lgl-s3-example/config.toml <<'EOF'
+bind_addr = "127.0.0.1:18094"
+https_enforced = false
+uploads_collection = "s3-managed"
+
+[s3]
+region = "us-east-1"
+endpoint_url = "http://127.0.0.1:18333"
+force_path_style = true
+EOF
+./target/debug/lgl-server --config /tmp/lgl-s3-example/config.toml --check-config
+LGL_DATA_DIR=/tmp/lgl-s3-example AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test ./target/debug/lgl-server --config /tmp/lgl-s3-example/config.toml > /tmp/lgl-s3-example/server.log 2>&1 &
+for i in $(seq 1 30); do curl -fsS http://127.0.0.1:18094/healthz >/dev/null 2>&1 && break; sleep 0.5; done
+curl -s http://127.0.0.1:18094/healthz; echo
+```
+
+Admin, login, and one download round-trip (the file id comes from the
+detail response — here `GET /api/v1/books/01a2b10e-3d67-7069-8545-57fce98cc422`
+lists `files[0].id = 2` for Alpha; read the id from the detail
+response instead of guessing):
+
+```sh
+echo "secret-password" | ./target/debug/lgl user add alice --admin --password-stdin
+curl -s -c /tmp/lgl-s3-example/cookies.txt -H 'Content-Type: application/json' -d '{"username":"alice","password":"secret-password"}' http://127.0.0.1:18094/api/v1/auth/login; echo
+curl -s -b /tmp/lgl-s3-example/cookies.txt http://127.0.0.1:18094/api/v1/books/01a2b10e-3d67-7069-8545-57fce98cc422; echo
+curl -s -b /tmp/lgl-s3-example/cookies.txt http://127.0.0.1:18094/api/v1/books/01a2b10e-3d67-7069-8545-57fce98cc422/files/2/download -o /tmp/lgl-s3-example/alpha-downloaded.epub -w "download status=%{http_code}\n"
+python3 -c "import boto3; s3 = boto3.client('s3', endpoint_url='http://127.0.0.1:18333', region_name='us-east-1', aws_access_key_id='test', aws_secret_access_key='test'); stored = s3.get_object(Bucket='library', Key='books/main/alpha.epub')['Body'].read(); got = open('/tmp/lgl-s3-example/alpha-downloaded.epub','rb').read(); print('DOWNLOAD_BYTES_IDENTICAL' if stored == got else 'DOWNLOAD_BYTES_DIFFER'); print('bytes:', len(got))"
+```
+
+Upload (to the managed `s3-managed` collection — the configured
+`uploads_collection` — the repeat answers `deduplicated: true`, and
+the second one's bytes are never rewritten):
+
+```sh
+python3 - <<'PYEOF'
+import io, zipfile
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+    z.writestr("mimetype", "application/epub+zip")
+    z.writestr("META-INF/container.xml", '<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n</container>')
+    z.writestr("OEBPS/content.opf", '<?xml version="1.0" encoding="utf-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">\n  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n    <dc:title>Upload Me</dc:title>\n    <dc:creator>Auth</dc:creator>\n    <dc:language>en</dc:language>\n  </metadata>\n  <manifest><item id="t" href="t.xhtml" media-type="application/xhtml+xml"/></manifest>\n  <spine><itemref idref="t"/></spine>\n</package>')
+    z.writestr("OEBPS/t.xhtml", "<html><body>upload-me</body></html>")
+open("/tmp/lgl-s3-example/upload-me.epub", "wb").write(buf.getvalue())
+print("upload file:", len(buf.getvalue()), "bytes")
+PYEOF
+curl -s -b /tmp/lgl-s3-example/cookies.txt -F file=@/tmp/lgl-s3-example/upload-me.epub http://127.0.0.1:18094/api/v1/uploads -w "\nupload status=%{http_code}\n"
+curl -s -b /tmp/lgl-s3-example/cookies.txt -F file=@/tmp/lgl-s3-example/upload-me.epub http://127.0.0.1:18094/api/v1/uploads -w "\nreupload status=%{http_code}\n"
+python3 -c "import boto3; s3 = boto3.client('s3', endpoint_url='http://127.0.0.1:18333', region_name='us-east-1', aws_access_key_id='test', aws_secret_access_key='test'); got = open('/tmp/lgl-s3-example/upload-me.epub','rb').read(); gotobj = s3.get_object(Bucket='library', Key='books/managed/upload-me.epub')['Body'].read(); print('UPLOAD_BYTES_IDENTICAL' if got == gotobj else 'UPLOAD_BYTES_DIFFER', len(gotobj))"
+```
+
+Physical move from a local managed collection into `s3-managed` (the
+server-side `move_files` job runs to `done`; the local source file is
+gone, and the moved book downloads from s3 byte-identical):
+
+```sh
+mkdir -p /tmp/lgl-s3-example/libsrc/sub
+python3 - <<'PYEOF'
+import io, zipfile
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+    z.writestr("mimetype", "application/epub+zip")
+    z.writestr("META-INF/container.xml", '<?xml version="1.0"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n</container>')
+    z.writestr("OEBPS/content.opf", '<?xml version="1.0" encoding="utf-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">\n  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n    <dc:title>Move Me</dc:title>\n    <dc:creator>Auth</dc:creator>\n    <dc:language>en</dc:language>\n  </metadata>\n  <manifest><item id="t" href="t.xhtml" media-type="application/xhtml+xml"/></manifest>\n  <spine><itemref idref="t"/></spine>\n</package>')
+    z.writestr("OEBPS/t.xhtml", "<html><body>move-me</body></html>")
+open("/tmp/lgl-s3-example/libsrc/sub/move.epub", "wb").write(buf.getvalue())
+print("move source:", len(buf.getvalue()), "bytes")
+PYEOF
+./target/debug/lgl collection-add /tmp/lgl-s3-example/libsrc --name src-local --mode managed
+./target/debug/lgl scan src-local
+curl -s -b /tmp/lgl-s3-example/cookies.txt -H 'Content-Type: application/json' -d '{"book_uuids":["01a2b10e-d644-75e4-bf63-f4d4199b8ea0"],"dest_collection":"s3-managed","mode":"physical"}' http://127.0.0.1:18094/api/v1/books/move -w "\nmove status=%{http_code}\n"
+sleep 3
+curl -s -b /tmp/lgl-s3-example/cookies.txt http://127.0.0.1:18094/api/v1/admin/jobs/1; echo
+ls -la /tmp/lgl-s3-example/libsrc/sub/
+curl -s -b /tmp/lgl-s3-example/cookies.txt http://127.0.0.1:18094/api/v1/books/01a2b10e-d644-75e4-bf63-f4d4199b8ea0/files/4/download -o /tmp/lgl-s3-example/move-downloaded.epub -w "moved download status=%{http_code}\n"
+python3 -c "import boto3; s3 = boto3.client('s3', endpoint_url='http://127.0.0.1:18333', region_name='us-east-1', aws_access_key_id='test', aws_secret_access_key='test'); stored = s3.get_object(Bucket='library', Key='books/managed/sub/move.epub')['Body'].read(); got = open('/tmp/lgl-s3-example/move-downloaded.epub','rb').read(); print('MOVED_BYTES_IDENTICAL' if stored == got else 'MOVED_BYTES_DIFFER', len(got))"
+```
+
+Unregister is SQL-only — after `DELETE` the objects stay in the
+bucket. Stop the smoke:
+
+```sh
+curl -s -b /tmp/lgl-s3-example/cookies.txt -X DELETE http://127.0.0.1:18094/api/v1/collections/s3-main -w "\ndelete status=%{http_code}\n"
+python3 -c "import boto3; s3 = boto3.client('s3', endpoint_url='http://127.0.0.1:18333', region_name='us-east-1', aws_access_key_id='test', aws_secret_access_key='test'); print('bucket keys after unregister:', sorted(o['Key'] for o in s3.list_objects_v2(Bucket='library')['Contents']))"
+docker compose --profile s3-test down
+```
+
+`docker compose down` removes the container and network; the
+`seaweedfs-data` volume persists until you delete it
+(`librigratialibrorum_seaweedfs-data`) — leave it or remove it, it
+holds only dev objects. (The smoke's server was started in the
+background of this shell with `&` — stop it separately; this shell is
+illustrative, not the docs' shell.)
+
 ## Migration: rename to Libri gratia librorum (`lgl` / `LGL_*`)
 
 The project was renamed (old names are intentionally breaking; there is

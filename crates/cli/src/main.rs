@@ -1,9 +1,10 @@
 //! Admin CLI: collections, scans, inspection, integrity, backup.
 
-// S3 storage backend (ADR-0004 D6): the `s3` feature links `lgl-s3`
-// so the crate + feature compile/link; the client itself is consumed
-// starting in Slice 6. This import proves linkage for the cargo
-// unused-dependency lint and links nothing at runtime.
+// S3 storage backend (ADR-0004 D6): the `s3` feature links `lgl-s3`.
+// `collection-add --backend s3` is registration-only (no S3 I/O), so
+// it needs no client; the client is consumed by the scanner through
+// `cmd_helpers::s3_store_for`. This import proves linkage for the
+// cargo unused-dependency lint and links nothing at runtime.
 #[cfg(feature = "s3")]
 #[allow(unused_imports)]
 use lgl_s3 as _s3_linked;
@@ -38,13 +39,34 @@ pub(crate) enum Cmd {
         #[arg(long)]
         config: Option<String>,
     },
-    /// Register a directory as a collection (never writes into it unless managed).
+    /// Register a collection. Local (default): `PATH` is the
+    /// collection directory. With `--backend s3`, the collection
+    /// lives in a bucket prefix instead and `PATH` is omitted.
+    #[command(alias = "collection-create")]
     CollectionAdd {
-        path: String,
+        /// Local collection directory (required unless `--backend s3`).
+        path: Option<String>,
+        /// Collection name (local: defaults to the directory basename;
+        /// s3: explicit `--name` is required).
         #[arg(long)]
         name: Option<String>,
         #[arg(long, default_value = "readonly")]
         mode: String,
+        /// Storage backend: `local` (default) or `s3`.
+        #[arg(long, default_value = "local")]
+        backend: String,
+        /// S3 bucket (required for `--backend s3`).
+        #[arg(long)]
+        bucket: Option<String>,
+        /// S3 key prefix (required for `--backend s3`).
+        #[arg(long)]
+        prefix: Option<String>,
+        /// S3 region override (e.g. AWS region; Cloudflare R2 uses `auto`).
+        #[arg(long)]
+        region: Option<String>,
+        /// S3 endpoint URL override (default: AWS; R2/SeaweedFS set this).
+        #[arg(long)]
+        endpoint: Option<String>,
     },
     /// List collections.
     CollectionList,
@@ -230,5 +252,7 @@ mod cli_test_support;
 mod cli_tests;
 #[cfg(test)]
 mod cli_tests2;
+#[cfg(test)]
+mod collection_tests;
 #[cfg(test)]
 mod index_cmd_tests;

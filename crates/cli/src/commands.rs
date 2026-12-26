@@ -5,7 +5,93 @@ use crate::cmd_helpers::{calibre_import, index_cmd, scan_enqueue, scan_inline, s
 use crate::watch::watch_cmd;
 use crate::{CalibreCmd, Cli, Cmd, commands_admin};
 use lgl_core::CollectionMode;
+use lgl_storage::{CollectionRow, Db};
 use std::path::{Path, PathBuf};
+
+fn parse_mode(mode: &str) -> anyhow::Result<CollectionMode> {
+    match mode {
+        "readonly" => Ok(CollectionMode::Readonly),
+        "managed" => Ok(CollectionMode::Managed),
+        other => anyhow::bail!("invalid mode {other:?}: use readonly|managed"),
+    }
+}
+
+/// Human location label for one collection row (same rendering the
+/// list command prints): the local root path, or `s3://bucket/prefix`
+/// for s3 rows. The stored `root_path` stays NULL for s3 rows — this
+/// label is display only, never a DB value.
+pub(crate) fn collection_location(c: &CollectionRow) -> String {
+    match c.root_path.as_deref() {
+        Some(p) => p.to_string(),
+        None => format!(
+            "s3://{}/{}",
+            c.s3_bucket.as_deref().unwrap_or("-"),
+            c.s3_prefix.as_deref().unwrap_or("-")
+        ),
+    }
+}
+
+/// The local collection layout (mode, name, normalized root str) —
+/// canonicalize + is-dir happens before any database is opened, so a
+/// bad path never creates a DB file.
+pub(crate) fn local_collection_layout(
+    path: &str,
+    name: Option<String>,
+    mode: &str,
+) -> anyhow::Result<(CollectionMode, String, String)> {
+    let mode = parse_mode(mode)?;
+    let canon = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|e| anyhow::anyhow!("bad collection path {path:?}: {e}"))?;
+    if !canon.is_dir() {
+        anyhow::bail!("not a directory: {}", canon.display());
+    }
+    let name = name.unwrap_or_else(|| {
+        canon
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "library".to_string())
+    });
+    let root = canon
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("collection path is not valid UTF-8"))?;
+    Ok((mode, name, root.to_string()))
+}
+
+/// Register an s3-backed collection (Slice 6; mirrors the HTTP
+/// `POST /api/v1/collections` rules for s3, ADR-0004 D3/D4).
+/// Registration-only: bucket/prefix/region/endpoint are validated
+/// by the Slice 1 storage validators inside
+/// `Db::create_s3_collection`, no S3 I/O happens here, and a
+/// duplicate `(bucket, prefix)` surfaces as the storage conflict.
+/// The caller holds a local database context — the same posture as
+/// local `collection-add` today (no new auth model, no
+/// `allowed_roots`: that is filesystem-only and never applies here).
+pub(crate) async fn collection_add_s3(
+    db: &Db,
+    name: &str,
+    bucket: &str,
+    prefix: &str,
+    region: Option<&str>,
+    endpoint: Option<&str>,
+    mode: &str,
+) -> anyhow::Result<CollectionRow> {
+    let mode = parse_mode(mode)?;
+    if name.trim().is_empty() {
+        anyhow::bail!("--name is required for s3 collections");
+    }
+    let row = db
+        .create_s3_collection(name, bucket, prefix, region, endpoint, mode, false, None)
+        .await?;
+    println!(
+        "added collection {} ({}) s3://{}/{}",
+        row.name,
+        row.uuid,
+        row.s3_bucket.as_deref().unwrap_or("-"),
+        row.s3_prefix.as_deref().unwrap_or("-")
+    );
+    Ok(row)
+}
 
 pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
     let dir = data_dir(&cli);
@@ -13,44 +99,62 @@ pub(crate) fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::ConfigCheck { .. } => {
             println!("use `lgl-server --check-config [--config FILE]` to validate config");
         }
-        Cmd::CollectionAdd { path, name, mode } => {
-            let mode = match mode.as_str() {
-                "readonly" => CollectionMode::Readonly,
-                "managed" => CollectionMode::Managed,
-                other => anyhow::bail!("invalid mode {other:?}: use readonly|managed"),
-            };
-            let canon = PathBuf::from(&path)
-                .canonicalize()
-                .map_err(|e| anyhow::anyhow!("bad collection path {path:?}: {e}"))?;
-            if !canon.is_dir() {
-                anyhow::bail!("not a directory: {}", canon.display());
+        Cmd::CollectionAdd {
+            path,
+            name,
+            mode,
+            backend,
+            bucket,
+            prefix,
+            region,
+            endpoint,
+        } => match backend.as_str() {
+            "local" => {
+                if bucket.is_some() || prefix.is_some() || region.is_some() || endpoint.is_some() {
+                    anyhow::bail!(
+                        "s3 flags (--bucket/--prefix/--region/--endpoint) require --backend s3"
+                    );
+                }
+                let Some(path) = path else {
+                    anyhow::bail!("collection path is required for local collections");
+                };
+                let (mode, name, root) = local_collection_layout(&path, name, &mode)?;
+                let db = open_db(&dir)?;
+                let row = rt().block_on(db.create_collection(&name, &root, mode, false, None))?;
+                println!("added collection {} ({})", row.name, row.uuid);
             }
-            let name = name.unwrap_or_else(|| {
-                canon
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "library".to_string())
-            });
-            let root = canon
-                .to_str()
-                .ok_or_else(|| anyhow::anyhow!("collection path is not valid UTF-8"))?;
-            let db = open_db(&dir)?;
-            let row = rt().block_on(db.create_collection(&name, root, mode, false, None))?;
-            println!("added collection {} ({})", row.name, row.uuid);
-        }
+            "s3" => {
+                if let Some(p) = path.as_deref()
+                    && !p.trim().is_empty()
+                {
+                    anyhow::bail!("path must be empty for s3 collections");
+                }
+                let Some(bucket) = bucket else {
+                    anyhow::bail!("--bucket is required for s3 collections");
+                };
+                let Some(prefix) = prefix else {
+                    anyhow::bail!("--prefix is required for s3 collections");
+                };
+                let Some(name) = name.filter(|n| !n.trim().is_empty()) else {
+                    anyhow::bail!("--name is required for s3 collections");
+                };
+                let db = open_db(&dir)?;
+                rt().block_on(collection_add_s3(
+                    &db,
+                    &name,
+                    &bucket,
+                    &prefix,
+                    region.as_deref(),
+                    endpoint.as_deref(),
+                    &mode,
+                ))?;
+            }
+            other => anyhow::bail!("invalid backend {other:?}: use local|s3"),
+        },
         Cmd::CollectionList => {
             let db = open_db(&dir)?;
             for c in rt().block_on(db.list_collections())? {
-                // Human label only: the stored `root_path` stays NULL
-                // for s3 rows (never a display string in the DB).
-                let location = match c.root_path.as_deref() {
-                    Some(p) => p.to_string(),
-                    None => format!(
-                        "s3://{}/{}",
-                        c.s3_bucket.as_deref().unwrap_or("-"),
-                        c.s3_prefix.as_deref().unwrap_or("-")
-                    ),
-                };
+                let location = collection_location(&c);
                 println!("{}  {}  {}  {}", c.uuid, c.name, c.mode, location);
             }
         }

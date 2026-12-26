@@ -23,6 +23,16 @@ services:
       LGL_READER_BASE_URL: "http://localhost:8080"
       LGL_BASE_URL: "http://127.0.0.1:8080"
       RUST_LOG: "info"
+      # S3 object storage (ADR-0004, optional). Credentials are NEVER
+      # committed here: pass them through at deploy time instead
+      # (uncomment + fill from Vault/your secret manager, never
+      # check in real keys). `LGL_S3_*` only carries endpoint
+      # defaults — see docs/deployment.md + docs/configuration.md.
+      # AWS_ACCESS_KEY_ID: ""
+      # AWS_SECRET_ACCESS_KEY: ""
+      # LGL_S3_REGION: "us-east-1"         # AWS; R2: "auto"
+      # LGL_S3_ENDPOINT_URL: ""            # empty = AWS default
+      # LGL_S3_FORCE_PATH_STYLE: "false"   # true for path-style backends
     ports:
       - "8080:8080"
     volumes:
@@ -39,5 +49,29 @@ services:
     #   docker compose run --rm --entrypoint lgl lgl --data-dir /data scan main
     #   docker compose run --rm --entrypoint lgl lgl --data-dir /data backup /data/backups/db-$(date +%F).sqlite
 
+  # OPTIONAL DEV/TEST-ONLY SeaweedFS (S3-compatible) — NEVER part of the
+  # shipped deployment. Self-hosted installs change nothing: this
+  # service starts only with `--profile s3-test` (see below), the `lgl`
+  # service above is identical with or without it, and the shipped
+  # targets are AWS S3 + Cloudflare R2 (docs/deployment.md). MinIO is
+  # dead upstream (ADR-0004, deviation D-1) — SeaweedFS is the hermetic
+  # stand-in for tests. The run shape is the ADR's measured one
+  # (`server -s3 -dir /data -volume.max=100` on :8333); -volume.max=100
+  # is required for versioned buckets (deviates default exhaustion
+  # errors). Digest-pinned (re-verify at pull; a dead pin must be
+  # replaced, never silently reused):
+  seaweedfs:
+    image: chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+    profiles: ["s3-test"]
+    container_name: lgl-seaweedfs-s3-test
+    # Dev/test only: never restart-strap this into a shipped stack.
+    restart: "no"
+    ports:
+      - "18333:8333"
+    volumes:
+      - seaweedfs-data:/data
+    command: ["server", "-s3", "-dir", "/data", "-volume.max=100"]
+
 volumes:
   lgl-data:
+  seaweedfs-data:

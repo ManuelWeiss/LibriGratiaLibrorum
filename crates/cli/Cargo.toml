@@ -9,7 +9,9 @@ description = "Admin CLI: collections, scans, import, reindex, backup."
 [features]
 default = []
 # S3 storage backend (ADR-0004 D6): off by default, same as
-# lgl-server. Slice 6 adds `collection create --backend s3`.
+# lgl-server. `collection-add --backend s3` (Slice 6) is
+# registration-only and needs no client; the client powers the
+# S3 scanner path (`lgl scan` on s3 collections).
 s3 = ["dep:lgl-s3", "lgl-scanner/s3"]
 
 [[bin]]
