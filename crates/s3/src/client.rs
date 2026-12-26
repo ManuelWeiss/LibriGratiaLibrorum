@@ -60,7 +60,8 @@ use futures_core::Stream;
 use time::OffsetDateTime;
 
 use crate::{
-    ByteRange, InputStream, ObjectMeta, ObjectStore, ObjectStoreError, ObjectStream, PutOutcome,
+    ByteRange, InputStream, ObjectMeta, ObjectStore, ObjectStoreError, ObjectStream,
+    PresignHeaders, PutOutcome,
 };
 
 /// `[s3]`/env defaults for a client: region / endpoint / addressing.
@@ -323,6 +324,38 @@ impl ObjectStore for S3ObjectStore {
             .await
             .map_err(|e| map_error("delete", &e))?;
         Ok(())
+    }
+
+    async fn presign_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        version_id: Option<&str>,
+        headers: &PresignHeaders,
+        ttl: Duration,
+    ) -> Result<String, ObjectStoreError> {
+        // Offline: the orchestrator stops before transmit, so this
+        // never reaches the network. The response overrides become
+        // signed `response-content-*` query parameters; a client
+        // `Range` header is unsigned and rides to S3 on the
+        // redirected request. Never log the returned URI (it carries
+        // the signature): callers hold it opaquely.
+        let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(ttl)
+            .map_err(|_| ObjectStoreError::Other("presign_get: expiry out of range".to_string()))?;
+        let mut req = self.client.get_object().bucket(bucket).key(key);
+        if let Some(v) = version_id {
+            req = req.version_id(v);
+        }
+        if let Some(content_type) = headers.content_type.as_deref() {
+            req = req.response_content_type(content_type);
+        }
+        if let Some(content_disposition) = headers.content_disposition.as_deref() {
+            req = req.response_content_disposition(content_disposition);
+        }
+        req.presigned(config)
+            .await
+            .map(|r| r.uri().to_string())
+            .map_err(|e| map_error("presign_get", &e))
     }
 }
 

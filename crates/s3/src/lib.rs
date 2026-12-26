@@ -41,6 +41,20 @@ pub use error::ObjectStoreError;
 pub use fake::FakeObjectStore;
 pub use probe::probe_conditional_write;
 
+/// Response-override headers baked into one presigned GET (Slice 7,
+/// ADR-0004 D1-B): the store signs the response `Content-Type` and
+/// `Content-Disposition` at issue time, so S3 serves exactly what the
+/// proxied path serves (server-derived, never client-supplied).
+/// `None` leaves the stored object's header untouched.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PresignHeaders {
+    /// `response-content-type` override (e.g. `application/epub+zip`).
+    pub content_type: Option<String>,
+    /// `response-content-disposition` override (e.g.
+    /// `attachment; filename="book.epub"`).
+    pub content_disposition: Option<String>,
+}
+
 use bytes::Bytes;
 use futures_core::Stream;
 use std::pin::Pin;
@@ -216,4 +230,43 @@ pub trait ObjectStore: Send + Sync {
     /// Delete an object. Idempotent like S3: deleting a missing key
     /// succeeds (deleting a missing bucket is `NotFound`).
     async fn delete(&self, bucket: &str, key: &str) -> Result<(), ObjectStoreError>;
+
+    /// Sign one short-lived GET URL for `bucket`/`key` (Slice 7,
+    /// ADR-0004 D1-B): S3 serves the bytes, the caller 302s to the
+    /// URL. The returned URL is credential-derived (SigV4 signature)
+    /// — it must NEVER be logged (tracing, access logs, error
+    /// strings); error tokens carry only `<op>: <code>` and never
+    /// the URL or its signature.
+    ///
+    /// - `version_id = Some(v)` pins the URL to the `stat`-time
+    ///   version (same snapshot rule as
+    ///   [`get_range`](Self::get_range)); `None` reads current.
+    /// - `headers` bakes the response overrides (content type /
+    ///   disposition) into the signature; a client `Range` header
+    ///   is NOT signed, so it rides onto the redirected S3 request
+    ///   (S3 serves Range on presigned GETs).
+    /// - `ttl` bounds the URL's life (callers use minutes — a
+    ///   captured URL replays until expiry even after logout).
+    ///   [`PresigningConfig`] rejects TTLs over one week.
+    ///
+    /// Signing is offline (no network). The default implementation
+    /// fails closed: backends/tests that do not sign report
+    /// [`ObjectStoreError::Other`]. [`FakeObjectStore`] overrides it
+    /// with a deterministic stub (same observable shape — bucket /
+    /// key / version / expiry / response headers in the URL —
+    /// never a real signature); the real signer is proven offline
+    /// + live (Slice 7 report).
+    async fn presign_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        version_id: Option<&str>,
+        headers: &PresignHeaders,
+        ttl: std::time::Duration,
+    ) -> Result<String, ObjectStoreError> {
+        let _ = (bucket, key, version_id, headers, ttl);
+        Err(ObjectStoreError::Other(
+            "presign_get: unsupported".to_string(),
+        ))
+    }
 }

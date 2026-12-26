@@ -337,6 +337,38 @@ python3 -c "import boto3; s3 = boto3.client('s3', endpoint_url='http://127.0.0.1
 docker compose --profile s3-test down
 ```
 
+**Presigned downloads (Slice 7, opt-in — server config only, no new
+command).** Add the two flags to the `[s3]` table and restart the
+server; the default stays proxied (byte-identical). The server needs
+the same `--features s3` build as above:
+
+```sh
+cat > /tmp/lgl-s3-example/config.toml <<'EOF'
+bind_addr = "127.0.0.1:18094"
+https_enforced = false
+uploads_collection = "s3-managed"
+
+[s3]
+region = "us-east-1"
+endpoint_url = "http://127.0.0.1:18333"
+force_path_style = true
+presigned_downloads = true
+presigned_ttl_secs = 300
+EOF
+./target/debug/lgl-server --config /tmp/lgl-s3-example/config.toml --check-config
+```
+
+Then an s3 download answers `302` with a short-lived signed URL in
+`Location` (the signature is credential-derived — never log it):
+
+```sh
+curl -s -b /tmp/lgl-s3-example/cookies.txt -o /dev/null -w "download status=%{http_code} redirect=%{redirect_url}\n" http://127.0.0.1:18094/api/v1/books/01a2b10e-3d67-7069-8545-57fce98cc422/files/2/download
+```
+
+Local collections and the inline reader (`.../content`) never
+redirect. See `docs/configuration.md` for the TTL semantics (a
+captured URL replays until expiry even after logout).
+
 `docker compose down` removes the container and network; the
 `seaweedfs-data` volume persists until you delete it
 (`librigratialibrorum_seaweedfs-data`) — leave it or remove it, it

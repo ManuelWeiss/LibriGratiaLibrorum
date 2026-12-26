@@ -178,6 +178,59 @@ fn s3_defaults_are_aws_sane() {
 }
 
 #[test]
+fn s3_presigned_defaults_off_with_five_minute_ttl() {
+    let c = AppConfig::default();
+    assert!(!c.s3.presigned_downloads);
+    assert_eq!(c.s3.presigned_ttl_secs, 300);
+    assert!(c.validate().is_ok());
+}
+
+#[test]
+fn s3_presigned_file_parses() {
+    let text = "[s3]\npresigned_downloads = true\npresigned_ttl_secs = 600\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    let cfg = AppConfig::from_file(Some(path.to_str().unwrap())).unwrap();
+    assert!(cfg.s3.presigned_downloads);
+    assert_eq!(cfg.s3.presigned_ttl_secs, 600);
+    assert!(cfg.validate().is_ok());
+}
+
+#[test]
+fn s3_presigned_validate_rejects_bad_ttl() {
+    for bad_ttl in [0, 604801] {
+        assert!(
+            AppConfig {
+                s3: crate::config::S3Config {
+                    presigned_ttl_secs: bad_ttl,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .validate()
+            .is_err(),
+            "ttl {bad_ttl} must fail"
+        );
+    }
+    for good_ttl in [1, 300, 604800] {
+        assert!(
+            AppConfig {
+                s3: crate::config::S3Config {
+                    presigned_downloads: true,
+                    presigned_ttl_secs: good_ttl,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .validate()
+            .is_ok(),
+            "ttl {good_ttl} must pass"
+        );
+    }
+}
+
+#[test]
 fn s3_file_parses() {
     let text = "[s3]\nregion = \"us-east-1\"\nendpoint_url = \"https://s3.example.com\"\nforce_path_style = true\n";
     let tmp = tempfile::tempdir().unwrap();
@@ -237,6 +290,7 @@ fn s3_validate_rejects_bad_region_and_endpoint() {
                 region: Some("us-east-1".to_string()),
                 endpoint_url: Some("http://127.0.0.1:18333".to_string()),
                 force_path_style: true,
+                ..Default::default()
             },
             ..Default::default()
         }

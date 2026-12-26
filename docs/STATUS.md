@@ -4588,8 +4588,127 @@ the Slice 1 storage validators inside `Db::create_s3_collection`.
   is a follow-up packaging decision — flagged, not smuggled into
   this slice.
 
-## Slice 7 (presigned downloads — deferred, not scheduled)
+## S3 storage Slice 7: presigned downloads (`opencode/s3-presigned`)
 
-Only after Slices 1–6 and only if bandwidth becomes a real complaint.
-302 to a short-lived presigned URL, scan-time stored MIME, TTL
-revocation caveat documented (D1-B). Do not schedule until asked.
+Opt-in D1-B: with `[s3] presigned_downloads = true`, s3-collection
+downloads answer `302` to a short-lived presigned S3 URL and S3
+serves the bytes (incl. `Range`); default `false` keeps the Slice 3
+proxy byte-identical. Local collections never redirect; inline
+`.../content` stays proxied even with the flag on (the reader needs
+same-origin bytes + its sandboxed headers). ADR D1-B's "MIME stored
+at scan time" letter is satisfied with no new column: the presigned
+MIME is derived at issue time from the already-stored `format`
+(`mime_for_format`: `epub` → `application/epub+zip`,
+`mobi`/`azw3` → `application/x-mobipocket-ebook`, else
+`application/octet-stream`) — `format` is itself content-derived at
+scan time (magic wins over the extension:
+`scanner::classify::detect_format` /
+`scanner::scan_s3::detect_format_bytes`; `book_files.format` is
+CHECK-constrained to `epub`/`mobi`/`azw3`), so every value maps 1:1
+to the sniff output. Deviation honestly noted: a row whose object
+bytes were replaced out-of-band WITHOUT a rescan keeps its scan-time
+format, so the presigned MIME can be stale where the proxied sniff
+would be fresh — bytes are identical either way, the MIME is a pure
+client hint under `nosniff` + `attachment`, and a rescan fixes the
+row. TTL default is `presigned_ttl_secs = 300` (5 min), enforced
+`1..=604800` (SigV4's week is the outer limit; `PresigningConfig`
+rejects longer). A captured URL can be re-used until expiry even
+after logout/revocation; the 5-minute TTL bounds it. Multipart/
+presigned PUT stays out of scope (Slice 5 server-side PUTs
+unchanged); the CLI is unchanged.
+
+| Surface | Behaviour |
+|---|---|
+| Signing (`lgl-s3`: `ObjectStore::presign_get` + `PresignHeaders`) | `S3ObjectStore` signs via the SDK presigner (`get_object().presigned(PresigningConfig::expires_in)`) on the same client config Slice 2 built (endpoint/region/path-style); `version_id` pins the stat-time version (same snapshot rule as `get_range`); `response-content-type`/`response-content-disposition` are baked into the signature; a client `Range` is unsigned (only `host` is signed) and rides to S3 on the redirected request. Error mapping reuses the sanitized `<op>: <code>` tokens (no signature in errors). Trait default fails closed (`presign_get: unsupported`); the one seam the server + contract tests inject is the store itself (`with_test_object_store`), with `FakeObjectStore::presign_get` a deterministic STUB (same observable shape — endpoint/bucket/key/version/`X-Amz-Expires`/response headers — never a real signature, documented as such; the real signer is proven by the gated `seaweedfs_presign_get_shape` test through the production wrapper + the live pass, never by fake fuzz). Injection choice: store-seam stub (decision 6) — the fake cannot truly sign, so contract tests assert the branch through the stub's contracted shape and Suite counts presign calls. |
+| Server (`config.rs` + `state.rs` + `main.rs` + `download.rs`) | `S3Config` gains `presigned_downloads` (`LGL_S3_PRESIGNED_DOWNLOADS`) + `presigned_ttl_secs` (300; `LGL_S3_PRESIGNED_TTL_SECS`) with shape validation (`1..=604800`) and manual `Default` (TTL can't be struct-default 0); `AppState` carries both (unconditional fields, wired from config's `[s3]` in both feature states; the client factory stays `s3`-gated). Download s3 arm: shared SQL authz/404 gate + `stat` run first (same as proxy — invisible/nonexistent gets the identical 404 with zero store calls, sign included), then — flag on — a present `Range` is validated against the stat total with `content::parse_single_range` (invalid/unsatisfiable/multi → lgl `416` before minting; valid rides to S3), then `302` + `Location`. `Range` + 416 are new ONLY on this opt-in branch (proxied download still ignores `Range`; proxied content unchanged). Local + non-s3-feature builds keep the 200 path (flag inert without the store). |
+| OpenAPI / OPDS | `download` description + `302` (Location, no body) and `416` responses declared; `docs/openapi.json` regenerated via `spec_export` (+14/−1 lines). OPDS acquisition links keep pointing at the API download route (verified by a test asserting the feed contains `/files/{id}/download` and never a presigned URL — no separate presign path exists in the feed). |
+| Redaction | The signed URL is never logged: no access-log layer exists (only header layers), `map_store_error` logs sanitized tokens only, presign errors are the same token shape, handlers hold the URL opaquely (only `Location` carries it), and `grep` on the live server log found zero signature/Location strings (count 0). Report/live pastes redact `X-Amz-Signature` (values also expired before commit). |
+| Tests | `s3_presigned_tests.rs` (11, `#[cfg(all(test, feature = "s3"))]`): 302 shape (bucket/key/`X-Amz-Expires`/encoded MIME + filename, version pin on versioned buckets, 0-byte body, `get_range == 0`), TTL configurability (300 vs 600), 416-before-redirect parity (incl. suffix `bytes=-100` → 302, multi/invalid → 416 with zero presign/get), invisible 404 with zero store calls (sign included), flag-off proxy (200, no `Location`), content never redirects (200/206 proxied), local never redirects, OPDS link still API-pointing, sign failure → 503 with no URL in the body, `mime_for_format` 1:1 matrix. `config_tests` +3 (defaults, file parse, TTL shape). `s3` +2 (fake stub shape incl. no-existence-check + one-shot injection; gated production-path shape). Proxy path tests untouched. |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` clean;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean
+  (default AND `--all-features`);
+  `cargo test --workspace` **535 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 20, collfs 15, core 2,
+  embed 8, formats 47, jobs 4, s3 18, scanner 48,
+  server 304, storage 50);
+  `cargo test --workspace --all-features` **583 passed, 0 failed**
+  (s3 18; scanner 64; server 336 = 304 + 6 Slice-3 + 15 Slice-5 +
+  11 Slice-7 presigned + 3 config — config tests are unconditional,
+  presigned tests are s3-gated).
+  `cargo deny check` → `advisories ok, bans ok, licenses ok,
+  sources ok` exit 0. `jscpd crates frontend/src --silent
+  --min-lines 10 --min-tokens 50 --threshold 5` →
+  `213 clones / 3236 lines (3.90%)`, exit 0 (≤ 5%).
+  No new dependency (`Cargo.toml`/`Cargo.lock` untouched) — the
+  presigner rides the existing `aws-sdk-s3`.
+- Positive control (real red/green): with the redirect branch
+  forced off (`if state.presigned_downloads` → `if false`) the
+  presigned suite went **9 passed / 5 failed** — exactly the
+  redirect-asserting tests fail (`presigned_download_302_shape...`,
+  `presigned_download_pins_stat_version`,
+  `presigned_download_ttl_is_configurable`,
+  `presigned_range_validated_before_redirect`,
+  `presigned_sign_failure...`, each expecting 302/503 where proxy
+  yields 200), while local/content/404/proxy/OPDS/config tests
+  stay green. Restored; suites re-ran green.
+- Live SeaweedFS pass (digest re-verified at run:
+  `chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef`,
+  identical to ADR-0004). IMPORTANT demo-backend note (measured):
+  the stock ADR recipe serves ANONYMOUS reads (`root=200`,
+  unsigned object GET `status=200`) and ignores presigned expiry on
+  both SigV2 and SigV4 (1s URLs still 200 after 3–11 s). For this
+  slice the backend was restarted with an IAM config
+  (`-s3.config`, one `admin` identity `test`/`test`); unsigned
+  reads then 403 and SigV4 expiry is ENFORCED (immediate 200 →
+  after-3s 403; expired mint → `403 Request has expired`). This
+  changes nothing shipped (docs' smoke stays the anonymous ADR
+  shape; the shipped targets are AWS S3 + R2, where SigV4 expiry
+  is mandatory anyway) — without identities the demo could not
+  have shown the revocation window at all.
+  Server: `lgl-server --features s3`, `https_enforced=false`,
+  `[s3] region us-east-1, endpoint http://127.0.0.1:18333,
+  force_path_style true, presigned_downloads true,
+  presigned_ttl_secs 10` (short demo TTL; default 300 proven in
+  the fake + gated tests). Seed: boto3 `library` bucket +
+  `books/main/{alpha,beta}.epub`; `lgl scan s3-main`
+  (`Completed added=2`, rescan `updated=2` after reseed);
+  admin `alice`:
+  ```
+  GET .../books/<alpha>/files/1/download + Range: bytes=999999-
+  → 416 {"type":"about:blank","title":"range_not_satisfiable",...}  (lgl, before minting)
+  GET .../files/1/download → 302 Found
+  location: http://127.0.0.1:18333/library/books/main/alpha.epub?x-id=GetObject&response-content-disposition=attachment%3B%20filename%3D%22alpha.epub%22&response-content-type=application%2Fepub%2Bzip&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=test%2F20261226%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261226T194113Z&X-Amz-Expires=10&X-Amz-SignedHeaders=host&X-Amz-Signature=<redacted>
+  body bytes: 0
+  curl -L <url> → follow status=200 size=1156 → FOLLOW_BYTES_IDENTICAL 1156
+  curl -L <url> -H "Range: bytes=0-99" → 206, Content-Range: bytes 0-99/1156,
+      Content-Type: application/epub+zip, Content-Disposition: attachment; filename="alpha.epub"
+      (both baked at sign time — S3 served them) → RANGE100_IDENTICAL 100
+  curl -L <url> -H "Range: bytes=-100" → 206 bytes 1056-1155/1156 → SUFFIX100_IDENTICAL 100
+  logout 204 (me → 401) → reuse COOKIELESS url within TTL → 200 (captured-URL window)
+  kill lgl-server (healthz → 000) → same url → 200 IDENTICAL (bytes from S3, not lgl;
+      S3-side per-request GET lines do not exist at SeaweedFS default log level —
+      server-down fetch is the bypass evidence)
+  wait past 10s TTL → same url → 403 <Error><Code>AccessDenied</Code><Message>Request has expired</Message>…</Error> (dead)
+  server.log redaction grep: 0 matches for X-Amz-Signature/Location (server logs only its startup line)
+  LGL_TEST_S3=1 (runner env AWS_*): PRESIGNED_SHAPE http://…/bkt/books/a.epub?x-id=GetObject&response-content-disposition=attachment%3B%20filename%3D%22book.epub%22&response-content-type=application%2Fepub%2Bzip&versionId=v00000001&X-Amz-Algorithm=AWS4-HMAC-SHA256&…&X-Amz-Expires=300&X-Amz-SignedHeaders=host&X-Amz-Signature=<redacted>
+      (production wrapper, real signer, same shape as the fake stub)
+  ```
+  Full verbatim outputs (signatures redacted, which were expired by
+  the time of commit anyway) are in the slice report
+  (`/tmp/s3-presigned-report.md`).
+- File-size note: `download.rs` (+~100: presigned branch + format
+  derivation doc), `config.rs` (+~50: two flags + env + validation),
+  `client.rs`/`fake.rs`/`lib.rs` presign arms (each one cohesive
+  seam), `s3_presigned_tests.rs` (~500 lines — the 11-test branch
+  matrix incl. the counting store wrapper) are each one cohesive
+  area — kept whole per the no-splinters rule. `s3_tests.rs` was
+  already over 400 pre-change; additions are the gated + fake
+  presign tests beside the existing ops matrix. `openapi.json`
+  (5,218 lines) is the canonical export, never hand-edited.
+- DESIGN.md skipped: no visual surface — no new page, component,
+  route, or SPA behavior; the only wire change is the opt-in
+  302/416 on the download route, declared in the OpenAPI spec.
+  Docs/STATUS + report carry the contract.

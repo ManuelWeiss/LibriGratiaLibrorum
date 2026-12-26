@@ -235,6 +235,8 @@ mod reader_tests;
 #[cfg(test)]
 mod reading_tests;
 #[cfg(all(test, feature = "s3"))]
+mod s3_presigned_tests;
+#[cfg(all(test, feature = "s3"))]
 mod s3_read_tests;
 #[cfg(all(test, feature = "s3"))]
 mod s3_write_tests;
@@ -351,6 +353,7 @@ async fn main() -> anyhow::Result<()> {
     .with_reader_base_url(cfg.reader_base_url.clone())
     .with_base_url(cfg.base_url.clone())
     .with_upload_limits(cfg.max_upload_bytes, cfg.uploads_collection.clone())
+    .with_presigned_settings(cfg.s3.presigned_downloads, cfg.s3.presigned_ttl_secs)
     .with_embedder(embedder.clone());
     #[cfg(feature = "s3")]
     let state = state.with_s3_config(&cfg.s3);

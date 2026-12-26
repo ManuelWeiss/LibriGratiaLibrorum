@@ -264,6 +264,19 @@ pub struct AppState {
     /// Slice 1 fail-closed 503 (byte-identical behaviour).
     #[cfg(feature = "s3")]
     pub(crate) object_store_factory: Arc<crate::object_store::ObjectStoreFactory>,
+    /// Opt-in presigned downloads (Slice 7): when `true`, s3
+    /// downloads answer 302 to a short-lived presigned URL
+    /// (S3 serves the bytes); local collections never redirect.
+    /// Default `false` — the proxied path, byte-identical. Wired
+    /// from `AppConfig.s3` at startup
+    /// ([`AppState::with_presigned_settings`]); the feature label
+    /// does not gate the flag itself (only its s3 use does), so
+    /// both feature states carry the same fields.
+    pub(crate) presigned_downloads: bool,
+    /// Presigned-URL lifetime in seconds (Slice 7, default 300).
+    /// A captured URL replays until expiry even after logout; the
+    /// TTL is the revocation bound.
+    pub(crate) presigned_ttl_secs: u64,
 }
 
 impl AppState {
@@ -291,6 +304,8 @@ impl AppState {
             object_store_factory: Arc::new(crate::object_store::ObjectStoreFactory::new(
                 lgl_s3::StoreConfig::default(),
             )),
+            presigned_downloads: false,
+            presigned_ttl_secs: 300,
         }
     }
 
@@ -343,6 +358,8 @@ impl AppState {
             object_store_factory: Arc::new(crate::object_store::ObjectStoreFactory::new(
                 lgl_s3::StoreConfig::default(),
             )),
+            presigned_downloads: false,
+            presigned_ttl_secs: 300,
         }
     }
 
@@ -421,6 +438,16 @@ impl AppState {
                 force_path_style: s3.force_path_style,
             },
         ));
+        self
+    }
+
+    /// Wire the presigned-download opt-in (Slice 7) from
+    /// `AppConfig.s3` (`presigned_downloads` /
+    /// `presigned_ttl_secs`). Unconditional (both feature states):
+    /// the flag is inert without the `s3` feature and the store.
+    pub fn with_presigned_settings(mut self, enabled: bool, ttl_secs: u64) -> Self {
+        self.presigned_downloads = enabled;
+        self.presigned_ttl_secs = ttl_secs;
         self
     }
 
