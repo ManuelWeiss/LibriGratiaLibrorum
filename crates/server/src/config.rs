@@ -128,7 +128,8 @@ impl Default for EmbeddingsConfig {
     }
 }
 
-/// `[s3]` table of `config.toml` (ADR-0004 D4/D6, Slice 1).
+/// `[s3]` table of `config.toml` (ADR-0004 D4/D6, Slice 1; presigned
+/// downloads Slice 7).
 ///
 /// Defaults are sensible for AWS: no forced endpoint (virtual-
 /// hosted style), no region override (AWS chain default),
@@ -137,7 +138,7 @@ impl Default for EmbeddingsConfig {
 /// `endpoint_url = "https://<account>.r2.cloudflarestorage.com"`.
 /// Credentials are NEVER here: standard AWS env chain plus
 /// `LGL_S3_*` for endpoint/region/style only.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct S3Config {
     #[serde(default)]
     pub region: Option<String>,
@@ -145,6 +146,34 @@ pub struct S3Config {
     pub endpoint_url: Option<String>,
     #[serde(default)]
     pub force_path_style: bool,
+    /// Opt-in presigned downloads (Slice 7, ADR-0004 D1-B): when
+    /// `true`, s3-collection downloads answer `302` to a
+    /// short-lived presigned S3 URL (S3 serves the bytes, incl.
+    /// Range); local collections NEVER redirect. Default `false`:
+    /// the Slice 3 proxied path, byte-identical.
+    #[serde(default)]
+    pub presigned_downloads: bool,
+    /// Presigned-URL lifetime in seconds (default 300 = 5 minutes;
+    /// SigV4 presigns cap at one week). A captured URL replays
+    /// until expiry even after logout/revocation — keep this short.
+    #[serde(default = "default_presigned_ttl_secs")]
+    pub presigned_ttl_secs: u64,
+}
+
+fn default_presigned_ttl_secs() -> u64 {
+    300
+}
+
+impl Default for S3Config {
+    fn default() -> Self {
+        Self {
+            region: None,
+            endpoint_url: None,
+            force_path_style: false,
+            presigned_downloads: false,
+            presigned_ttl_secs: default_presigned_ttl_secs(),
+        }
+    }
 }
 
 fn default_bind() -> String {
@@ -296,6 +325,18 @@ impl AppConfig {
                 "1" | "true" | "yes" | "on"
             );
         }
+        if let Ok(v) = std::env::var("LGL_S3_PRESIGNED_DOWNLOADS") {
+            cfg.s3.presigned_downloads = matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Ok(v) = std::env::var("LGL_S3_PRESIGNED_TTL_SECS") {
+            cfg.s3.presigned_ttl_secs = v
+                .trim()
+                .parse()
+                .map_err(|e| anyhow::anyhow!("LGL_S3_PRESIGNED_TTL_SECS: {e}"))?;
+        }
         Ok(cfg)
     }
 
@@ -358,6 +399,14 @@ impl AppConfig {
             && lgl_storage::validate_s3_endpoint(Some(endpoint)).is_err()
         {
             anyhow::bail!("s3.endpoint_url must be an http(s) URL with a host");
+        }
+        // Shape only: the SigV4 presigner rejects TTLs over one
+        // week (`PresigningConfig`), and a zero TTL would mint
+        // already-dead URLs. The TTL is validated unconditionally
+        // (like `watched_poll_secs`): a mis-set zero is wrong even
+        // with presigned downloads off.
+        if !(1..=604800).contains(&self.s3.presigned_ttl_secs) {
+            anyhow::bail!("s3.presigned_ttl_secs must be 1..=604800");
         }
         Ok(())
     }

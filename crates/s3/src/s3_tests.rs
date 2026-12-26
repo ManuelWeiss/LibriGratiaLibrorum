@@ -672,6 +672,127 @@ async fn fake_put_if_absent_refuses_existing_preserving_bytes_when_supported() {
 }
 
 #[tokio::test]
+async fn fake_presign_get_stub_shape_and_ttl() {
+    let store = fake_with_bucket("bkt");
+    let headers = crate::PresignHeaders {
+        content_type: Some("application/epub+zip".to_string()),
+        content_disposition: Some("attachment; filename=\"book.epub\"".to_string()),
+    };
+    let url = store
+        .presign_get(
+            "bkt",
+            "books/a.epub",
+            Some("v00000001"),
+            &headers,
+            std::time::Duration::from_secs(300),
+        )
+        .await
+        .unwrap();
+    assert!(
+        url.starts_with("https://fake-s3.test/bkt/books/a.epub?"),
+        "{url}"
+    );
+    assert!(url.contains("X-Amz-Expires=300"), "{url}");
+    assert!(url.contains("versionId=v00000001"), "{url}");
+    assert!(
+        url.contains("response-content-type=application%2Fepub%2Bzip"),
+        "{url}"
+    );
+    assert!(url.contains("book.epub"), "{url}");
+    // TTL flows through verbatim.
+    let url = store
+        .presign_get(
+            "bkt",
+            "books/a.epub",
+            None,
+            &crate::PresignHeaders::default(),
+            std::time::Duration::from_secs(600),
+        )
+        .await
+        .unwrap();
+    assert!(url.contains("X-Amz-Expires=600"), "{url}");
+    assert!(!url.contains("versionId"), "{url}");
+    assert!(!url.contains("response-content-"), "{url}");
+    // Signing never checks existence (real signing does not either).
+    let url = store
+        .presign_get(
+            "nope",
+            "missing/key",
+            None,
+            &crate::PresignHeaders::default(),
+            std::time::Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    assert!(url.contains("/nope/missing/key"), "{url}");
+    // Injected failure surfaces as-is, exactly once.
+    store.inject_failure("presign_get", ObjectStoreError::NotFound);
+    assert_eq!(
+        store
+            .presign_get(
+                "bkt",
+                "k",
+                None,
+                &crate::PresignHeaders::default(),
+                std::time::Duration::from_secs(10)
+            )
+            .await,
+        Err(ObjectStoreError::NotFound)
+    );
+}
+
+/// Production `presign_get` through the gated-runner pattern
+/// (Slice 2 README: `LGL_TEST_S3=1` with `AWS_*` in the runner's
+/// env, default off so CI/offline stays green). Signing is offline
+/// — no bucket is touched — but the URL shape is asserted against
+/// the real SDK signer: bucket/key, expiry, version pin, and the
+/// response-override encodings the fake's stub mirrors.
+#[tokio::test]
+async fn seaweedfs_presign_get_shape() -> anyhow::Result<()> {
+    if std::env::var("LGL_TEST_S3").is_err() {
+        return Ok(());
+    }
+    let endpoint = std::env::var("LGL_TEST_S3_ENDPOINT")
+        .unwrap_or_else(|_| "http://127.0.0.1:18333".to_string());
+    let store = crate::S3ObjectStore::from_config(
+        &crate::StoreConfig {
+            region: Some("us-east-1".to_string()),
+            endpoint_url: Some(endpoint.clone()),
+            force_path_style: true,
+        },
+        None,
+    )
+    .await?;
+    let headers = crate::PresignHeaders {
+        content_type: Some("application/epub+zip".to_string()),
+        content_disposition: Some("attachment; filename=\"book.epub\"".to_string()),
+    };
+    let url = store
+        .presign_get(
+            "bkt",
+            "books/a.epub",
+            Some("v00000001"),
+            &headers,
+            std::time::Duration::from_secs(300),
+        )
+        .await?;
+    println!("PRESIGNED_SHAPE {url}");
+    assert!(
+        url.starts_with(&format!("{endpoint}/bkt/books/a.epub?")),
+        "{url}"
+    );
+    assert!(url.contains("X-Amz-Expires=300"), "{url}");
+    assert!(url.contains("X-Amz-Signature="), "{url}");
+    assert!(url.contains("versionId=v00000001"), "{url}");
+    assert!(
+        url.contains("response-content-type=application%2Fepub%2Bzip"),
+        "{url}"
+    );
+    assert!(url.contains("book.epub"), "{url}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn fake_put_if_absent_overwrites_when_unsupported() {
     // Header-ignoring behavior: the conditional put overwrites.
     // This is the exact shape the probe turns into a `false`.

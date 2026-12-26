@@ -12,8 +12,12 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lgl_api::ProblemDetails;
 use std::net::SocketAddr;
+#[cfg(feature = "s3")]
+use std::time::Duration;
 
 use crate::books::file_basename;
+#[cfg(feature = "s3")]
+use crate::errors::range_not_satisfiable;
 use crate::errors::{file_unavailable, internal_error, not_found_response};
 use crate::opds::opds_authenticated_user;
 use crate::session::db_ref;
@@ -34,6 +38,44 @@ pub(crate) fn sniff_download_mime(head: &[u8]) -> &'static str {
         "application/x-mobipocket-ebook"
     } else {
         "application/octet-stream"
+    }
+}
+
+/// MIME derived from the stored `format` at presign issue time
+/// (Slice 7 — the presigned path must not fetch server bytes).
+///
+/// The mapping is the same 1:1 the content sniff produces for
+/// every `format` value, because `format` ITSELF is content-derived
+/// at scan time (magic wins over the extension:
+/// `scanner::classify::detect_format` /
+/// `scanner::scan_s3::detect_format_bytes` probe the bytes, and
+/// `book_files.format` is CHECK-constrained to
+/// `epub`/`mobi`/`azw3` — migration `0001`):
+/// - `epub` — the EPUB probe hit, sniffed here as
+///   `application/epub+zip` (both probes agree);
+/// - `mobi`/`azw3` — the MOBI/AZW3 probe hit (both are MOBI
+///   containers; the scanner records `azw3` only when the
+///   extension says so), sniffed here as
+///   `application/x-mobipocket-ebook` (same as
+///   `opds::opds_mime_for_format`);
+/// - anything else (a corrupt row the CHECK should never allow)
+///   falls back to `application/octet-stream`, exactly the sniff
+///   fallback for unknown bytes. No `mime` column / migration is
+///   needed (ADR D1-B's "stored at scan time" letter is satisfied
+///   by `format`, which is stored at scan time from the bytes).
+///
+/// Deviation note: a row whose object bytes were replaced
+/// out-of-band WITHOUT a rescan keeps its scan-time format, so the
+/// presigned MIME can be stale where the proxied sniff would be
+/// fresh. Bytes are identical either way; the MIME is a pure
+/// client hint served with `nosniff` + `attachment`, and a rescan
+/// fixes the row.
+#[cfg(feature = "s3")]
+pub(crate) fn mime_for_format(format: &str) -> &'static str {
+    match format {
+        "epub" => "application/epub+zip",
+        "mobi" | "azw3" => "application/x-mobipocket-ebook",
+        _ => "application/octet-stream",
     }
 }
 
@@ -127,6 +169,9 @@ pub(crate) struct OpenedVisibleFile {
     /// Stored raw relative path (download's server-derived filename
     /// only; content never exposes it).
     pub(crate) rel_path_raw: String,
+    /// Stored format (`epub`/`mobi`/`azw3`); the presigned MIME is
+    /// derived from this at issue time ([`mime_for_format`]).
+    pub(crate) format: String,
 }
 
 #[cfg(feature = "s3")]
@@ -258,6 +303,7 @@ pub(crate) async fn open_visible_book_file(
                 total: meta.size,
                 book_id: row.book_id,
                 rel_path_raw: row.rel_path_raw,
+                format: row.format,
             });
         }
         #[cfg(not(feature = "s3"))]
@@ -324,6 +370,7 @@ pub(crate) async fn open_visible_book_file(
         total,
         book_id: row.book_id,
         rel_path_raw: row.rel_path_raw,
+        format: row.format,
     })
 }
 
@@ -331,12 +378,14 @@ pub(crate) async fn open_visible_book_file(
     get,
     path = "/api/v1/books/{uuid}/files/{file_id}/download",
     tag = "books",
-    description = "Download one exact `book_files` row. The file must belong to the book AND sit in a collection the caller can read, else the identical 404 as book detail (IDOR-safe). MIME is sniffed from content, the file name is server-derived, and bytes stream from the single opened fd. A file that is authorized but missing on disk is 503 `file_unavailable`. Auth is the OPDS link-target set (cookie, Bearer, or Basic under the OPDS transport policy) so OPDS readers can follow acquisition links. Example: `Content-Type: application/epub+zip` with `Content-Disposition: attachment; filename=\"book.epub\"`.",
+    description = "Download one exact `book_files` row. The file must belong to the book AND sit in a collection the caller can read, else the identical 404 as book detail (IDOR-safe). MIME is sniffed from content, the file name is server-derived, and bytes stream from the single opened fd. A file that is authorized but missing on disk is 503 `file_unavailable`. Auth is the OPDS link-target set (cookie, Bearer, or Basic under the OPDS transport policy) so OPDS readers can follow acquisition links. Example: `Content-Type: application/epub+zip` with `Content-Disposition: attachment; filename=\"book.epub\"`. With the opt-in `[s3] presigned_downloads` on, an s3-collection download instead answers 302 to a short-lived presigned S3 URL (S3 serves the bytes, incl. Range; local collections never redirect). A present `Range` on that opt-in branch is validated against the object total before redirecting (416 when invalid or unsatisfiable); the proxied default ignores `Range` as before.",
     params(("uuid" = String, Path, description = "Book uuid"), ("file_id" = i64, Path, description = "book_files row id")),
     responses(
         (status = 200, description = "File bytes (sniffed content type, attachment)", content((Vec<u8> = "application/epub+zip", example = json!([80, 75, 3, 4])), (Vec<u8> = "application/x-mobipocket-ebook"), (Vec<u8> = "application/octet-stream"))),
+        (status = 302, description = "Redirect to a short-lived presigned S3 URL (opt-in `[s3] presigned_downloads`, s3 collections only; `Location` carries the signed URL)"),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Book/file not found or not readable (identical either way)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 416, description = "Range invalid or unsatisfiable (opt-in presigned branch only; the proxied default ignores Range)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "File authorized but unavailable on disk", body = ProblemDetails, content_type = "application/problem+json")
     )
 )]
@@ -374,6 +423,7 @@ pub(crate) async fn download_book_file(
         total,
         book_id: _book_id,
         rel_path_raw,
+        format: _format,
     } = opened_file;
     let disposition = format!(
         "attachment; filename=\"{}\"",
@@ -406,6 +456,56 @@ pub(crate) async fn download_book_file(
             key,
             version_id,
         } => {
+            // Opt-in presigned redirect (Slice 7): the shared
+            // SQL authz gate + `stat` above already ran (authz
+            // BEFORE any signing; invisible/nonexistent answered
+            // 404 with zero store calls). A present `Range` is
+            // validated against the stat total with the same
+            // rules as the content proxy (416 before minting);
+            // a valid one rides to S3 on the redirected request
+            // (S3 serves Range on presigned GETs). The proxied
+            // download below ignores `Range` exactly as before.
+            // The signed URL is NEVER logged: only its `Location`
+            // on this response carries it (see `map_store_error`:
+            // failures log sanitized tokens only).
+            if state.presigned_downloads {
+                if let Some(range_value) = headers.get(header::RANGE)
+                    && range_value
+                        .to_str()
+                        .ok()
+                        .is_none_or(|v| crate::content::parse_single_range(v, total).is_err())
+                {
+                    return range_not_satisfiable(total);
+                }
+                let url = match store
+                    .presign_get(
+                        &bucket,
+                        &key,
+                        version_id.as_deref(),
+                        &lgl_s3::PresignHeaders {
+                            content_type: Some(mime_for_format(&_format).to_string()),
+                            content_disposition: Some(disposition),
+                        },
+                        Duration::from_secs(state.presigned_ttl_secs),
+                    )
+                    .await
+                {
+                    Ok(url) => url,
+                    Err(e) => {
+                        return crate::object_store::map_store_error(
+                            e,
+                            _book_id,
+                            "download presign failed",
+                        );
+                    }
+                };
+                let mut out = HeaderMap::new();
+                out.insert(
+                    header::LOCATION,
+                    HeaderValue::from_str(&url).expect("presigned URL is ASCII"),
+                );
+                return (StatusCode::FOUND, out).into_response();
+            }
             // One whole-object GET (download never honours Range),
             // head peeked from that same stream for sniffing.
             let (head, stream) = match s3_body_stream(

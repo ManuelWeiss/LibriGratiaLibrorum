@@ -35,7 +35,8 @@ use futures_core::Stream;
 use time::OffsetDateTime;
 
 use crate::{
-    ByteRange, InputStream, ObjectMeta, ObjectStore, ObjectStoreError, ObjectStream, PutOutcome,
+    ByteRange, InputStream, ObjectMeta, ObjectStore, ObjectStoreError, ObjectStream,
+    PresignHeaders, PutOutcome,
 };
 
 /// S3's maximum list page (1000 keys): the fake's default.
@@ -353,6 +354,62 @@ impl ObjectStore for FakeObjectStore {
         state.objects.remove(&(bucket.to_string(), key.to_string()));
         Ok(())
     }
+
+    async fn presign_get(
+        &self,
+        bucket: &str,
+        key: &str,
+        version_id: Option<&str>,
+        headers: &PresignHeaders,
+        ttl: std::time::Duration,
+    ) -> Result<String, ObjectStoreError> {
+        let mut state = self.state.lock().expect("fake lock poisoned");
+        if let Some(err) = state.take_failure("presign_get") {
+            return Err(err);
+        }
+        drop(state);
+        // Deterministic STUB, never a real signature: the same
+        // observable shape the SDK signer produces (endpoint /
+        // bucket / key / expiry / version / response headers in
+        // the URL), so contract tests assert the 302 branch
+        // without credentials or network. Signing — real or fake —
+        // never checks existence, so this signs any bucket/key.
+        let mut url = format!(
+            "https://fake-s3.test/{bucket}/{key}?X-Amz-Expires={}&X-Amz-Signature=fake-signature",
+            ttl.as_secs()
+        );
+        if let Some(v) = version_id {
+            url.push_str(&format!("&versionId={v}"));
+        }
+        if let Some(content_type) = headers.content_type.as_deref() {
+            url.push_str(&format!(
+                "&response-content-type={}",
+                percent_encode(content_type)
+            ));
+        }
+        if let Some(content_disposition) = headers.content_disposition.as_deref() {
+            url.push_str(&format!(
+                "&response-content-disposition={}",
+                percent_encode(content_disposition)
+            ));
+        }
+        Ok(url)
+    }
+}
+
+/// Percent-encode one query value: alphanumerics and `-_.` pass
+/// through, everything else becomes `%XX` uppercase hex (same
+/// conservative set the SigV4 signer uses for query values).
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 impl FakeObjectStore {

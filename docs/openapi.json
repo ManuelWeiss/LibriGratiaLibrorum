@@ -3923,7 +3923,7 @@
     },
     "/api/v1/books/{uuid}/files/{file_id}/download": {
       "get": {
-        "description": "Download one exact `book_files` row. The file must belong to the book AND sit in a collection the caller can read, else the identical 404 as book detail (IDOR-safe). MIME is sniffed from content, the file name is server-derived, and bytes stream from the single opened fd. A file that is authorized but missing on disk is 503 `file_unavailable`. Auth is the OPDS link-target set (cookie, Bearer, or Basic under the OPDS transport policy) so OPDS readers can follow acquisition links. Example: `Content-Type: application/epub+zip` with `Content-Disposition: attachment; filename=\"book.epub\"`.",
+        "description": "Download one exact `book_files` row. The file must belong to the book AND sit in a collection the caller can read, else the identical 404 as book detail (IDOR-safe). MIME is sniffed from content, the file name is server-derived, and bytes stream from the single opened fd. A file that is authorized but missing on disk is 503 `file_unavailable`. Auth is the OPDS link-target set (cookie, Bearer, or Basic under the OPDS transport policy) so OPDS readers can follow acquisition links. Example: `Content-Type: application/epub+zip` with `Content-Disposition: attachment; filename=\"book.epub\"`. With the opt-in `[s3] presigned_downloads` on, an s3-collection download instead answers 302 to a short-lived presigned S3 URL (S3 serves the bytes, incl. Range; local collections never redirect). A present `Range` on that opt-in branch is validated against the object total before redirecting (416 when invalid or unsatisfiable); the proxied default ignores `Range` as before.",
         "operationId": "download_book_file",
         "parameters": [
           {
@@ -3988,6 +3988,9 @@
             },
             "description": "File bytes (sniffed content type, attachment)"
           },
+          "302": {
+            "description": "Redirect to a short-lived presigned S3 URL (opt-in `[s3] presigned_downloads`, s3 collections only; `Location` carries the signed URL)"
+          },
           "401": {
             "content": {
               "application/problem+json": {
@@ -4007,6 +4010,16 @@
               }
             },
             "description": "Book/file not found or not readable (identical either way)"
+          },
+          "416": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Range invalid or unsatisfiable (opt-in presigned branch only; the proxied default ignores Range)"
           },
           "503": {
             "content": {
