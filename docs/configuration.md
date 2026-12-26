@@ -67,19 +67,49 @@ commands are in [`README.md`](../README.md), "Optional: semantic embeddings").
   documents/queries). Changing `model` or `dims` re-embeds on the next
   scan/`lgl index` (the stored identity invalidates).
 
-## S3 object storage (`[s3]`, ADR-0004 Slice 1)
+## S3 object storage (`[s3]`, ADR-0004 Slices 1–6)
 
 S3-backed collections register a bucket + key prefix (`POST
-/api/v1/collections` with `backend: "s3"`, admin-only). The `[s3]`
-table (`region`, `endpoint_url`, `force_path_style`) plus the
-`LGL_S3_REGION` / `LGL_S3_ENDPOINT_URL` / `LGL_S3_FORCE_PATH_STYLE`
-env overrides hold endpoint defaults only. Credentials are NEVER
-here: the standard AWS env chain (`AWS_ACCESS_KEY_ID` /
-`AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, or IAM roles)
-supplies them at use time; the config file, the database, and the
-logs never carry them. Defaults are AWS-sane (no forced endpoint,
-no region override, virtual-hosted addressing); Cloudflare R2
-overrides both (`region = "auto"`,
-`endpoint_url = "https://<account>.r2.cloudflarestorage.com"`).
-`--check-config` validates the shape of this table only — in
-Slice 1 no bucket is ever reached.
+/api/v1/collections` with `backend: "s3"`, admin-only; or at the CLI,
+`lgl collection-add --backend s3 --bucket NAME --prefix PREFIX
+[--region R] [--endpoint URL] --name NAME --mode readonly|managed` —
+creation is registration-only, no S3 I/O, duplicate `(bucket, prefix)`
+conflicts).
+
+| Key (`[s3]` / env) | Default | Notes |
+|---|---|---|
+| `region` / `LGL_S3_REGION` | none (AWS chain default) | Cloudflare R2: `auto`. |
+| `endpoint_url` / `LGL_S3_ENDPOINT_URL` | none (AWS endpoint) | R2: `https://<account>.r2.cloudflarestorage.com`. |
+| `force_path_style` / `LGL_S3_FORCE_PATH_STYLE` | `false` | Path-style addressing (`1`/`true`/`yes`/`on` accept). Dev/test backends (SeaweedFS) set `true`; AWS virtual-hosted is `false`. Empty/whitespace env = unset. |
+
+**Credentials are NEVER in config.** The standard AWS chain resolves
+them at use time (env first — `AWS_ACCESS_KEY_ID` /
+`AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`; then shared files
+(`~/.aws/.credentials`); then IMDS/ECS instance credentials). `LGL_S3_*` carries
+endpoint defaults only; the database and logs never carry keys.
+Fail-closed (D4): when an s3 collection exists and no credential
+resolves, the server refuses to start and the CLI scan exits 1 —
+storage is not optional. `--check-config` validates only the table
+shape (it never reaches a bucket, by design — no credential check
+there). Build flag: the binaries need `--features s3` for the server
+or CLI to use S3 at all (off by default, D6 — same as embeddings):
+
+```sh
+cargo build -p lgl-server -p lgl-cli --features s3
+```
+
+**Collection behaviour.** `lgl scan` indexes the prefix (async list
+path; `lgl index` SKIPS s3 collections — `warning: s3 collection
+… skipped (no local files)`, exit 0 — and `lgl watch` on an s3
+collection fails fast with `s3 collection cannot be watched locally
+(backend s3)`, exit 1 — no polling watcher was built). Managed s3
+collections receive uploads (explicit names) and local↔s3/s3↔local/
+s3↔s3 move/copy. Unregister (`DELETE /api/v1/collections/{name}`)
+is SQL-only and never deletes objects — the objects stay in the bucket.
+HTTP `POST /api/v1/collections` with `backend: "s3"` follows the same
+validation (admin-only, no `allowed_roots` — that is filesystem-only).
+
+**R2 shape (deployment `docker-compose.example.yml` documents the env
+pass-through):** `[s3]` `region = "auto"`,
+`endpoint_url = "https://<account>.r2.cloudflarestorage.com"`, keys
+via the standard AWS env chain (scoped R2 tokens).

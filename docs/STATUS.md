@@ -4459,3 +4459,137 @@ enters the graph (`Cargo.lock` / `Cargo.toml` untouched).
   (201/deduplicated, 202 jobs, the same problem bodies); the
   probe decision is observable only via a sanitized log line +
   this report. Docs/STATUS + report carry the contract.
+
+## S3 storage Slice 6: CLI + deployment docs — final code slice (`opencode/s3-cli`)
+
+`lgl collection-add --backend s3` (aliases: `collection-create`)
+registers an s3 collection locally, mirroring the HTTP rules
+(admin-only server-side can create s3 only via HTTP; the CLI works
+on the local DB directly like local `collection-add`, no new auth
+model), plus the `s3-test` SeaweedFS compose profile and the
+AWS/R2 deployment docs. The default (feature-off) build is
+unchanged: create is registration-only (no `lgl-s3` import needed)
+and the four s3 fields are plain optional clap flags validated by
+the Slice 1 storage validators inside `Db::create_s3_collection`.
+
+| Surface | Behaviour |
+|---|---|
+| CLI create (`main.rs` + `commands.rs`) | `CollectionAdd` gains `path: Option<String>` + `--backend local|s3` (default `local`), `--bucket`, `--prefix`, `--region`, `--endpoint`. Local path: unchanged statements (mode parse, canonicalize + is-dir BEFORE `open_db`, so bad paths still never create a DB file; identical `invalid mode …` message). S3 path: path must be empty, `--name` required, bucket/prefix required (region/endpoint optional → inherit `[s3]`/env), then `Db::create_s3_collection(name, bucket, prefix, region, endpoint, mode, false, None)` — validators inside, duplicate `(bucket,prefix)` → storage `Conflict` (the 409-equivalent, surfaces as `Error: conflict: …` like local duplicates do). `println!("added collection {} ({}) s3://{bucket}/{prefix}")` (bucket/prefix from the stored row, never the raw args). Unknown backend → `invalid backend …: use local|s3`; s3 flags with `--backend local` → hard error (`s3 flags (…) require --backend s3`, fail-closed rather than silently ignored). `collection-create` accepted as a hidden alias so the shipped `collection-add` verb and the brief's `collection create` shorthand both parse (the repo verb is `collection-add`; no two-word group was added — that would split `create` across two verbs). |
+| List label | `collection_location(&CollectionRow)` (shared by `CollectionList` + tests, same rendering as Slice 1): local → `root_path`, s3 → `s3://bucket/prefix` (DB stays NULL). |
+| Compose (`docker-compose.example.yml`) | New `seaweedfs` service, `profiles: ["s3-test"]`: digest-pinned `chrislusf/seaweedfs@sha256:99e4fa17…028c3aef` (re-verified at pull, identical to ADR-0004 — no move), command `server -s3 -dir /data -volume.max=100` on `18333:8333`, `seaweedfs-data` volume (declared, no default runtime effect). The `lgl` service is byte-identical by default (only a commented pass-through block for `AWS_*`/`LGL_S3_*` was added). The profile is DEV/TEST-ONLY (MinIO upstream-dead — ADR-0004 D-1); the shipped targets are AWS S3 + R2. `docker-compose.yml` (the operator's copy) is never committed — the smoke runs it and deletes the copy. `docker compose --profile s3-test config|up -d seaweedfs|down` validated and run. |
+| Docs (`docs/deployment.md` + `docs/configuration.md` + `config.example.toml`) | Deployment gains the S3 section: opt-in/D6 framing, `--features s3` build (verbatim `cargo build -p lgl-server -p lgl-cli --features s3`), credential chain table (env/shared files/IMDS, `LGL_S3_*`, fail-closed D4), AWS-sane defaults vs R2 (`region = "auto"`, endpoint `https://<account>.r2.cloudflarestorage.com`) and CLI create (`collection-create` alias noted), plus the full SeaweedFS smoke (compose profile, boto3 EPUB seed, create×2 → list → scan → server → login → download → upload/dedupe → local→s3 physical move → delete; ALL printed commands run verbatim against the pinned image in this pass — outputs in Verification). Configuration's `[s3]` section rewritten from Slice 1: field/env table, boolean parse (`1`/`true`/`yes`/`on`), chain order, `--check-config` shape-only (no credential check there), D4 startup refusal, `--features s3` build, scan/index/watch semantics (`index` skips with warning exit 0, `watch` on s3 fails fast exit 1, `scan` re-indexes), unregister SQL-only (objects stay), HTTP admin-only note, R2 shape. `config.example.toml` `[s3]` comment extended to the CLI (`lgl scan` shares the env names — no config file there) + the `--features s3` note. README skipped (no backends list today — statement in report). No new Linux `deploy`/`storage` lore was invented: AWS/R2 values are the plan/ADR shapes (`auto`, account endpoint) — R2 was never probed from this box (no credentials; ADR-0004 carries that gate). |
+| Tests | `crates/cli/src/collection_tests.rs` (9, feature-independent): local layout (derived name, readonly/managed, bad path/file/mode rejects), s3 round-trip (backend/prefix NULL-root/stored region+endpoint/list label), invalid fields (each validator arm + empty name + bogus mode), duplicate `(bucket,prefix)` → `conflict` (different prefix still inserts), `run()`-level: CLI s3 create persists, local create persists, guards (missing prefix / bucket-with-local / path-with-s3 / bogus backend), clap parse of the full s3 flag set + the `collection-create` alias. |
+
+### Verification
+
+- Repo gates on the final tree: `cargo fmt --check` exit 0;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean
+  (default AND `--all-features`);
+  `cargo test --workspace` **530 passed, 0 failed** (per-crate:
+  api 2, auth 7, calibre 10, cli 20 = 11 + 9 new, collfs 15, core 2,
+  embed 8, formats 47, jobs 4, s3 16, scanner 48, server 301,
+  storage 50).
+  `cargo test --workspace --all-features` **567 passed, 0 failed**
+  (s3 16; scanner 64; server 322 — same as Slice 5 plus 9 CLI).
+  Note: the FIRST `--all-features` run showed one scanner test
+  failing (63/64, name not captured by the filter); that suite
+  then passed 7 consecutive times (alone + full re-run + 6× loop)
+  with this change untouched (CLI-only diff); scanner/dependencies
+  are not touched here — flake under first-run load, reported
+  honestly rather than hidden.
+  `cargo deny check` → `advisories ok, bans ok, licenses ok,
+  sources ok` exit 0. `jscpd crates frontend/src --silent
+  --min-lines 10 --min-tokens 50 --threshold 5` →
+  `206 clones / 3063 lines (3.74%)`, exit 0 (≤ 5%).
+  No `Cargo.lock` / `Cargo.toml` dep change — the CLI create path
+  touches no new crate (validators already in `lgl-storage`).
+- Positive control (pre-change): `./target/debug/lgl collection-add
+  --backend s3 --bucket b --prefix p --name n --mode readonly` on the
+  untouched tree → `error: unexpected argument '--backend' found …
+  tip: to pass '--backend' as a value, use '-- --backend'` exit 2.
+  Post-change the same invocation registers the collection (live
+  outputs below).
+- Verbatim SeaweedFS pass (digest re-verified at pull — image "up to
+  date" at `sha256:99e4fa17…028c3aef` — run shape `server -s3 -dir
+  /data -volume.max=100`, port 18333; both binaries
+  `--features s3` debug; `AWS_ACCESS_KEY_ID=test`,
+  `LGL_S3_REGION=us-east-1`,
+  `LGL_S3_ENDPOINT_URL=http://127.0.0.1:18333`,
+  `LGL_S3_FORCE_PATH_STYLE=true`; server `127.0.0.1:18094`,
+  `uploads_collection = s3-managed`, `https_enforced = false`):
+  ```
+  docker pull chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef
+  → Digest: …99e4fa17…  Status: Image is up to date
+  cp docker-compose.example.yml docker-compose.yml
+  docker compose --profile s3-test up -d seaweedfs
+  → Container lgl-seaweedfs-s3-test Started          (ready=4)
+  python3 (boto3 create_bucket + 2 stored EPUBs)
+  → bucket=library keys: ['books/main/alpha.epub', 'books/main/beta.epub']
+  ./target/debug/lgl collection-add --backend s3 --bucket library --prefix books/main --name s3-main --mode readonly
+  → added collection s3-main (01a2b10e-1cdf-766c-9e1a-8ec1c7755270) s3://library/books/main
+  ./target/debug/lgl collection-add --backend s3 --bucket library --prefix books/managed --name s3-managed --mode managed
+  → added collection s3-managed (01a2b10e-1cf1-74de-bf86-58058dfcfeaa) s3://library/books/managed
+  ./target/debug/lgl collection-list
+  → … s3-main  readonly  s3://library/books/main
+  → … s3-managed  managed  s3://library/books/managed
+  ./target/debug/lgl scan s3-main
+  → scan s3-main: Completed gen=1 added=2 updated=0 moved=0 restored=0 missing=0
+  ./target/debug/lgl scan s3-main
+  → Completed gen=2 added=0 updated=0 moved=0 restored=0 missing=0
+  ./target/debug/lgl index
+  → warning: s3 collection s3-main skipped (no local files) (+s3-managed)
+  → index: indexed=0 skipped=0 failed=0              (exit 0)
+  ./target/debug/lgl watch s3-main 2>&1; echo "watch exit=$?"
+  → Error: s3 collection cannot be watched locally (backend s3)   ; watch exit=1
+  ./target/debug/lgl-server --config /tmp/lgl-s3-example/config.toml --check-config
+  → config ok: bind=127.0.0.1:18094 data_dir=/tmp/lgl-s3-example   (exit 0)
+  curl -c cookies -d '{"username":"alice","password":"…"}' …/api/v1/auth/login
+  → {"username":"alice","role":"admin","display_name":null}
+  …/files/2/download -o alpha-downloaded.epub → download status=200
+  → DOWNLOAD_BYTES_IDENTICAL   (1156 bytes, boto3 vs curl)
+  curl -F file=@upload-me.epub …/api/v1/uploads
+  → {"book_uuid":"…","file_id":3,"deduplicated":false}   status=201
+  (re-upload) → {"book_uuid":"…","file_id":3,"deduplicated":true}  status=201
+  → UPLOAD_BYTES_IDENTICAL   (books/managed/upload-me.epub, 1160 bytes)
+  …/api/v1/books/move {"mode":"physical","dest_collection":"s3-managed"}
+  → {"job_id":1,"state":"queued"}  status=202
+  …/api/v1/admin/jobs/1
+  → {"id":1,"kind":"move_files","state":"done",…,"summary":"move physical -> s3-managed (1 book(s))"}
+  ls libsrc/sub/ → empty ; bucket: ['books/managed/sub/move.epub','books/managed/upload-me.epub']
+  …/files/4/download → moved download status=200 → MOVED_BYTES_IDENTICAL (1156 bytes)
+  curl -X DELETE …/api/v1/collections/s3-main → delete status=204
+  → bucket keys after unregister: ['books/main/alpha.epub','books/main/beta.epub','books/managed/sub/move.epub','books/managed/upload-me.epub']
+  docker compose --profile s3-test down → Network … Removed
+  ```
+  Full verbatim outputs (incl. the curl headers, the server
+  `/healthz`, and the byte-compare one-liners) are pasted in the
+  slice report (`/tmp/s3-cli-report.md`). Shell-plumbing honesty:
+  two commands differ from the printed lines only by `2>&1 | tail`
+  progress plumbing (`scan s3-main` rescan, `scan src-local`, both
+  ran identically modulo the pipe) and the server start was run
+  with `>`-redirect logging (the printed command is the same
+  binary/args/env backgrounded); the invocation cores are identical.
+- File-size note: `commands.rs` (322 lines — the create helpers +
+  label fn + guards around the dispatch match; one cohesive CLI-dispatch
+  area, not fragmented) and `collection_tests.rs` (313 lines — the
+  9-test CLI create matrix) are kept whole per the no-splinters rule.
+- `DESIGN.md` skipped: no visual surface — no new page, component, or
+  wire shape; the CLI help text change is terminal text surface,
+  tested via the clap-parse tests + live `collection-add --help`
+  output in the report. Docs/STATUS + report carry the contract.
+- Packaged-builds interpretation (brief decision 4 says "packaged
+  builds enable it"): `Dockerfile`/`release.yml` still build the
+  plain (feature-off) default today, and D6 + "self-hosted installs
+  change nothing" forbid silently adding the 17 MiB aws tree to the
+  shipped default image. The docs therefore state the honest contract:
+  building with `--features s3` is the enablement step, and the stock
+  Docker image/tarball stays the plain build. Turning the s3
+  flavor into a shipped second tarball (the fastembed precedent)
+  is a follow-up packaging decision — flagged, not smuggled into
+  this slice.
+
+## Slice 7 (presigned downloads — deferred, not scheduled)
+
+Only after Slices 1–6 and only if bandwidth becomes a real complaint.
+302 to a short-lived presigned URL, scan-time stored MIME, TTL
+revocation caveat documented (D1-B). Do not schedule until asked.
