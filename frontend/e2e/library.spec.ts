@@ -156,11 +156,11 @@ test("view-toggle pressed state + page-size select", async ({ page }) => {
   const restBg = await listBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(restBg).not.toBe(pressedBg);
 
-  await page.locator(".library-body").screenshot({ path: "test-results/library-library-grid-1280.png" });
+  await page.locator(".library-body").screenshot({ path: "test-results/library-grid-1280.png" });
 
   await listBtn.click();
   await expect(listBtn).toHaveAttribute("aria-pressed", "true");
-  await page.locator(".library-body").screenshot({ path: "test-results/library-library-list-1280.png" });
+  await page.locator(".library-body").screenshot({ path: "test-results/library-list-1280.png" });
 
   // Page size: options 25/50/100, default 50, total stays visible.
   const size = page.getByLabel("Page size", { exact: true });
