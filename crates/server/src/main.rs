@@ -308,17 +308,15 @@ async fn main() -> anyhow::Result<()> {
 
     std::fs::create_dir_all(&cfg.data_dir)?;
     let db = lgl_storage::Db::open(&cfg.data_dir.join("db.sqlite")).await?;
-    // D4 fail-closed at startup (Slice 3, `s3` feature only): with
-    // any s3 collection in the DB, the AWS credential chain must
-    // resolve or the server refuses to start (storage is not
-    // optional). `--check-config` returned above and never reaches
-    // this: it stays I/O-free, shape only (see `config::validate`).
+    // Fail-closed at startup (`s3` feature only): with any s3
+    // collection in the DB, the AWS credential chain must resolve or
+    // the server refuses to start (storage is not optional).
+    // `--check-config` returned above and never reaches this.
     #[cfg(feature = "s3")]
     crate::object_store::ensure_s3_credentials(&db).await?;
-    // Local embeddings (Phase B; OFF by default). Construction never
-    // touches the network (lazy model init on first use); an
-    // unusable provider degrades to FTS-only with a warning, never an
-    // error — the server must always start.
+    // Local embeddings (OFF by default). Construction never touches the
+    // network (lazy init on first use); an unusable provider degrades
+    // to FTS-only with a warning — the server must always start.
     let embedder: Option<std::sync::Arc<dyn lgl_embed::EmbeddingProvider>> = if cfg
         .embeddings
         .enabled
@@ -357,11 +355,8 @@ async fn main() -> anyhow::Result<()> {
     .with_embedder(embedder.clone());
     #[cfg(feature = "s3")]
     let state = state.with_s3_config(&cfg.s3);
-    // Background worker (scan_collection + reindex + move_files). Spawned only
-    // here, at real server startup — not in `AppState` construction,
-    // so in-process test fixtures never run a claim loop against
-    // their scratch DB. No graceful-shutdown wiring (see
-    // `crate::worker`): the task runs until process exit.
+    // Background worker. Spawned only here (not in `AppState`), so
+    // in-process test fixtures never run a claim loop against their DB.
     #[cfg(feature = "s3")]
     let factory_arg = state.object_store_factory.clone();
     #[cfg(not(feature = "s3"))]
@@ -378,9 +373,8 @@ async fn main() -> anyhow::Result<()> {
         embedder.clone(),
         factory_arg,
     );
-    // Watched import folder (optional, off by default). Spawned
-    // only here at real startup, like the worker — test fixtures
-    // drive `watched::poll_once` directly. `None` when disabled.
+    // Watched import folder (optional, off by default). Spawned only
+    // here at real startup; `None` when disabled.
     let _watched = cfg.watched_dir.clone().map(|dir| {
         watched::spawn_watched(
             db.clone(),

@@ -92,8 +92,8 @@ fn epub_rejects_absolute_entry() {
     ]);
     let h = EpubHandler::new(ParseLimits::default());
     let mut cur = Cursor::new(&bytes);
-    // Plan §5: no absolute entries anywhere in the archive, even
-    // ones the metadata path never reads.
+    // No absolute entries anywhere in the archive, even ones the
+    // metadata path never reads.
     assert!(matches!(
         h.extract_metadata(&mut cur),
         Err(FormatError::Malformed(_))

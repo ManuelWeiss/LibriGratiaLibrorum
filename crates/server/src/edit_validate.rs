@@ -6,10 +6,9 @@ use axum::response::Response;
 use crate::dto_edit::BookPatch;
 use crate::errors::{internal_error, locked_field_response, problem};
 
-/// Fields the patch touches. `is_some()` counts both Set
-/// (`Some(Some(v))`) and Clear (`Some(None)`, JSON `null`) as present;
-/// only `None` (key absent) counts as untouched. This is the
-/// empty-patch rule: `{}` is empty, `{"publisher": null}` is not.
+/// Fields the patch touches. Set and clear both count as present;
+/// only an absent key counts as untouched (`{}` is empty,
+/// `{"publisher": null}` is not).
 pub(crate) fn patched_field_names(patch: &BookPatch) -> Vec<&'static str> {
     let mut out = Vec::new();
     if patch.title.is_some() {
@@ -56,27 +55,16 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
             "invalid metadata patch",
         )
     };
-    // Empty-patch rule: an explicit-null patch is real intent, NOT
-    // empty. `patched_field_names` uses `is_some()`, so `Some(None)`
-    // (JSON `null` = clear, see `dto_edit::deserialize_opt_opt`)
-    // counts as present; only a patch with every field `== None`
-    // (no key present, e.g. `{}`) is empty and 400s. `{"publisher": null}`
-    // clears and returns 200.
+    // Empty-patch rule: explicit `null` is real intent (clear), only a
+    // patch with every field absent (`{}`) is empty and 400s.
     if patched_field_names(patch).is_empty() {
         return Err(invalid());
     }
     let max = lgl_formats::ParseLimits::default().max_field_len;
-    // Descriptions are exempt from the tightened plain-text cap (see
-    // `ParseLimits::max_description_len`): sanitized HTML blurbs are a
-    // different shape than titles/authors.
+    // Descriptions use the sanitized-HTML cap, not the plain-text cap.
     let max_desc = lgl_formats::ParseLimits::default().max_description_len;
-    // Wimpy bug class (fuzz-api-2): blank, whitespace-only and
-    // control-only values must never become truthy stored text.
-    // This closure is the single server-side text check for the
-    // nullable scalars (title/relations/identifiers below use the
-    // same control rule inline); it mirrors
-    // `lgl_formats::clean_text_field`'s blank/control rule as a
-    // rejection, matching the pre-existing title/authors policy.
+    // Single server-side text check for scalars: blank, whitespace-only
+    // and control-only values must never become stored text.
     let check_str = |v: &str| -> Result<(), Response> {
         if v.len() > max || v.trim().is_empty() || v.chars().any(char::is_control) {
             Err(invalid())
@@ -115,9 +103,7 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
     {
         return Err(invalid());
     }
-    // Relation fields: cap entry count (mirrors the formats layer's
-    // per-field caps) and size per entry (same `max_field_len` as
-    // scalars; identifier schemes use the parser's 128-byte cap).
+    // Relation fields: capped entry count and per-entry size.
     const MAX_RELATION_ENTRIES: usize = 100;
     for list in [&patch.authors, &patch.tags] {
         if let Some(Some(list)) = list {
@@ -153,9 +139,8 @@ pub(crate) fn validate_patch(patch: &BookPatch) -> Result<(), Response> {
     Ok(())
 }
 
-/// Whether the patch touches any Calibre-locked field. Aliases mirror
-/// the importer exactly (e.g. `series_index` is also locked by `series`,
-/// and editing `title` also rewrites the derived `title_sort`).
+/// Whether the patch touches any Calibre-locked field (aliases mirror
+/// the importer; e.g. `series` locks `series_index`).
 fn patch_touches_locked(patch: &BookPatch, locked: &std::collections::HashSet<String>) -> bool {
     use lgl_calibre::is_locked_field;
     if patch.title.is_some()
@@ -196,9 +181,8 @@ fn patch_touches_locked(patch: &BookPatch, locked: &std::collections::HashSet<St
         if is_locked_field(locked, &["identifiers", "identifier"]) {
             return true;
         }
-        // The importer also skips `isbn`-scheme values when `isbn` is
-        // locked; an HTTP identifiers edit that carries an isbn scheme
-        // is therefore locked as well (mirror, do not widen).
+        // Mirror the importer: an isbn-scheme identifiers edit is locked
+        // when `isbn` is locked (mirror, do not widen).
         let carries_isbn = match &patch.identifiers {
             Some(Some(map)) => map.keys().any(|k| k.trim().eq_ignore_ascii_case("isbn")),
             _ => false,
@@ -210,9 +194,8 @@ fn patch_touches_locked(patch: &BookPatch, locked: &std::collections::HashSet<St
     false
 }
 
-/// Locked check, failing closed on a corrupt lock shape: an unreadable
-/// lock list must never widen what an edit may overwrite. The importer
-/// skips such books; edits refuse them.
+/// Locked check, fail-closed on a corrupt lock shape (an unreadable
+/// lock must never widen what an edit may overwrite).
 pub(crate) fn locked_check(patch: &BookPatch, raw: &lgl_storage::BookRow) -> Result<(), Response> {
     let locked = match lgl_calibre::locked_field_names(&raw.metadata_locked_json) {
         Ok(set) => set,
@@ -227,9 +210,8 @@ pub(crate) fn locked_check(patch: &BookPatch, raw: &lgl_storage::BookRow) -> Res
     Ok(())
 }
 
-/// Load a book for editing: `None` means invisible/nonexistent/hidden
-/// (callers answer 404 single / 422 bulk); `writable=false` means
-/// visible but read-only (403 single / 422 bulk).
+/// Load a book for editing: `None` = invisible/nonexistent/hidden;
+/// `writable=false` = visible but read-only.
 pub(crate) async fn load_for_edit(
     db: &lgl_storage::Db,
     user_id: i64,

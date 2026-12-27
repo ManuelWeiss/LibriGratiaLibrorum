@@ -1,10 +1,7 @@
-//! Shared merge execution (the `POST /books/merge` handler and the
-//! suggestion accept both run this): validation + conflict
-//! resolution + the atomic `merge_books` transaction + the
-//! `book.merged` outbox audit. One call path means an accept can
-//! never bypass the merge gate (write on *every* affected
-//! collection, hidden books stay hidden, delta-link/provenance as
-//! today).
+//! Shared merge execution for the `POST /books/merge` handler and the
+//! suggestion accept: validation + conflict resolution + the atomic
+//! `merge_books` transaction + the `book.merged` audit. One call path,
+//! so an accept can never bypass the merge gate.
 
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -15,17 +12,13 @@ use crate::merge_load::load_candidates;
 use crate::merge_relations::resolve_relations;
 use crate::merge_resolve::resolve_scalars;
 
-/// Hard cap for merges (plan section 11: at most 20 books; larger
-/// requests are 400 `invalid_input`).
+/// Hard cap for merges (larger requests are 400 `invalid_input`).
 pub(crate) const MAX_MERGE_BOOKS: usize = 20;
 
-/// Validate + execute one merge. `book_uuids`/`into` are the raw
-/// caller values (de-duplication, survivor resolution, and every
-/// check happen here so both callers validate identically). On
-/// success the losers are hidden and provenance is recorded; on any
-/// failure the `Err(Response)` is returned verbatim (400/422/500)
-/// with zero writes. Never resurrects a hidden book: `load_candidates`
-/// only accepts visible (non-hidden) books.
+/// Validate + execute one merge. Raw caller values are de-duplicated,
+/// resolved and checked here so both callers validate identically. Any
+/// failure returns the error verbatim with zero writes. Never
+/// resurrects a hidden book (`load_candidates` takes visible only).
 pub(crate) async fn run_merge(
     db: &lgl_storage::Db,
     user_id: i64,
@@ -56,7 +49,7 @@ pub(crate) async fn run_merge(
             "into must be non-empty when given",
         ));
     }
-    // De-duplicate, preserving first-seen order.
+
     let mut seen = std::collections::HashSet::new();
     let mut uuids: Vec<String> = Vec::new();
     for u in book_uuids {
@@ -86,9 +79,7 @@ pub(crate) async fn run_merge(
         .iter()
         .position(|u| u == &survivor_uuid)
         .expect("survivor is listed");
-    // Phase 1-2: visibility, write check and locked sets (see `load_candidates`).
     let cands = load_candidates(db, user_id, is_admin, &uuids).await?;
-    // Phase 3: per-field conflict resolution (locked-then-most-recent).
     let scalars = resolve_scalars(&cands, survivor_idx);
     let rel = resolve_relations(&cands, survivor_idx);
     let authors = rel.authors;
@@ -104,7 +95,7 @@ pub(crate) async fn run_merge(
     let language = scalars.language;
     let description = scalars.description;
     let source_rating = scalars.source_rating;
-    // Per-user state: most-recent row per user wins (ties: survivor).
+    // Per-user state: most-recent row per user wins.
     let book_ids: Vec<i64> = cands.iter().map(|c| c.raw.id).collect();
     let states = match db.list_user_book_states(&book_ids).await {
         Ok(s) => s,

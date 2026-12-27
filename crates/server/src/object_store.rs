@@ -1,33 +1,6 @@
-//! S3 object-store wiring for the read path (ADR-0004 D1/D2/D4, Slice 3).
-//!
-//! Compiled only with the `s3` feature (D6): default builds contain no
-//! aws/smithy tree and are byte-identical in behaviour.
-//!
-//! - [`ObjectStoreFactory`] is built once at startup from
-//!   `AppConfig.s3` and lives in [`crate::state::AppState`]. Per
-//!   request it resolves the client for the request's collection:
-//!   per-collection `s3_region`/`s3_endpoint` from the collection
-//!   row win over `[s3]` (see [`lgl_s3::S3ObjectStore::from_config`]).
-//!   Clients are cached per `(region, endpoint)` override pair.
-//! - `ensure_s3_credentials` is the D4 fail-closed startup check:
-//!   when any s3 collection exists in the DB, the standard AWS
-//!   credential chain must resolve (same chain the client uses, via
-//!   [`lgl_s3::resolve_credentials`]) or the server refuses to start.
-//!   `--check-config` never calls it (it returns before `Db::open`
-//!   and stays I/O-free, shape only).
-//! - [`map_store_error`] maps store errors onto the uniform
-//!   `problem+json` responses: `NotFound` → the identical 404,
-//!   `Forbidden` → the identical 404 as well (never a distinct
-//!   "exists but not allowed" signal — the identical-failure rule),
-//!   `Transient`/`Permanent`/`Other` → 503 `file_unavailable`
-//!   (the DB says the object is present, so its absence/failure is a
-//!   server-side inconsistency, same rule as missing-on-disk).
-//!   Logs carry only sanitized error tokens / book ids — never a
-//!   bucket, key, or credential.
-//! - [`HeadPrefixedStream`] replays the sniff head buffered by
-//!   [`peek_stream_head`] ahead of the rest of the store stream, so
-//!   one `get_range` stream per body serves both MIME sniffing and
-//!   bytes (the head is never a second body fetch).
+//! S3 object-store wiring for the read path (`s3` feature only); per-collection region/endpoint win over `[s3]`, clients cached.
+//! Startup fails closed when s3 collections exist but the AWS chain does not resolve; store errors map to identical 404 / 503 (logs sanitized).
+//! One `get_range` serves both sniff head and body via [`HeadPrefixedStream`].
 
 use std::collections::{HashMap, VecDeque};
 use std::future::poll_fn;
@@ -45,17 +18,14 @@ use crate::errors::{file_unavailable, not_found_response};
 #[cfg(feature = "s3")]
 type ClientCache = HashMap<(Option<String>, Option<String>), CachedClient>;
 
-/// One cached client plus its once-per-client conditional-write
-/// probe cell (Slice 5): intended behavior is probed lazily at
-/// first write (see [`WriteStore::conditional_write`]).
+/// One cached client + once-per-client conditional-write probe cell.
 #[cfg(feature = "s3")]
 struct CachedClient {
     store: Arc<lgl_s3::S3ObjectStore>,
     conditional: Arc<tokio::sync::OnceCell<bool>>,
 }
 
-/// Factory resolving one [`lgl_s3::ObjectStore`] per collection
-/// location, built once from `[s3]` at startup.
+/// Factory resolving one [`lgl_s3::ObjectStore`] per collection location, built once from `[s3]`.
 #[cfg(feature = "s3")]
 pub(crate) struct ObjectStoreFactory {
     config: lgl_s3::StoreConfig,
@@ -90,8 +60,7 @@ impl ObjectStoreFactory {
         }
     }
 
-    /// The store for one collection row: its `s3_region` /
-    /// `s3_endpoint` overrides win over `[s3]`.
+    /// Store for one row (`s3_region`/`s3_endpoint` win over `[s3]`).
     pub(crate) async fn store_for(
         &self,
         region: Option<&str>,
@@ -126,9 +95,7 @@ impl ObjectStoreFactory {
         Ok(store)
     }
 
-    /// The write store for one collection row (Slice 5): the
-    /// resolved client plus the once-per-client conditional-write
-    /// probe cell — see [`WriteStore`].
+    /// Write store for one row (resolved client + probe cell).
     pub(crate) async fn store_for_write(
         &self,
         region: Option<&str>,
@@ -176,17 +143,7 @@ impl ObjectStoreFactory {
     }
 }
 
-/// One write-side store: the resolved [`lgl_s3::ObjectStore`]
-/// plus the conditional-write probe cell for its client.
-///
-/// The probe (ADR-0004 consequence, Slice 5 decision 1) runs on
-/// the FIRST write per client (the `OnceCell`): a one-time
-/// double-put probe against the collection's bucket — see
-/// [`lgl_s3::probe_conditional_write`]. It is never recorded as a
-/// constant: SeaweedFS's measured `true` is data, AWS/R2 `true`
-/// must be measured the same way, and every deployment probes its
-/// own backend. The outcome is traced once (sanitized: only the
-/// decision), never logged with bucket/key/credential data.
+/// One write-side store + conditional-write probe cell (probed once per client; never a constant).
 pub(crate) struct WriteStore {
     pub store: Arc<dyn lgl_s3::ObjectStore>,
     conditional: Arc<tokio::sync::OnceCell<bool>>,
@@ -194,9 +151,7 @@ pub(crate) struct WriteStore {
 
 #[cfg(feature = "s3")]
 impl WriteStore {
-    /// Whether this client's backend honors `If-None-Match: *`.
-    /// Probes on first call (one-time, per client pair), then
-    /// cached for the process lifetime.
+    /// Whether backend honors `If-None-Match: *` (probed once per client, then cached).
     pub(crate) async fn conditional_write(&self, bucket: &str) -> bool {
         let store = Arc::clone(&self.store);
         let bucket = bucket.to_string();
@@ -211,9 +166,7 @@ impl WriteStore {
     }
 }
 
-/// D4 startup check: with any s3 collection present, the AWS
-/// credential chain must resolve or the server refuses to start.
-/// Logged/returned text names no credential and no bucket.
+/// Startup check: s3 collections present → AWS chain must resolve or refuse to start (no credential/bucket in text).
 #[cfg(feature = "s3")]
 pub(crate) async fn ensure_s3_credentials(db: &lgl_storage::Db) -> anyhow::Result<()> {
     let collections = db
@@ -232,9 +185,7 @@ pub(crate) async fn ensure_s3_credentials(db: &lgl_storage::Db) -> anyhow::Resul
     Ok(())
 }
 
-/// Map one store failure onto the uniform responses (see module
-/// docs). `log` names the caller; `book_id` is the only row identity
-/// ever logged (never bucket/key).
+/// Map one store failure to uniform responses; only `book_id` logged (never bucket/key).
 pub(crate) fn map_store_error(
     err: lgl_s3::ObjectStoreError,
     book_id: i64,
@@ -243,33 +194,20 @@ pub(crate) fn map_store_error(
     use lgl_s3::ObjectStoreError as E;
     match err {
         E::NotFound => not_found_response(),
-        // Identical-failure rule: a store-side "forbidden" (bucket
-        // credentials may not read) must not become a distinct
-        // exists-but-not-allowed signal. Answer the same 404 as
-        // invisible/nonexistent.
+        // Identical-failure rule: forbidden → same 404 as invisible/nonexistent.
         E::Forbidden => not_found_response(),
-        // Never produced by the read path (only `put_if_absent`
-        // yields it): fail closed as a server-side inconsistency,
-        // like any other non-404 store failure.
         E::PreconditionFailed => {
             tracing::warn!(book_id, "{}", log);
             file_unavailable()
         }
         E::Transient(token) | E::Permanent(token) | E::Other(token) => {
-            // `token` is the sanitized `<op>: <code>` string from
-            // `lgl-s3`; it never carries bucket/key/credential data.
             tracing::warn!(error = %token, book_id, "{}", log);
             file_unavailable()
         }
     }
 }
 
-/// The object key for one file row: `<s3_prefix>/<rel_path_norm>`.
-/// `norm` is the canonical relative path (the same value the local
-/// descriptor-relative open uses); `prefix` is validated to have no
-/// trailing slash at creation, so this join is exact. Delegates to
-/// the shared [`lgl_s3::object_key`] so the server read path and
-/// the scanner cannot drift.
+/// Object key for one file row: `<s3_prefix>/<rel_path_norm>` (shared join with scanner).
 pub(crate) fn s3_key(prefix: &str, rel_path_norm: &str) -> String {
     lgl_s3::object_key(prefix, rel_path_norm)
 }
@@ -291,12 +229,7 @@ impl Stream for HeadPrefixedStream {
     }
 }
 
-/// Poll a fresh store stream until at least `want` bytes (or EOF)
-/// are buffered, returning the sniff head (first `want` bytes) plus
-/// a stream that replays the buffered chunks then continues the
-/// original stream. A mid-read failure while peeking becomes the
-/// mapped response (no half-sent headers: the caller has not
-/// answered yet).
+/// Buffer first `want` bytes for sniffing; returned stream replays them then continues.
 pub(crate) async fn peek_stream_head(
     mut stream: lgl_s3::ObjectStream,
     want: usize,

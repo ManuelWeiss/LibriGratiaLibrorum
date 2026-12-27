@@ -1,54 +1,22 @@
-//! OPDS 1.2 Atom feeds on the same SQL policy as the REST layer.
+//! OPDS 1.2 Atom feeds on the same SQL policy as the REST layer
+//! (`visible_collections` / acquisition visibility rule; invisible and
+//! nonexistent uuids are the identical 404 `problem+json`). Pages use
+//! `limit`/`offset` like `GET /api/v1/books` (default 50, max 200,
+//! filter before paginate; `totalResults` is the post-filter total).
 //!
-//! - `GET /opds`: navigation feed listing the caller's visible
-//!   collections (same `visible_collections` query as
-//!   `GET /api/v1/collections`). Points at the OpenSearch description
-//!   (`GET /opds/opensearch.xml`) via `rel="search"`.
-//! - `GET /opds/opensearch.xml`: OpenSearch description document for
-//!   the catalog root (same OPDS authentication; static content, no
-//!   caller-specific data). Its search URL template is the REST
-//!   `GET /api/v1/search` endpoint.
-//! - `GET /opds/collections/{uuid}`: acquisition feed with the books
-//!   visible *in that collection* (same ≥1 `present`-file-in-readable-
-//!   collection rule as the book list; hidden excluded). Invisible and
-//!   nonexistent collection uuids are the identical 404 `problem+json`
-//!   as book detail. Paginated with `limit`/`offset` exactly like
-//!   `GET /api/v1/books` (default 50, max 200, clamped; filter before
-//!   paginate). Pages carry `opensearch:totalResults` (the post-filter
-//!   total, never a global count) plus `rel="next"`/`rel="previous"`
-//!   links.
+//! Entry `<link>`s point at the existing download/cover handlers, so
+//! per-file and cover-provenance checks stay the single enforcement
+//! point (no new authz here). Links carry no secret; names are
+//! basenames only and every interpolated string is XML-escaped. Feeds
+//! are `application/atom+xml`; errors stay `application/problem+json`.
 //!
-//! Entry `<link>`s point at the existing handlers —
-//! `GET /api/v1/books/{uuid}/files/{file_id}/download` and
-//! `GET /api/v1/books/{uuid}/cover` — so the per-file and cover-provenance
-//! checks stay the single enforcement point (no new authz logic here).
-//! Those two handlers accept the same credentials as the feeds
-//! (including Basic under the transport policy below), so an OPDS
-//! reader that browsed with Basic can follow the links it was given;
-//! the token is never embedded in a link (feeds carry no secret).
-//! Download links cover only files in the feed's collection that the
-//! caller may read; a cover link is emitted only when
-//! `visible_book_cover` returns a row for this caller (same provenance
-//! rule as the cover handler). File names are basenames only (never a
-//! server path) and every interpolated string is XML-escaped. Feed
-//! content type is `application/atom+xml; charset=utf-8`; errors stay
-//! `application/problem+json` like every other surface.
-//!
-//! Authentication (same header layers as the REST routes): session
-//! cookie, `Authorization: Bearer lgl_...`, or HTTP Basic. A presented
-//! `Authorization` header takes precedence over the cookie and fails
-//! closed (no silent cookie fallback), mirroring `authenticated_user`.
-//! All OPDS 401s carry `WWW-Authenticate: Basic realm="lgl", Bearer`.
-//!
-//! Transport policy for Basic (the same policy as login/config):
-//! Basic is allowed when the server is deployed behind TLS
-//! (`https_enforced`, TLS is terminated externally) or when the LAN-dev
-//! opt-in `allow_basic_over_http_lan` is set (which itself requires
-//! `https_enforced=false`; see `AppConfig::validate`). Over plain HTTP
-//! without the opt-in (`https_enforced=false`,
-//! `allow_basic_over_http_lan=false`) Basic is refused with 401 before
-//! the password is even checked. Passwords are never logged. Basic
-//! attempts share the login rate limiter (per-IP + per-account).
+//! Auth: session cookie, Bearer, or Basic. A presented `Authorization`
+//! header takes precedence over the cookie and fails closed (mirroring
+//! `authenticated_user`). All 401s carry `WWW-Authenticate: Basic
+//! realm="lgl", Bearer`. Basic is allowed only behind TLS or with the
+//! LAN opt-in, refused with 401 before any password work otherwise;
+//! passwords are never logged. Basic attempts share the login rate
+//! limiter (per-IP + per-account).
 
 use crate::errors::{db_unavailable, internal_error, problem};
 use crate::session::authenticated_user;
@@ -80,8 +48,7 @@ pub(crate) fn opds_mime_for_format(format: &str) -> &'static str {
     match format {
         "epub" => "application/epub+zip",
         "mobi" => "application/x-mobipocket-ebook",
-        // AZW3 files are MOBI containers; the download handler sniffs
-        // the actual bytes, this is only the OPDS type hint.
+        // AZW3 is a MOBI container; this is only the OPDS type hint.
         _ => "application/x-mobipocket-ebook",
     }
 }
@@ -157,9 +124,9 @@ pub(crate) fn parse_basic_credentials(value: &str) -> Option<(String, String)> {
     Some((username.to_string(), password.to_string()))
 }
 
-/// Authenticate a protected OPDS route: cookie, Bearer, or Basic.
-/// Non-Basic requests delegate to [`crate::session::authenticated_user`] verbatim so
-/// Bearer/token semantics stay identical to the REST layer.
+/// Authenticate a protected OPDS route (cookie, Bearer, or Basic).
+/// Non-Basic requests delegate to
+/// [`crate::session::authenticated_user`] verbatim.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn opds_authenticated_user(
     state: &AppState,
@@ -167,8 +134,7 @@ pub(crate) async fn opds_authenticated_user(
     ip: &str,
 ) -> Result<lgl_auth::AuthnContext, Response> {
     if has_basic_scheme(headers) {
-        // Transport guard first: refuse Basic over plain HTTP without
-        // the LAN opt-in before any password work runs.
+        // Transport guard first: refuse plain-HTTP Basic before password work.
         if !basic_allowed(state) {
             return Err(opds_unauthenticated());
         }

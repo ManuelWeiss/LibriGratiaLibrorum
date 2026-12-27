@@ -93,13 +93,10 @@ pub fn scan_progress_step(total: usize) -> usize {
     (total / 100).max(1)
 }
 
-/// S3 scan store (ADR-0004 D2-A, `s3` feature only): the
+/// S3 scan store (`s3` feature only): the
 /// [`lgl_s3::ObjectStore`] the S3 scan path enumerates and reads
 /// through. `None` (default) reproduces the S3-absent behaviour
 /// exactly: an s3 collection aborts (nothing marked missing).
-/// The caller builds it from config + row overrides (CLI `lgl
-/// scan` mirrors the server factory via [`lgl_s3::StoreConfig`]
-/// + [`lgl_s3::CollectionOverrides`]).
 #[cfg(feature = "s3")]
 pub type S3Store = Arc<dyn lgl_s3::ObjectStore>;
 
@@ -109,10 +106,10 @@ pub struct ScanOptions {
     pub ignore_patterns: Vec<String>,
     pub cache_dir: PathBuf,
     pub parse_limits: ParseLimits,
-    /// Optional embedding provider (Phase B). `None` reproduces Phase A
-    /// exactly: text chunks only, no vectors, no embedding work. `Some`
-    /// embeds every newly-indexed chunk (Documents) in the SAME
-    /// transaction as the chunks; identity drift re-embeds.
+    /// Optional embedding provider. `None` means text chunks only,
+    /// no vectors, no embedding work. `Some` embeds every
+    /// newly-indexed chunk (Documents) in the SAME transaction as
+    /// the chunks; identity drift re-embeds.
     pub embedder: Option<Arc<dyn EmbeddingProvider>>,
     /// Optional progress callback. `None` (default) reproduces the
     /// pre-progress behaviour exactly: the scanner never invokes it.
@@ -177,8 +174,8 @@ pub struct ScanReport {
     pub warnings: Vec<String>,
 }
 
-/// Maximum real warning entries kept in `ScanReport::warnings`
-/// (fuzz-leftovers S5). Beyond this a single summary entry is kept.
+/// Maximum real warning entries kept in `ScanReport::warnings`.
+/// Beyond this a single summary entry is kept.
 pub const MAX_SCAN_WARNINGS: usize = 50;
 
 /// Collapse `rep.warnings` to at most `MAX_SCAN_WARNINGS` real entries

@@ -214,7 +214,7 @@ pub(crate) async fn run_scan(
         existing.by_norm.insert(row.rel_path_norm.clone(), row.id);
         existing.by_raw.insert(row.rel_path_raw.clone(), row);
     }
-    // Reference-transfer markers (plan §2.2): bytes transferred OUT of
+    // Reference-transfer markers: bytes transferred OUT of
     // this collection still sit under its root and must never
     // resurrect as a fresh book here. Suppression is by exact path +
     // full hash, checked after the candidate is parsed (the hash is
@@ -339,13 +339,13 @@ pub(crate) async fn run_scan(
         generation,
     )
     .await?;
-    // Full-text hook (Phase A semantics, Phase B vectors when configured):
-    // synchronous AFTER the scan commit transaction (the scanner context
-    // has no background executor; indexing inside the commit tx would
-    // bloat it and roll back the scan on an index failure). Only EPUB is
-    // indexed; MOBI/AZW3 are explicitly NOT indexed (no error, no stub).
-    // Failures warn with the file id only (never book text) and never
-    // fail the scan.
+    // Full-text hook: synchronous AFTER the scan commit transaction
+    // (the scanner context has no background executor; indexing
+    // inside the commit tx would bloat it and roll back the scan
+    // on an index failure). Only EPUB is indexed; MOBI/AZW3 are
+    // explicitly NOT indexed (no error, no stub). Failures warn
+    // with the file id only (never book text) and never fail the
+    // scan.
     index_collection(coll.id, db, fs, opts, &mut rep).await;
     emit_progress(
         opts,

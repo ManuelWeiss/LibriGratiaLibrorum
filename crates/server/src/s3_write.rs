@@ -1,50 +1,6 @@
-//! S3 write-path protocol helpers (ADR-0004 Slice 5): the async
-//! counterpart of `physical::stage_file` for every staging
-//! direction except local→local (which keeps the sync path
-//! byte-identical).
-//!
-//! Compiled only with the `s3` feature (D6); default builds
-//! contain none of this code and every local path is untouched.
-//!
-//! Protocol (mirrors the local hash-verify-then-commit):
-//! 1. Source stat + full hash: the stored hash (when the row
-//!    carries one) must equal the computed one — a mismatch
-//!    fails, never silently re-homes changed bytes.
-//! 2. No-clobber copy into the destination:
-//!    - s3 destination: `stat` → any existing object is
-//!      hash-compared (same hash = idempotent keep, different
-//!      bytes = [`StageError::Conflict`]); an absent key is
-//!      written (`put_if_absent` when the runtime probe says the
-//!      backend honors conditional writes, plain `put`
-//!      otherwise); a lost race (`PreconditionFailed`) is judged
-//!      by the same re-stat + re-hash rule. Then a destination
-//!      re-hash verify: what landed must equal the source hash.
-//!      The plain-put fallback guards every pre-existing object
-//!      exactly; only a write landing inside the exact stat→put
-//!      window can clobber (the reason conditional writes
-//!      exist — the fallback documents, not hides, that window).
-//!    - local destination: collfs `write_stream` (NOREPLACE +
-//!      fsync + atomic rename) fed by a bounded async pump, then
-//!      the same local re-hash + fingerprint as `stage_file`.
-//! 3. Commit (the caller's single transaction): the source stays
-//!    authoritative until then. A failed PUT/verify removes OUR
-//!    partial object best-effort (never the race winner's: the
-//!    `PreconditionFailed` path deletes nothing) and the caller
-//!    fails the job with the pre-existing shapes.
-//!
-//! Hash and fingerprint values come from the scanner's own
-//! constructions (`blake3` streaming over store streams +
-//! `lgl_scanner::fingerprint_hash`), so rows written through
-//! this path format identically across backends — a later scan
-//! converges (the tests assert exactly that).
-//!
-//! Bridges: sync `Read` ↔ async streams go through bounded
-//! channels on `spawn_blocking` threads (the only sanctioned
-//! bridge, per ADR-0004's async spike); no whole object is ever
-//! buffered in memory. Multipart PUT is NOT built: the 500 MiB
-//! upload cap stays far below S3's 5 GiB single-PUT limit, so
-//! one streamed PUT serves every legal object (the SDK streams
-//! the body; memory stays bounded by the channel window).
+//! S3 write-path staging helpers (async counterpart of `physical::stage_file`, `s3` feature only).
+//! Source hash-verify → no-clobber copy → dest re-hash → caller commits; single streamed PUT (cap « S3 limit).
+//! Hashes/fingerprints from scanner constructions so rows converge across backends.
 
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -54,10 +10,7 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use lgl_s3::{ByteRange, InputStream, ObjectStore, ObjectStoreError, ObjectStream};
 
-/// One end of a staged byte transfer: a local collection handle,
-/// or one s3 object (bucket + collection prefix; the object key
-/// is always `<prefix>/<norm>` — the same join the read path and
-/// the scanner use).
+/// One staged-transfer end: local handle, or s3 bucket + prefix (`<prefix>/<norm>` key).
 pub(crate) enum StageEnd {
     Local(Arc<dyn lgl_collfs::SecureCollectionFs>),
     S3 {
@@ -67,11 +20,7 @@ pub(crate) enum StageEnd {
     },
 }
 
-/// Why a staged write stopped. The job maps every variant onto
-/// its existing failure message channel (sanitized strings only —
-/// never bucket, key, or credential data); the upload maps
-/// `Conflict` onto "take the next name" and the rest onto a
-/// generic 500.
+/// Staged-write failure (sanitized strings only — never bucket/key/credentials).
 #[derive(Debug)]
 pub(crate) enum StageError {
     /// The source object/file does not match its row (size or
@@ -107,9 +56,7 @@ impl StageError {
     }
 }
 
-/// One verified staged copy: the post-landing stat + hash
-/// evidence the committer back-fills (for a copy) or compares
-/// (for idempotent keeps).
+/// One verified staged copy (post-landing stat + hash evidence).
 pub(crate) struct StagedOutcome {
     pub size: u64,
     pub mtime_ns: i128,
@@ -125,24 +72,18 @@ pub(crate) struct VerifiedObject {
     pub size: u64,
     pub mtime_ns: i128,
     pub fingerprint: String,
-    /// The version the GET was pinned to (`None` on unversioned
-    /// buckets) — the copy stream uses the same pin so it serves
-    /// exactly the bytes that were hashed.
+    /// Version the GET was pinned to (`None` unversioned); copy stream uses same pin.
     pub version_id: Option<String>,
 }
 
-/// Why byte verification against row expectations failed
-/// (the plan-time verifier classes; mapped by the callers onto
-/// their existing not-movable shapes).
+/// Byte-verification failure against row expectations.
 pub(crate) enum VerifyFail {
     NotThere,
     Changed,
     Io(String),
 }
 
-/// Drain one `get_range` stream while computing the full `blake3`
-/// hash and capturing the first/last 64 KB (the fingerprint
-/// input). Returns `(hash_hex, total_bytes, head, tail)`.
+/// Hash a `get_range` stream, capturing first/last 64 KB for fingerprint.
 async fn drain_hashing(
     mut stream: ObjectStream,
 ) -> Result<(String, u64, Vec<u8>, Vec<u8>), ObjectStoreError> {
@@ -171,14 +112,7 @@ async fn drain_hashing(
     Ok((hasher.finalize().to_hex().to_string(), total, head, tail))
 }
 
-/// Stat + fully hash one s3 object (the destination/source
-/// verifier both stage and verify use): the GET is pinned to the
-/// stat-time `version_id`, so the returned hash is exactly the
-/// pinned object's hash (`None` on unversioned buckets — the
-/// single GET is then the point-in-time read, Slice 3's
-/// documented approximation). `size`/`mtime_ns` come from the
-/// same stat; `mtime_ns` is second-precision nanos (S3's
-/// `LastModified` granularity — Slice 4's stored-mtime rule).
+/// Stat + hash one s3 object; GET pinned to stat `version_id`. `mtime_ns` is second-precision (S3 `LastModified`).
 pub(crate) async fn verify_object(
     store: &dyn ObjectStore,
     bucket: &str,
@@ -213,15 +147,7 @@ pub(crate) async fn verify_object(
     })
 }
 
-/// Verify one s3 object against row expectations (the
-/// plan-time source verifier for physical/copy, and transfer's
-/// "verifiably under the destination" check): size must match,
-/// and the stored hash (when present) must equal the computed
-/// one. `NotFound`/`Forbidden` are `NotThere` (the identical
-/// failure rule — never a distinct exists-but-forbidden
-/// signal); other store failures are `Io` (retry); content
-/// differences are `Changed`. Returns the verified object (the
-/// caller reads `.hash`/`.version_id`).
+/// Verify an s3 object against row expectations; `NotFound`/`Forbidden` → `NotThere` (identical-failure rule).
 pub(crate) async fn verify_s3_bytes(
     store: &dyn ObjectStore,
     bucket: &str,
@@ -255,11 +181,7 @@ pub(crate) async fn verify_s3_bytes(
     Ok(verified)
 }
 
-/// Async put stream over a sync reader (a collfs `OpenedFile`
-/// or the quarantine file): the reader is pumped on a
-/// `spawn_blocking` thread through a bounded tokio channel (≤16
-/// chunks in flight), which is the bridge the ADR's async spike
-/// sanctions. One-shot, like every put body.
+/// Async put stream over a sync reader (bounded channel on `spawn_blocking`).
 pub(crate) fn input_stream_from_reader(read: Box<dyn std::io::Read + Send>) -> InputStream {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, ObjectStoreError>>(16);
     tokio::task::spawn_blocking(move || {
@@ -298,13 +220,7 @@ impl Stream for ChanStream {
     }
 }
 
-/// Stream one object into a local collection via collfs
-/// `write_stream` (NOREPLACE + fsync + atomic rename — the exact
-/// local no-clobber primitive): the async store stream is pumped
-/// through a bounded channel into a blocking reader on a
-/// `spawn_blocking` thread, so no whole object is buffered.
-/// `FsError::AlreadyExists` means a racing write won — the
-/// caller re-reads + hash-compares like `stage_file` does.
+/// Stream one object into a local collection via `write_stream` (NOREPLACE); `AlreadyExists` = racing write won.
 pub(crate) async fn write_object_to_local(
     stream: ObjectStream,
     fs: &Arc<dyn lgl_collfs::SecureCollectionFs>,
@@ -382,11 +298,7 @@ pub(crate) async fn write_object_to_local(
     .map_err(|e| lgl_collfs::FsError::Io(e.to_string()))?
 }
 
-/// The no-clobber s3-destination write (see module protocol):
-/// existing-object keep/refuse first, then the probed
-/// conditional or plain put, then the destination re-hash
-/// verify. `write` carries the runtime probe cell (see
-/// [`crate::object_store::WriteStore`]).
+/// No-clobber s3-destination write: existing-object keep/refuse, probed conditional/plain put, dest re-hash.
 async fn put_no_clobber(
     write: &crate::object_store::WriteStore,
     bucket: &str,
@@ -396,9 +308,7 @@ async fn put_no_clobber(
     source_hash: &str,
 ) -> Result<StagedOutcome, StageError> {
     let store: &dyn ObjectStore = write.store.as_ref();
-    // Pre-existing object: idempotent keep or refuse — this arm
-    // alone guards every object that predates us, on every
-    // backend (the fallback's exactness).
+    // Pre-existing object: idempotent keep or refuse (guards all pre-existing objects on every backend).
     match verify_object(store, bucket, key).await {
         Ok(existing) => {
             if existing.hash == source_hash {
@@ -414,8 +324,6 @@ async fn put_no_clobber(
         Err(ObjectStoreError::NotFound) => {}
         Err(e) => return Err(StageError::Store(e)),
     }
-    // Absent key (as of the stat above): write it through the
-    // probed path.
     let conditional = write.conditional_write(bucket).await;
     let put_result = if conditional {
         store.put_if_absent(bucket, key, input, len).await
@@ -425,9 +333,7 @@ async fn put_no_clobber(
     match put_result {
         Ok(_) => {}
         Err(ObjectStoreError::PreconditionFailed) => {
-            // Lost a race between the stat and the put: the
-            // winner's bytes are judged by hash (the pre-check
-            // rule). Never delete here — the object is theirs.
+            // Lost race: winner judged by hash. Never delete here.
             return match verify_object(store, bucket, key).await {
                 Ok(existing) if existing.hash == source_hash => Ok(StagedOutcome {
                     size: existing.size,
@@ -440,17 +346,11 @@ async fn put_no_clobber(
             };
         }
         Err(e) => {
-            // The put consumed the stream and the landing state
-            // is unknown: best-effort cleanup of OUR partial
-            // object (delete is idempotent; a concurrent winner
-            // committed after our stat would be judged by the
-            // documented fallback window — conditional mode
-            // closes that window entirely).
+            // Unknown landing state: best-effort cleanup of OUR partial object.
             let _ = store.delete(bucket, key).await;
             return Err(StageError::Store(e));
         }
     }
-    // Verify what actually landed.
     let verified = match verify_object(store, bucket, key).await {
         Ok(v) => v,
         Err(e) => {
@@ -470,11 +370,7 @@ async fn put_no_clobber(
     })
 }
 
-/// Source stat + hash for a local end (same checks as the sync
-/// `stage_file`: regular + stored size + stored hash when
-/// present). `stage_file` keeps its own copy so the untouched
-/// local→local path stays byte-identical; this is its async
-/// twin for mixed directions.
+/// Source stat + hash for a local end (async twin of sync `stage_file` checks).
 fn hash_local_source(
     fs: &dyn lgl_collfs::SecureCollectionFs,
     file: &lgl_storage::BookFileRow,
@@ -511,14 +407,7 @@ fn hash_local_source(
     Ok(computed)
 }
 
-/// Stage one file's bytes `src` → `dst` (any direction except
-/// local→local, whose sync path the caller keeps): source
-/// stat+hash → no-clobber copy → destination re-hash. Returns
-/// the destination stat + fingerprint the committer
-/// back-fills. `dst_write` is the resolved write store when the
-/// destination is s3 (the conditional-write probe cell); the
-/// caller keeps the fallback (`None`) only for local
-/// destinations.
+/// Stage `src` → `dst` (except local→local): source hash → no-clobber copy → dest re-hash, returning dest stat + fingerprint.
 pub(crate) async fn stage_file_backends(
     src: &StageEnd,
     dst: &StageEnd,
@@ -526,7 +415,6 @@ pub(crate) async fn stage_file_backends(
     dest_rel: &lgl_collfs::RelativePath,
     dst_write: Option<&crate::object_store::WriteStore>,
 ) -> Result<StagedOutcome, StageError> {
-    // 1. Source hash (never re-home changed bytes).
     let (source_hash, source_pin): (String, Option<String>) = match src {
         StageEnd::Local(fs) => (hash_local_source(&**fs, file)?, None),
         StageEnd::S3 {
@@ -566,10 +454,6 @@ pub(crate) async fn stage_file_backends(
                 ));
             };
             let src_key = lgl_s3::object_key(prefix, &file.rel_path_norm);
-            // Parent directories for nested destination paths
-            // (the sync `stage_file` does the same before its
-            // `write_stream`; collfs temp+rename needs the
-            // directory to exist).
             if let Some((parent, _)) = dest_rel.raw.rsplit_once('/')
                 && !parent.is_empty()
             {
@@ -580,7 +464,6 @@ pub(crate) async fn stage_file_backends(
                     ))
                     .map_err(|e| StageError::Io(format!("destination directory failed: {e}")))?;
             }
-            // Idempotent keep: an identical landed copy stays.
             let mut wrote = false;
             match dst_fs.stat(dest_rel) {
                 Ok(_) => {
@@ -616,8 +499,6 @@ pub(crate) async fn stage_file_backends(
                     match write_object_to_local(stream, dst_fs, dest_rel).await {
                         Ok(_) => wrote = true,
                         Err(lgl_collfs::FsError::AlreadyExists) => {
-                            // Lost a race with a local writer:
-                            // re-read + compare, like `stage_file`.
                             let mut opened = dst_fs.open_read(dest_rel).map_err(|e| {
                                 StageError::Io(format!("destination open failed: {e}"))
                             })?;
@@ -646,8 +527,6 @@ pub(crate) async fn stage_file_backends(
                 }
                 Err(e) => return Err(StageError::Io(format!("destination stat failed: {e}"))),
             }
-            // Re-hash what landed + fingerprint (the sync local
-            // tail, verbatim).
             let mut landed = dst_fs
                 .open_read(dest_rel)
                 .map_err(|e| StageError::Io(format!("destination open failed: {e}")))?;
@@ -728,13 +607,7 @@ pub(crate) async fn stage_file_backends(
     }
 }
 
-/// Unique flat placement for an upload into an s3 collection
-/// (the s3 twin of `upload_import::place_file`): try
-/// `<stem>.<ext>`, then `-1`, `-2`, … A destination object with
-/// the SAME bytes is kept (idempotent post-crash retry); one
-/// with different bytes takes the next suffix (never an
-/// overwrite); the DB unique fast-path is checked first exactly
-/// like the local placement. Returns `(raw, norm, outcome)`.
+/// Unique flat s3 placement for uploads: same-bytes keep (idempotent retry), different bytes → next suffix.
 pub(crate) async fn place_upload_s3(
     db: &lgl_storage::Db,
     write: &crate::object_store::WriteStore,
@@ -774,7 +647,6 @@ pub(crate) async fn place_upload_s3(
             continue;
         }
         let key = lgl_s3::object_key(prefix, &norm);
-        // Fresh stream per attempt (a failed put consumes it).
         let quarantine = std::fs::File::open(&validated.quarantine_path)
             .map_err(|e| StageError::Io(format!("quarantine read failed: {e}")))?;
         let input = input_stream_from_reader(Box::new(quarantine));

@@ -1,10 +1,10 @@
-//! `GET /api/v1/search/text` semantic/hybrid handler tests (Phase B).
+//! `GET /api/v1/search/text` semantic/hybrid handler tests.
 //!
 //! The provider is always the deterministic [`lgl_embed::MockProvider`]
 //! (bag-of-words hashing) — it proves wiring, fusion, authz and the
 //! mock/real split; it is NOT semantic, and these tests claim nothing
 //! beyond that (no paraphrase assertions). Embeddings-off degradation
-//! is pinned here too (Phase A default response identical).
+//! is pinned here too (default response identical).
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -154,8 +154,7 @@ async fn default_mode_is_hybrid_with_vectors_and_fulltext_without() {
     let snippet = v["items"][0]["snippet"].as_str().unwrap();
     assert!(snippet.contains("<b>"), "snippet: {snippet}");
 
-    // Without the embedder (Phase A): default must be fulltext, items
-    // identical in the Phase A fields.
+    // Without the embedder: default must be fulltext.
     let fx = fixture(false).await;
     seed_chunks(&fx, false).await;
     let (s, v) = get_v(
@@ -190,7 +189,7 @@ async fn explicit_modes_and_unknown_mode() {
     assert!(v["items"][0]["vec_score"].is_number());
     assert!(v["items"][0]["fts_rank"].is_null());
 
-    // fulltext: Phase A fields identical to the default.
+    // fulltext: fields identical to the default.
     let (s, v) = get_v(
         fx.app.clone(),
         "/api/v1/search/text?q=Bodytextzz&mode=fulltext",

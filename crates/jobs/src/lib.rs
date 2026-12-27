@@ -1,4 +1,4 @@
-//! Job queue types (Phase 2 owns persistence). Phase 0: states and idempotency.
+//! Job queue types (states, idempotency, lease-based worker).
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,7 @@ pub enum JobKind {
 }
 
 /// Idempotency key: unique per (kind, target). Retries reuse it; double
-/// execution is prevented by the lease claim in Phase 2.
+/// execution is prevented by the lease claim.
 pub fn idempotency_key(kind: JobKind, target: &str) -> String {
     format!(
         "{}:{target}",
@@ -36,7 +36,7 @@ pub fn idempotency_key(kind: JobKind, target: &str) -> String {
     )
 }
 
-// ---- worker (Phase 2) ----
+// ---- worker ----
 
 use lgl_storage::{Db, JobRow, StorageError};
 use std::sync::Arc;

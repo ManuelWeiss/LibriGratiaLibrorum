@@ -3,7 +3,7 @@
 //! Limits are enforced *while streaming* decompressed data, never from ZIP
 //! metadata alone. Nothing is ever extracted to disk.
 //!
-//! Phase 1: EPUB (own `zip` + `quick-xml` parser) and MOBI/AZW3 (own bounded
+//! EPUB (own `zip` + `quick-xml` parser) and MOBI/AZW3 (own bounded
 //! PalmDB/MOBI/EXTH parser). DRM is detected and flagged, never stripped.
 //! MOBI cover extraction is deferred (returns `None`, documented in code).
 
@@ -43,7 +43,7 @@ pub struct TocEntry {
     pub href: String,
 }
 
-/// Normative limits (plan section 5). Tunable via config with safe ceilings.
+/// Normative limits. Tunable via config with safe ceilings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseLimits {
     pub max_compressed_bytes: u64,
@@ -64,7 +64,7 @@ pub struct ParseLimits {
     pub max_buffered_bytes: u64,
     pub per_file_timeout_secs: u64,
     pub max_entries: u32,
-    /// Cap on total extracted full-text kept per file (Phase A). The
+    /// Cap on total extracted full-text kept per file. The
     /// per-entry XML caps bound each spine document, but a book with
     /// many documents could still keep unbounded text overall; this
     /// bounds the retained text that chunking will index.
@@ -121,7 +121,7 @@ fn malformed(msg: impl Into<String>) -> FormatError {
 /// Object-safety is deliberately sacrificed for streaming: methods are
 /// generic over the reader so a real seekable file flows straight into the
 /// ZIP parser with no buffering. Call sites name concrete handler types;
-/// a registry enum can wrap them if Phase 5 needs one.
+/// a registry enum can wrap them if needed.
 pub trait FormatHandler: Send + Sync {
     fn format(&self) -> Format;
     /// Magic-byte sniffing on the head of the stream; never the extension.
@@ -161,8 +161,8 @@ pub fn truncate_field(s: &str, max: usize) -> String {
 /// never reach `RawMetadata`, the database, or scanner filename
 /// fallbacks.
 /// This is the single normalization helper for extracted plain-text
-/// fields (MOBI fields, EPUB OPF fields, TOC labels/hrefs) and,
-/// since fuzz-scanner-3, for scanner filename-stem title fallbacks
+/// fields (MOBI fields, EPUB OPF fields, TOC labels/hrefs) and
+/// for scanner filename-stem title fallbacks
 /// (`books.rs` / `parse.rs`). Never add a second copy of this rule.
 pub fn clean_text_field(raw: &str, max: usize) -> Option<String> {
     let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();

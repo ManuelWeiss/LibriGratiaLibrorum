@@ -1,43 +1,6 @@
-//! Visible-collections list + private-collection creation +
-//! unregister (delete).
-//!
-//! Create (`POST /api/v1/collections`, plan §2.1/§14.5): any
-//! authenticated user may create a private collection under
-//! admin-configured `allowed_roots`; admins may use a free-form
-//! absolute path. Owner = creator (write). With `backend: "s3"` the
-//! caller instead registers a bucket + key prefix (ADR-0004 D3);
-//! s3 creation is ADMIN-ONLY (`allowed_roots` is filesystem-only and
-//! s3 needs credentials the caller must not supply) and performs no
-//! S3 I/O — it only validates and stores the location.
-//!
-//! Unregister (`DELETE /api/v1/collections/{name}`): owner or admin
-//! only. Unregisters the collection row + `collection_access` rows
-//! and cascade-deletes ONLY orphan rows (books whose files live
-//! only in this collection). Files on disk are never touched — not
-//! even for managed collections — and shelf rows stay (an emptied
-//! shelf is a valid empty shelf). See `Db::delete_collection` for
-//! the cascade and the `outbox`/`jobs` history decision.
-//!
-//! Validation order (before any FS access where possible):
-//! auth (401) -> JSON shape (400 unknown fields) -> name/backend/
-//! mode + location bounds (400) -> duplicate name fast-path (409) ->
-//! for s3: admin-only (403); for local, allowlist policy for
-//! non-admins (403) -> local only: descriptor-relative FS existence
-//! check (422). The stored `root_path` is the lexically normalized
-//! absolute path (trimmed); user input is never canonicalized-then-
-//! opened for validation. S3 rows store `root_path = NULL`
-//! (migration 0012), never a display string.
-//!
-//! FS method (collfs rules): existence/is-dir is checked by opening
-//! the root descriptor-relative via `lgl_collfs::open_collection`
-//! (Linux `openat(NOFOLLOW|DIRECTORY)` against the root fd, so a
-//! symlink root is rejected). Configured `allowed_roots` entries
-//! are trusted config; candidate containment is a lexical
-//! component-prefix check on lexically normalized paths (no
-//! canonicalization of user input), so `..` escapes normalize
-//! outside the root and fail closed to 403 before any FS access.
-//! The s3 branch skips both the allowlist and the existence check
-//! (there is no local directory to open).
+//! Visible-collections list + private-collection creation + unregister (delete).
+//! Create: under `allowed_roots` (non-admins) or free-form absolute path (admins); s3 ADMIN-ONLY, no S3 I/O, validates + stores location.
+//! Unregister: owner/admin only; deletes DB rows + orphan books only (files on disk never touched, shelves stay).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -53,10 +16,7 @@ use crate::errors::{forbidden_response, internal_error, json_body, not_found_res
 use crate::session::{authenticated_db, authenticated_writer, authenticated_writer_db, db_ref};
 use crate::state::AppState;
 
-/// Lexically normalize an absolute path without touching the FS:
-/// `CurDir` is skipped, `ParentDir` pops, `RootDir` is preserved.
-/// Returns `None` for a non-absolute path or a trailing `..` that
-/// would climb above the filesystem root.
+/// Lexically normalize an absolute path without touching FS; `None` for non-absolute / climb-above-root.
 fn normalize_absolute(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
@@ -68,10 +28,9 @@ fn normalize_absolute(path: &Path) -> Option<PathBuf> {
             Component::CurDir => {}
             Component::ParentDir => {
                 if out.pop() {
-                    // popped a real component; keep `/` if we popped to root
+                    // Popped a real component.
                 } else if out.as_os_str() == "/" {
-                    // `..` at the filesystem root stays at the root;
-                    // keep the leading `/` so the result remains absolute.
+                    // `..` at the filesystem root stays at the root.
                 } else {
                     return None;
                 }
@@ -80,7 +39,6 @@ fn normalize_absolute(path: &Path) -> Option<PathBuf> {
             Component::Prefix(_) => return None,
         }
     }
-    // Ensure the result is absolute (`/` alone normalizes to `/`).
     if out.as_os_str().is_empty() {
         return Some(PathBuf::from("/"));
     }
@@ -135,9 +93,7 @@ pub(crate) async fn list_collections(
             return internal_error();
         }
     };
-    // `owner` (plan §2.1) gates the UI Delete button; the server
-    // re-checks owner/admin on every DELETE regardless. Admins see
-    // every collection as owner (they may unregister any of them).
+    // `owner` gates UI only; DELETE re-checks owner/admin. Admins see every collection as owner.
     let caller_uuid = if is_admin {
         None
     } else {
@@ -200,9 +156,6 @@ pub(crate) async fn create_collection(
             "name must be 1-200 characters",
         );
     }
-    // Backend discriminator (default `local` when omitted, so every
-    // pre-s3 payload is unchanged). Unknown values are 400, never a
-    // silent guess.
     let is_s3 = match req.backend.as_deref().unwrap_or("local") {
         "local" => false,
         "s3" => true,
@@ -233,9 +186,7 @@ pub(crate) async fn create_collection(
         Ok(db) => db,
         Err(resp) => return resp,
     };
-    // Duplicate name fast-path before any FS access; insert Conflict
-    // below closes the name/root_path (local) or bucket/prefix (s3)
-    // race.
+    // Duplicate fast-path before FS; insert Conflict closes the race.
     match db.get_collection_by_name(&name).await {
         Ok(_) => {
             return problem(
@@ -251,8 +202,7 @@ pub(crate) async fn create_collection(
         }
     }
     if is_s3 {
-        // S3 branch (ADR-0004 D3/D4): admin-only, validated location,
-        // no `allowed_roots`, no existence check, no S3 I/O.
+        // S3 branch: admin-only, validated location, no S3 I/O.
         let s3_bad = |e: lgl_storage::StorageError| -> Response {
             match e {
                 lgl_storage::StorageError::InvalidInput(msg) => {
@@ -364,10 +314,7 @@ pub(crate) async fn create_collection(
                 return internal_error();
             }
         };
-        // Owner write grant (plan §2.1: the owner row is inserted at
-        // creation). Without it the creator would not see their own
-        // collection; a failure here is a server error after the row
-        // insert (no combined storage transaction exists for this pair).
+        // Owner write grant (creator must see own collection).
         if let Err(e) = db
             .grant_access(row.id, ctx.user_id, "write", Some("creator"))
             .await
@@ -385,7 +332,6 @@ pub(crate) async fn create_collection(
         };
         return (StatusCode::CREATED, Json(dto)).into_response();
     }
-    // Local branch (unchanged): path bounds, allowlist, FS check.
     let trimmed_path = req.path.as_deref().unwrap_or("").trim().to_string();
     if trimmed_path.is_empty() {
         return problem(
@@ -402,10 +348,7 @@ pub(crate) async fn create_collection(
             "path must be absolute",
         );
     };
-    // Allowlist policy for non-admins, before any FS access. Empty
-    // config means non-admins cannot create at all (clear message);
-    // otherwise the denial is generic so the response cannot probe
-    // the allowlist contents.
+    // Allowlist for non-admins before FS (generic denial; empty roots → disabled).
     if !ctx.is_admin() {
         if state.allowed_roots.is_empty() {
             return problem(
@@ -418,10 +361,7 @@ pub(crate) async fn create_collection(
             return forbidden_response();
         }
     }
-    // Descriptor-relative existence check: open_collection opens the
-    // root with NOFOLLOW|DIRECTORY (Linux backend) and rejects a
-    // symlink root, a file, or a missing path. Never
-    // canonicalize-then-open user input.
+    // Descriptor-relative existence check (symlink root rejected; never canonicalize-then-open).
     if lgl_collfs::open_collection(&normalized, false).is_err() {
         return problem(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -463,10 +403,7 @@ pub(crate) async fn create_collection(
             return internal_error();
         }
     };
-    // Owner write grant (plan §2.1: the owner row is inserted at
-    // creation). Without it the creator would not see their own
-    // collection; a failure here is a server error after the row
-    // insert (no combined storage transaction exists for this pair).
+    // Owner write grant (creator must see own collection).
     if let Err(e) = db
         .grant_access(row.id, ctx.user_id, "write", Some("creator"))
         .await
@@ -516,9 +453,7 @@ pub(crate) async fn delete_collection(
             return internal_error();
         }
     };
-    // Invisible is the identical 404 as nonexistent (read is
-    // checked before ownership, so a 403 can never probe an
-    // invisible collection's existence).
+    // Invisible → identical 404; read before ownership (403 never probes invisible existence).
     let authz = lgl_auth::DbAuthz::new(db.clone());
     let can_read = match authz.can_read_collection(&ctx, coll.id).await {
         Ok(v) => v,

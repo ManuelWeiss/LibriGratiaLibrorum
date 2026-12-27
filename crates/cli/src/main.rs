@@ -1,6 +1,6 @@
 //! Admin CLI: collections, scans, inspection, integrity, backup.
 
-// S3 storage backend (ADR-0004 D6): the `s3` feature links `lgl-s3`.
+// S3 storage backend: the `s3` feature links `lgl-s3`.
 // `collection-add --backend s3` is registration-only (no S3 I/O), so
 // it needs no client; the client is consumed by the scanner through
 // `cmd_helpers::s3_store_for`. This import proves linkage for the
@@ -124,9 +124,9 @@ pub(crate) enum Cmd {
         limit: i64,
     },
     /// (Re)build the full-text chunk index for present EPUB files
-    /// (Phase A backfill; skips unchanged fingerprints; MOBI/AZW3 are
-    /// explicitly NOT indexed). With --embed-model, also embeds chunk
-    /// vectors (local model, e.g. nomic-embed-text-v1.5; needs the model
+    /// (skips unchanged fingerprints; MOBI/AZW3 are explicitly NOT
+    /// indexed). With --embed-model, also embeds chunk vectors
+    /// (local model, e.g. nomic-embed-text-v1.5; needs the model
     /// cache under <data_dir>/fastembed_cache, first run downloads).
     Index {
         /// Limit to one collection by name (default: all collections).

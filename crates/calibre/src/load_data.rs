@@ -73,7 +73,7 @@ pub(crate) async fn load_calibre_data(
             }
         };
         let limits = ParseLimits::default();
-        // Single EPUB boundary (fuzz-leftovers S1): title/sort/pubdate/
+        // Single EPUB boundary: title/sort/pubdate/
         // language go through `clean_text_field` (strip controls +
         // truncate), never stored raw. `path`/`locked_json` stay raw:
         // they are matching/lock keys, not stored metadata.

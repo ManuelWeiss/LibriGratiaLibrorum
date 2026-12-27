@@ -303,7 +303,7 @@ async fn rename_preserves_book_identity() {
 #[tokio::test]
 async fn transferred_bytes_do_not_resurrect_in_source() {
     // Overlapping roots: `dst` is nested inside `src`. Reference
-    // transfer (plan §2.2) re-homes the row under `dst` and stamps
+    // transfer re-homes the row under `dst` and stamps
     // `transferred_from_json`; the bytes still sit under both roots.
     // A rescan of `src` must not re-add them as a new book.
     let dir = tempfile::tempdir().unwrap();
@@ -597,7 +597,7 @@ async fn run_scan_with(db: &Db, cache: &Path, fs: &dyn SecureCollectionFs) -> Sc
 
 #[tokio::test]
 async fn stat_eperm_rescued_via_open_is_indexed() {
-    // Manuel's case: the share refuses stat (EPERM) but allows open.
+    // SMB case: the share refuses stat (EPERM) but allows open.
     // The file must still be fingerprinted/parsed/indexed as a normal
     // candidate: DB row present, added includes it, title parsed.
     let (_d, db, root, cache) = test_setup().await;
@@ -617,8 +617,8 @@ async fn stat_eperm_rescued_via_open_is_indexed() {
         HashSet::new(),
     );
     let rep = run_scan_with(&db, &cache, &fs).await;
-    // Behavioral core first (this is the red on old code: old code
-    // never opens on stat failure, so `quirk.epub` gets no row/added).
+    // The rescued file must be opened and imported as a normal
+    // candidate: `quirk.epub` gets a row and counts as added.
     assert_eq!(rep.added, 2, "{:?}", rep.warnings);
     // Per-file certain walk: like special-file/control skips, the
     // rescued warning does not downgrade the outcome (walk is certain,
@@ -712,10 +712,9 @@ async fn stat_and_open_failed_skips_without_missing() {
             "no book text in warning: {w}"
         );
     }
-    // Walk is certain: missing marking proceeds, but the doubly-failed
-    // tracked row is excluded -- only `a.epub` is marked missing.
-    // (Behavioral core first: old code blocks missing wholesale, so
-    // this is 0 on the old code.)
+    // Walk is certain: missing marking proceeds, but the
+    // doubly-failed tracked row is excluded -- only `a.epub` is
+    // marked missing.
     assert_eq!(rep.missing, 1, "{:?}", rep.warnings);
     assert_eq!(rep.outcome, ScanOutcome::Completed, "{:?}", rep.warnings);
     let rows = db.list_files_by_collection(1).await.unwrap();

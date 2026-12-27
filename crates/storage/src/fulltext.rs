@@ -1,4 +1,4 @@
-//! Full-text chunks (Phase A): file-keyed chunks + external-content FTS5.
+//! Full-text chunks: file-keyed chunks + external-content FTS5.
 //!
 //! Chunks key off `book_files.id` (not the book): a second edition must
 //! never overwrite the first edition's index. Authz mirrors

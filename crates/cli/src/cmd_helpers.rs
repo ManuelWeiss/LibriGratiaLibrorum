@@ -7,13 +7,13 @@ use lgl_storage::{Db, JobRow, SearchHit};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Build the scan store for one collection (ADR-0004 D4/D6,
-/// Slice 4): for local collections this is `None`; for s3
-/// collections it resolves the AWS credential chain fail-closed
-/// (exactly like the server startup check) and builds the client
-/// from the shared [`lgl_s3::StoreConfig::from_env`] defaults +
-/// the row's `CollectionOverrides` (the same construction the
-/// server factory performs — one definition, no drift).
+/// Build the scan store for one collection: for local collections
+/// this is `None`; for s3 collections it resolves the AWS
+/// credential chain fail-closed (exactly like the server startup
+/// check) and builds the client from the shared
+/// [`lgl_s3::StoreConfig::from_env`] defaults + the row's
+/// `CollectionOverrides` (the same construction the server
+/// factory performs — one definition, no drift).
 /// Unknown collections return `None` so `scan_collection` keeps
 /// its existing not-found error path.
 #[cfg(feature = "s3")]
@@ -236,11 +236,11 @@ pub(crate) fn read_password_stdin() -> anyhow::Result<String> {
     Ok(line)
 }
 
-/// Backfill the full-text chunk index (Phase A): walk present EPUB files
+/// Backfill the full-text chunk index: walk present EPUB files
 /// and index them, skipping unchanged fingerprints. Idempotent and
 /// resumable via `chunk_index_state`. MOBI/AZW3 are explicitly NOT
 /// indexed (skipped silently, counted separately nowhere). With an
-/// embedder, chunks are semantically embedded too (Phase B) and a changed
+/// embedder, chunks are semantically embedded too and a changed
 /// embedding identity re-embeds even when the fingerprint matches.
 pub(crate) async fn index_cmd(
     db: &Db,
@@ -256,9 +256,8 @@ pub(crate) async fn index_cmd(
     let identity = embedder.map(|e| e.embedding_identity());
     let (mut indexed, mut skipped, mut failed) = (0usize, 0usize, 0usize);
     for coll in &colls {
-        // S3 collections have no local files to index (Slice 4's
-        // scan owns any future bytes); skip them, never open a
-        // NULL root.
+        // S3 collections have no local files to index; skip them,
+        // never open a NULL root.
         let Some(coll_root) = coll.root_path.as_deref() else {
             println!(
                 "warning: s3 collection {} skipped (no local files)",

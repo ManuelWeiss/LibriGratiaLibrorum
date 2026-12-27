@@ -8,20 +8,10 @@ use crate::StorageError;
 use crate::db_err;
 
 /// Surname-aware sort key for an author name, computed at ingest.
-///
-/// - Inverted (already surname-first, Calibre-style "Last, First"): the
-///   name is returned verbatim (trimmed). Detection is the brief's rule:
-///   the first whitespace-delimited token ends with a comma (the
-///   `", "` occurs before any other space), e.g. "Flanagan, John".
-/// - Plain ("John Flanagan"): the last whitespace-delimited token moves
-///   first, the remaining tokens keep their order, joined with single
-///   spaces: "Flanagan John". Only the last token moves.
-/// - Single word ("Plato"): the name is returned verbatim (trimmed).
-///
-/// Case is preserved (comparisons are case-insensitive in the client via
-/// the existing collation, like `title_sort`); internal whitespace in
-/// the plain form is collapsed to single spaces. Suffixes (Jr./III) are
-/// deliberately not special-cased.
+/// Inverted ("Last, First", Calibre-style) stays verbatim (trimmed);
+/// plain ("John Flanagan") moves the last token first; single word
+/// stays verbatim. Case is preserved; internal whitespace collapses;
+/// suffixes are deliberately not special-cased.
 pub(crate) fn author_sort_key(name: &str) -> String {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -41,7 +31,6 @@ pub(crate) fn author_sort_key(name: &str) -> String {
     format!("{} {}", last, rest.join(" "))
 }
 
-/// Shared `Db`/`Tx` implementation of `ensure_author`.
 pub(crate) async fn ensure_author_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     name: &str,
@@ -57,7 +46,6 @@ pub(crate) async fn ensure_author_on(
     .await
 }
 
-/// Shared `Db`/`Tx` implementation of `ensure_series`.
 pub(crate) async fn ensure_series_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     name: &str,
@@ -72,7 +60,6 @@ pub(crate) async fn ensure_series_on(
     .await
 }
 
-/// Shared `Db`/`Tx` implementation of `ensure_tag`.
 pub(crate) async fn ensure_tag_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     name: &str,
@@ -90,7 +77,6 @@ pub(crate) async fn ensure_tag_on(
         .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `ensure_publisher`.
 pub(crate) async fn ensure_publisher_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     name: &str,
@@ -108,7 +94,6 @@ pub(crate) async fn ensure_publisher_on(
         .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `ensure_named`.
 pub(crate) async fn ensure_named_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     insert_sql: &'static str,
@@ -130,7 +115,6 @@ pub(crate) async fn ensure_named_on(
         .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `ensure_field_definition`.
 pub(crate) async fn ensure_field_definition_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     key: &str,
@@ -160,7 +144,6 @@ pub(crate) async fn ensure_field_definition_on(
         .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `count_book_authors`.
 pub(crate) async fn count_book_authors_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,
@@ -172,7 +155,6 @@ pub(crate) async fn count_book_authors_on(
         .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `count_book_tags`.
 pub(crate) async fn count_book_tags_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,
@@ -184,7 +166,6 @@ pub(crate) async fn count_book_tags_on(
         .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `has_field_value`.
 pub(crate) async fn has_field_value_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,
@@ -201,7 +182,6 @@ pub(crate) async fn has_field_value_on(
     .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `identifier_exists`.
 pub(crate) async fn identifier_exists_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,
@@ -220,7 +200,6 @@ pub(crate) async fn identifier_exists_on(
     .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `insert_field_value`.
 pub(crate) async fn insert_field_value_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,

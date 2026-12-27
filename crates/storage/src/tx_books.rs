@@ -1,9 +1,5 @@
 //! Transactional book writes: insert / metadata / ensure / patch,
 //! plus relation replacement (authors/tags/identifiers) and assets.
-//!
-//! One module: book writes and their relations change together
-//! (merge/split/patch all touch both), and the split was purely
-//! length-driven.
 
 use crate::Tx;
 use crate::db_err;
@@ -125,11 +121,9 @@ impl<'c> Tx<'c> {
         .await
     }
     /// Full relation replacement for the HTTP edit path (authors).
-    /// Replaces the book's author set with `names` in order (position =
-    /// index). An empty slice clears all authors. Callers (server) check
-    /// visibility, write access, and locked fields before calling; this
-    /// method itself is unguarded. FTS is kept in sync by the
-    /// `book_authors` triggers.
+    /// Replaces the book's author set with `names` in order. An empty
+    /// slice clears all authors. Unguarded: the server checks
+    /// visibility, write access, and locked fields before calling.
     pub async fn replace_book_authors(
         &mut self,
         book_id: i64,
@@ -184,9 +178,8 @@ impl<'c> Tx<'c> {
         Ok(())
     }
     /// Full relation replacement for the HTTP edit path (identifiers).
-    /// Replaces the book's (scheme, value) set. An empty slice clears all
-    /// identifiers. Schemes/values are already validated by the server
-    /// (non-empty, capped); empty pairs are skipped here as a safety net.
+    /// Replaces the book's (scheme, value) set; empty pairs are
+    /// skipped as a safety net.
     pub async fn replace_book_identifiers(
         &mut self,
         book_id: i64,

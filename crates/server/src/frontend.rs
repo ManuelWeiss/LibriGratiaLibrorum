@@ -1,35 +1,20 @@
-//! Embedded read-only web UI (frontend slice 1).
+//! Embedded read-only web UI (`frontend/`, embedded at compile time).
 //!
-//! The built SPA (`frontend/`, Vite + TypeScript) is embedded at compile
-//! time with `rust-embed` over `frontend/dist` and served by the
-//! router fallback mounted in [`crate::app::build_router`:
+//! - `GET /` + hashed assets get the correct `Content-Type`; the global
+//!   `nosniff` + `private, no-store` layers apply.
+//! - SPA fallback: other non-`/api/*` `GET`/`HEAD` paths serve
+//!   `index.html` so client routes survive refresh/deep links.
+//! - `/api/*` (and non-`GET`/`HEAD`) never get HTML: `/api/*` keeps the
+//!   API's `problem+json` 404 ([`crate::errors::not_found_response`]).
+//! - Embed lookup is exact-match only, so crafted paths (`..`, encoded
+//!   separators, absolute paths) fall through to the index: there is no
+//!   filesystem serving of arbitrary paths.
+//! - Same-origin assets only (no inline), so the global CSP
+//!   (`default-src 'self'; frame-ancestors 'none'`) permits the app. The
+//!   frontend never stores credentials (HttpOnly cookie only).
 //!
-//! - `GET /` and hashed assets (`/assets/*`) are served with the correct
-//!   `Content-Type`; the global `nosniff` header layer applies (plus
-//!   `Content-Length`). The global `private, no-store` cache policy also
-//!   applies — hashed-asset caching is a later slice.
-//! - SPA fallback: any other non-`/api/*` `GET`/`HEAD` path (e.g.
-//!   `/books/{uuid}`, `/shelves/...`) serves `index.html` so client
-//!   routes survive refresh and deep links.
-//! - `/api/*` paths (and non-`GET`/`HEAD` requests) are never answered
-//!   with HTML: `/api/*` keeps the API's `problem+json` 404, byte
-//!   identical to [`crate::errors::not_found_response`], so the API surface
-//!   neither leaks nor collides with the SPA.
-//! - Embed lookup is an exact match against the two committed roots
-//!   (`index.html`, `robots.txt`, `assets/...`), so crafted paths
-//!   (`..`, encoded separators, absolute paths) fall through to the
-//!   index page and can never escape the embed: no filesystem serving
-//!   of arbitrary paths exists here.
-//! - `index.html` references only same-origin module scripts and
-//!   stylesheets (never inline), so the global CSP
-//!   `default-src 'self'; frame-ancestors 'none'` permits the app.
-//!   The browser sends the `lgl_session` HttpOnly cookie only — the
-//!   frontend never stores credentials (plan §10.2).
-//!
-//! Building the UI: `npm --prefix frontend ci && npm --prefix frontend
-//! run build && cargo build` (see `frontend/README.md`). Without a
-//! frontend build, `build.rs` embeds the committed placeholder page so
-//! `cargo build` stays green on a clean checkout without Node.
+//! Without a frontend build, `build.rs` embeds a placeholder so `cargo
+//! build` stays green on a clean checkout without Node.
 
 use axum::{
     body::Body,
@@ -45,19 +30,16 @@ use rust_embed::{EmbeddedFile, RustEmbed};
 #[folder = "../../frontend/dist"]
 struct FrontendAssets;
 
-/// Exact-match asset lookup. `rust-embed` keys may or may not carry the
-/// leading `/` (prefix configuration differs across versions), so try
-/// both forms; both resolve inside the embed only. Shared by the app
-/// SPA and the isolated reader origin ([`crate::reader_origin`]): both
-/// serve the same embedded `frontend/dist`, distinguished by `Host`.
+/// Exact-match asset lookup (rust-embed keys may or may not carry the
+/// leading `/`, so both forms are tried; both stay inside the embed).
+/// Shared by the app SPA and reader origin, distinguished by `Host`.
 pub(crate) fn lookup(rel: &str) -> Option<EmbeddedFile> {
     let rel = rel.trim_start_matches('/');
     FrontendAssets::get(rel).or_else(|| FrontendAssets::get(&format!("/{rel}")))
 }
 
-/// `Content-Type` for the extensions Vite emits (plus public assets).
-/// Unknown extensions fall back to `application/octet-stream`; the
-/// global `nosniff` layer keeps browsers from sniffing them as HTML.
+/// `Content-Type` for Vite-emitted extensions; unknown extensions fall
+/// back to `application/octet-stream` (+ global `nosniff`).
 pub(crate) fn mime_for(path: &str) -> &'static str {
     match path
         .rsplit('.')
@@ -91,11 +73,9 @@ fn serve_asset(name: &str, file: EmbeddedFile, head: bool) -> Response {
         header::CONTENT_TYPE,
         HeaderValue::from_static(mime_for(name)),
     );
-    // The dev-fallback reader frame is the ONE embedded page that
-    // must be frameable (by the same-origin parent only): the app
-    // default `frame-ancestors 'none'` would block its own iframe.
-    // `if_not_present` global CSP layer (app.rs) keeps this stricter
-    // `frame-ancestors 'self'` framing policy for this file alone.
+    // The dev-fallback reader frame is the one page that must be
+    // frameable (same-origin parent only): keep it with
+    // `frame-ancestors 'self'` despite the app's `'none'` default.
     if name == "reader-frame.html" {
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
@@ -117,11 +97,9 @@ fn is_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }
 
-/// The router fallback: the only path that reaches here matched no API
-/// route. When the request `Host` names the isolated reader origin,
-/// the reader document/assets are served with reader headers (see
-/// [`crate::reader_origin`]); otherwise the SPA for non-API reads,
-/// keeping the API's `problem+json` 404 for everything else.
+/// The router fallback (only reached when no API route matched). A
+/// reader-origin `Host` serves the reader document/assets; otherwise
+/// the SPA for non-API reads and the API's `problem+json` 404.
 pub async fn fallback(State(state): State<AppState>, req: Request<Body>) -> Response {
     if crate::reader_origin::is_reader_host(req.headers(), state.reader_base_url.as_deref()) {
         return crate::reader_origin::fallback_reader(state, req).await;
@@ -134,11 +112,8 @@ pub async fn fallback(State(state): State<AppState>, req: Request<Body>) -> Resp
     if req.method() != Method::GET && !head {
         return crate::app::not_found().await;
     }
-    // The epub.js reader document lives only on the reader origin:
-    // on the app host `/reader*` is the SPA route (client router
-    // ignores it and lands on the app), never the isolated bundle.
-    // (`/reader-frame.html`, the dev-fallback placeholder, stays
-    // served here — the parent loads it same-origin.)
+    // On the app host `/reader*` is the SPA route, never the isolated
+    // bundle (the reader document lives only on the reader origin).
     if matches!(path.as_str(), "/reader" | "/reader/" | "/reader.html") {
         match lookup("index.html") {
             Some(index) => return serve_asset("index.html", index, head),

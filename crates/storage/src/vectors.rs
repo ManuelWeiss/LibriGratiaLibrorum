@@ -1,23 +1,16 @@
-//! Semantic vectors (Phase B): vectors stored as a plain BLOB per chunk,
+//! Semantic vectors: vectors stored as a plain BLOB per chunk,
 //! scored in Rust (cosine = dot of L2-normalized vectors).
 //!
-//! Why not sqlite-vec? The Step 0 compatibility spike (see the branch
-//! report) found: `sqlite-vec` 0.1.9 compiles alongside sqlx 0.9 /
-//! libsqlite3-sys 0.40 (no `links = "sqlite3"` conflict — it ships no
-//! such dependency), but registering it requires calling the
-//! `sqlite3_auto_extension` FFI function: unsafe code, forbidden
+//! Why not sqlite-vec? Registering it requires calling the
+//! `sqlite3_auto_extension` FFI function — unsafe code, forbidden
 //! repo-wide (`unsafe_code = "forbid"`), with no safe wrapper in
-//! sqlite-vec 0.1.10-alpha.4 and no auto-extension hook in sqlx 0.9.
-//! BLOB + exact cosine has ZERO native deps and measures ~0.35 GB/s
-//! end-to-end through SQLite on the reference box (fetch-bound, not
-//! arithmetic-bound): 200k visible vectors ≈ 1.2 s, 2M ≈ 12 s. The
-//! collection ACL is applied in SQL as part of the candidate fetch, so
-//! the scan is over visible chunks only, and the FTS path keeps
-//! returning instantly regardless.
-//!
-//! Hybrid mode fuses the top-40 FTS candidates and top-40 vector
-//! candidates with Reciprocal Rank Fusion (k = 60) in Rust — UNION-style
-//! semantics over two id lists, never a FULL OUTER JOIN (banned).
+//! sqlite-vec and no auto-extension hook in sqlx. BLOB + exact
+//! cosine has ZERO native deps and measures ~0.35 GB/s end-to-end
+//! through SQLite (fetch-bound): the collection ACL is applied in
+//! SQL as part of the candidate fetch, so the scan is over visible
+//! chunks only. Hybrid mode fuses the top-40 FTS and top-40 vector
+//! candidates with Reciprocal Rank Fusion (k = 60) in Rust —
+//! UNION-style over two id lists, never a FULL OUTER JOIN.
 
 use crate::Db;
 use crate::db_err;
@@ -81,12 +74,12 @@ fn dot8(q: &[f32], c: &[f32]) -> f32 {
 }
 
 impl Db {
-    /// Replace all chunks for one file, WITH vectors when `embeddings`
-    /// is `Some` (each entry aligned by index with `chunks`). Single
-    /// transaction: DELETE old chunks (FK cascade + trigger clear old
-    /// vectors), INSERT new chunks + new vectors, upsert
-    /// `chunk_index_state` with the embedding identity. `None` preserves
-    /// the Phase A shape (no vectors, identity column = `None`).
+    /// Replace all chunks for one file, WITH vectors when
+    /// `embeddings` is `Some`. Single transaction: DELETE old chunks
+    /// (FK cascade + trigger clear old vectors), INSERT new chunks +
+    /// new vectors, upsert `chunk_index_state` with the embedding
+    /// identity. `None` preserves the text-only shape (no vectors,
+    /// identity column = `None`).
     pub async fn index_file_chunks_with_vectors(
         &self,
         file_id: i64,
@@ -157,8 +150,8 @@ impl Db {
         Ok(())
     }
 
-    /// Full index state for one file (`None` = never indexed). Phase B
-    /// callers compare BOTH columns: a fingerprint match with a different
+    /// Full index state for one file (`None` = never indexed). Callers
+    /// compare BOTH columns: a fingerprint match with a different
     /// `embedding_identity` must NOT skip.
     pub async fn chunk_state(&self, file_id: i64) -> Result<Option<ChunkIndexState>, StorageError> {
         let r: Option<(String, Option<String>)> = sqlx::query_as(
@@ -174,8 +167,7 @@ impl Db {
         }))
     }
 
-    /// Any vectors at all? (Server mode default needs this before the
-    /// first hybrid request decides between hybrid and fulltext.)
+    /// Any vectors at all?
     pub async fn has_vectors(&self) -> Result<bool, StorageError> {
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chunk_vectors")
             .fetch_one(&self.pool)
@@ -211,7 +203,7 @@ impl Db {
     }
 
     /// Top-k chunks by FTS (bm25, lower = better), ordered best-first.
-    /// Collection ACL applied in SQL per the Phase A policy.
+    /// Collection ACL applied in SQL.
     pub async fn fts_candidates(
         &self,
         collection_ids: &[i64],
@@ -251,14 +243,11 @@ impl Db {
 
     /// Top-k chunks by cosine similarity (higher = closer) over VISIBLE
     /// vectors. Authz is applied INSIDE the SQL candidate fetch
-    /// (`EXISTS collection_access` — the Phase A policy), NOT after a
-    /// LIMIT: a user with one collection scans only that collection's
-    /// vectors, so one-collection users always get their own hits. No
-    /// over-fetch and no empty-page-after-filter failure mode.
-    ///
-    /// Vectors stream out in keyset pages and score in Rust; only the
-    /// bounded top-k heap is held in memory. Vectors whose blob width
-    /// does not match the query width (stale model) are skipped.
+    /// (`EXISTS collection_access`), NOT after a LIMIT: a user with one
+    /// collection scans only that collection's vectors. Vectors stream
+    /// out in keyset pages and score in Rust; only the bounded top-k
+    /// heap is held in memory. Vectors whose blob width does not match
+    /// the query width (stale model) are skipped.
     pub async fn vector_candidates(
         &self,
         collection_ids: &[i64],

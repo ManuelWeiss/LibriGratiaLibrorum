@@ -13,12 +13,9 @@ use crate::session::authenticated_page;
 use crate::state::AppState;
 use axum::http::StatusCode;
 
-/// Resolve the `?collection=` listing filter (Phase 6): a collection
-/// NAME, matched exactly among the collections the caller may read
-/// (admins: all of them). Nonexistent and unreadable names answer
-/// identically — 400 `invalid_input` "unknown collection" (collection
-/// names are listable through `/collections`, so there is no oracle
-/// in the distinction).
+/// Resolve the `?collection=` listing filter: a NAME matched exactly
+/// among readable collections. Nonexistent and unreadable names answer
+/// identically (400; no oracle — names are listable via `/collections`).
 pub(crate) async fn resolve_collection_filter(
     db: &lgl_storage::Db,
     ctx: &lgl_auth::AuthnContext,
@@ -60,8 +57,6 @@ pub(crate) async fn list_books(
     headers: HeaderMap,
     query: Result<Query<BookListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    // Read the collection name before the params move into
-    // `authenticated_page` (it only returns the clamped pagination).
     let collection_name: Option<String> = query.as_ref().ok().and_then(|q| q.collection.clone());
     let (ctx, db, (limit, offset)) = match authenticated_page(
         &state,
@@ -97,8 +92,7 @@ pub(crate) async fn list_books(
             return internal_error();
         }
     };
-    // Per-user display fields (progress/rating) attach post-filter:
-    // the rows are already visible, so the extra lookup cannot leak.
+    // Per-user display fields attach post-filter (rows already visible).
     let uuids: Vec<String> = rows.iter().map(|r| r.uuid.clone()).collect();
     let progress = progress_by_uuid(&db, ctx.user_id, &uuids).await;
     let items: Vec<BookDto> = rows
@@ -142,16 +136,13 @@ pub(crate) fn book_dto(r: lgl_storage::VisibleBookRow) -> BookDto {
 }
 
 /// File name component of a stored relative path (the path itself is
-/// never exposed or used as a filesystem path by the server: I/O goes
-/// through `SecureCollectionFs` with the stored raw/norm pair).
+/// never exposed; I/O goes through `SecureCollectionFs`).
 pub(crate) fn file_basename(rel_path_raw: &str) -> &str {
     rel_path_raw.rsplit('/').next().unwrap_or(rel_path_raw)
 }
 
-/// `file_name` display fallback from the storage row's first readable
-/// file's raw path: basename only (the raw path is never exposed), or
-/// `None` when the caller can read no file (or the stored name is
-/// empty, which the scanner never writes).
+/// `file_name` display fallback: basename of the first readable file's
+/// raw path (never the raw path), or `None` when no file is readable.
 pub(crate) fn book_file_name(first_file_rel_path_raw: Option<&str>) -> Option<String> {
     first_file_rel_path_raw
         .map(file_basename)

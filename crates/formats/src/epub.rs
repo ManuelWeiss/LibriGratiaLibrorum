@@ -80,8 +80,8 @@ impl OpfData {
         // RawMetadata boundary, mirroring the MOBI parser: every
         // plain-text field re-cleans via `clean_text_field` so blank/
         // whitespace-only/control-only values become missing rather
-        // than truthy strings (the Wimpy bug class). Description goes
-        // through `clean_description` (sanitize + same blank rule).
+        // than truthy strings. Description goes through
+        // `clean_description` (sanitize + same blank rule).
         RawMetadata {
             title: self
                 .title

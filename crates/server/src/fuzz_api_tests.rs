@@ -1,13 +1,9 @@
-//! Hostile-value round on API DTOs + guards (fuzz-api-2).
+//! Hostile-value tests on API DTOs + guards.
 //!
-//! Every test pins a hostile *value* (not just a hostile shape, which
-//! the contract negative tests already cover) reaching a handler and
-//! asserts the server-side enforcement location answers with the
-//! uniform `problem+json` shape: 400 `invalid_input` for invalid
-//! values, 404 `not_found` / 422 `not_editable`-style for malformed
-//! identifiers (never a format-validation oracle), and clamped
-//! pagination. Valid-input behaviour is pinned by the existing
-//! contract suites and is not changed here.
+//! Every test pins a hostile *value* reaching a handler and asserts
+//! the uniform `problem+json` answer (400 for invalid values, 404/422
+//! for malformed identifiers, clamped pagination). Valid-input
+//! behaviour is pinned by the contract suites.
 
 use axum::http::StatusCode;
 

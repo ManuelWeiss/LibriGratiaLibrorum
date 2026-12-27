@@ -1,15 +1,13 @@
 //! Merge-suggestion generation + visibility-filtered listing.
 //!
-//! The generator is library-wide (non-hidden books with a present file)
-//! and deterministic: two passes (identifiers, then title+first-author)
-//! over normalized keys in Rust, one transaction to persist. The
-//! listing is strictly per-caller: a group is returned only when *every*
-//! stored member is visible to the caller under the list rule (≥1
-//! `present` file in a readable collection; hidden excluded), mirroring
-//! the exact-duplicate listing — a cross-collection group therefore
-//! hides from both sides instead of leaking through a partial group.
-//! No fuzzy matching exists (see the migration header): exact
-//! normalized equality is the whole heuristic.
+//! The generator is library-wide (non-hidden books with a present
+//! file) and deterministic: two passes (identifiers, then
+//! title+first-author) over normalized keys, one transaction to
+//! persist. The listing is strictly per-caller: a group is returned
+//! only when *every* stored member is visible to the caller under
+//! the list rule — a cross-collection group hides from both sides
+//! instead of leaking through a partial group. No fuzzy matching:
+//! exact normalized equality is the whole heuristic.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -23,8 +21,8 @@ use crate::{StorageError, SuggestionGroup, SuggestionRow, VisibleBookRow};
 /// Confidence for a same-(scheme, normalized-value) identifier match.
 pub const IDENTIFIER_SCORE: f64 = 1.0;
 /// Confidence for a same-(normalized title-sort, first-author-sort)
-/// match. Exact equality, but title+author is weaker evidence than a
-/// shared identifier, so it scores lower.
+/// match. Exact equality, but weaker evidence than a shared
+/// identifier, so it scores lower.
 pub const TITLE_AUTHOR_SCORE: f64 = 0.9;
 
 /// Lowercase, single-space the text. Punctuation is kept (identifier
@@ -56,8 +54,7 @@ fn spaced_alphanumerics(raw: &str) -> String {
 
 /// Title key from the stored `title_sort` (already the
 /// `lgl-formats::sort_key` article-move at ingest): lowercase,
-/// punctuation-free, single-space. Every book written through the
-/// same `sort_key` path converges.
+/// punctuation-free, single-space.
 fn normalize_title(title_sort: &str) -> String {
     spaced_alphanumerics(title_sort)
 }
@@ -113,11 +110,9 @@ struct Desired {
 
 impl Db {
     /// Generate (or refresh) library-wide merge suggestions. Idempotent:
-    /// re-running neither duplicates pending groups (the
-    /// `group_key` unique) nor resurrects dismissed ones (dismissed
-    /// rows are never touched), and prunes pending rows whose key is
-    /// no longer desired (edited/merged/deleted books). Returns the
-    /// number of desired groups.
+    /// re-running neither duplicates pending groups nor resurrects
+    /// dismissed ones, and prunes pending rows whose key is no longer
+    /// desired. Returns the number of desired groups.
     pub async fn generate_merge_suggestions(&self) -> Result<usize, StorageError> {
         // Candidate books: non-hidden, >= 1 present file (any
         // collection — caller visibility filters at read time).
@@ -316,8 +311,7 @@ impl Db {
         suggestion_id: i64,
     ) -> Result<Vec<VisibleBookRow>, StorageError> {
         // Bind-order note: the shared SELECT head puts the `?`s in
-        // textual order (first-file subquery, membership `?`,
-        // visibility `?`s) — bound below in that order.
+        // textual order — bound below in that order.
         let mut rows: Vec<VisibleBookRow> = if is_admin {
             sqlx::query_as(sqlx::AssertSqlSafe(visible_book_rows_sql(
                 FIRST_FILE_ADMIN,
@@ -350,10 +344,8 @@ impl Db {
     }
 
     /// Pending suggestions the caller may see, strictly filtered:
-    /// every stored member must be visible (see module docs). Returns
-    /// the page plus the post-filter group total. Order is
-    /// `score DESC, group_key` (identifier matches first, then a
-    /// stable key order).
+    /// every stored member must be visible. Returns the page plus
+    /// the post-filter group total, ordered `score DESC, group_key`.
     pub async fn list_visible_suggestions(
         &self,
         user_id: i64,
@@ -437,7 +429,7 @@ impl Db {
     }
 
     /// All stored member book ids of one suggestion (accept defaults to
-    /// this order: `title_sort, id`, same as the member rows).
+    /// this order: `title_sort, id`).
     pub async fn suggestion_member_ids(
         &self,
         suggestion_id: i64,
@@ -453,9 +445,8 @@ impl Db {
         .map_err(db_err)
     }
 
-    /// Tombstone a suggestion: `pending` → `dismissed`. The row stays so
-    /// a later generation never resurrects it (see the migration).
-    /// Callers check visibility first; this method is unguarded.
+    /// Tombstone a suggestion: `pending` → `dismissed`. The row
+    /// stays so a later generation never resurrects it. Unguarded.
     pub async fn dismiss_suggestion(&self, suggestion_id: i64) -> Result<bool, StorageError> {
         let r = sqlx::query(
             "UPDATE merge_suggestions SET state = 'dismissed', updated_at = datetime('now')

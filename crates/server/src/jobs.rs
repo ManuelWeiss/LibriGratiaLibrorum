@@ -1,33 +1,17 @@
 //! Job visibility + cancel (`/api/v1/admin/jobs`, paths kept).
 //!
-//! Plan section 7 ("admin, or initiator for own jobs"): admins see
-//! every job, non-admins only the ones they enqueued over HTTP
-//! (`JobRow.initiator_user_id`, migration 0008). NULL-initiator jobs
-//! (CLI/system/watcher, no initiator) are admin-visible only — the
-//! stricter default. A foreign or NULL-initiator job for a non-admin
-//! is the identical 404 `not_found` (invisible == nonexistent, never
-//! 403); logged-out is the identical 401.
+//! Admins see every job; non-admins see only jobs they enqueued over
+//! HTTP. NULL-initiator jobs (CLI/system/watcher) are admin-visible
+//! only. A foreign or NULL-initiator job for a non-admin is the
+//! identical 404 `not_found` (invisible == nonexistent, never 403);
+//! logged-out is the identical 401. List/get need `read`, cancel needs
+//! `write`. Paths keep the `admin` prefix even though the routes are
+//! not admin-only.
 //!
-//! Bearer scope: list/get need `read` (via `authenticated_user`),
-//! cancel needs `write` (via `authenticated_writer`, the writer
-//! pattern used elsewhere).
-//!
-//! Paths stay `/api/v1/admin/jobs*` to avoid contract churn (the
-//! frontend client and contract map keep working); handler names and
-//! the OpenAPI tag no longer say "admin" because the routes are not
-//! admin-only anymore.
-//!
-//! Cancel is idempotent by design: it always answers 200 with the
-//! job's *current* state, even when the job already finished (or is
-//! `running`, which storage does not transition). An error would force
-//! clients to retry a harmless no-op and would distinguish "just
-//! cancelled" from "already finished" for no benefit; the current state
-//! is the only information the caller needs.
-//!
-//! State strings are the storage layer's (`crates/storage/src/job_queue.rs`):
-//! `queued`, `running`, `done`, `dead`, `cancelled`. There is no
-//! `leased` state (a claimed job is `running` with a `lease_until`)
-//! and storage never writes `failed` (it writes `dead`).
+//! Cancel is idempotent: always 200 with the job's *current* state,
+//! even when finished (or `running`, which storage never transitions).
+//! States are `queued`, `running`, `done`, `dead`, `cancelled` (no
+//! `leased`; claimed jobs are `running` with `lease_until`).
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -43,13 +27,9 @@ use crate::state::AppState;
 /// List page size: the newest 100 jobs.
 const JOB_LIST_LIMIT: i64 = 100;
 
-/// Parse the payload summary exposed as `JobDto::summary`: the
-/// collection name for scan jobs, a human-readable move summary for
-/// `move_files` jobs (mode, destination, book count — the per-file
-/// outcome of a failed move lands in the job's `error`, visible in
-/// the same DTO), `None` for everything else (missing, undecodable,
-/// or non-string payload). Deliberately never falls back
-/// to the raw `payload_json` (see `dto_jobs` module docs).
+/// Payload summary for `JobDto::summary` (collection name for scans,
+/// mode/destination/count for moves). Never falls back to the raw
+/// `payload_json` (see `dto_jobs`).
 fn job_summary(kind: &str, payload_json: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
     match kind {
@@ -89,14 +69,12 @@ fn job_dto(row: &lgl_storage::JobRow) -> JobDto {
     }
 }
 
-/// A non-numeric id can never name a job: the identical 404 (the
-/// `download.rs` `file_id` precedent), never a distinct 400.
+/// A non-numeric id is the identical 404, never a distinct 400.
 fn parse_job_id(raw: &str) -> Result<i64, Response> {
     raw.parse::<i64>().map_err(|_| not_found_response())
 }
 
-/// Whether `ctx` may see this row: admins see all (including
-/// NULL-initiator); non-admins only rows they initiated.
+/// Whether `ctx` may see this row (admins: all; non-admins: own only).
 fn visible_to(ctx: &lgl_auth::AuthnContext, row: &lgl_storage::JobRow) -> bool {
     ctx.is_admin() || row.initiator_user_id == Some(ctx.user_id)
 }
@@ -116,8 +94,7 @@ async fn get_job_or_404(
     }
 }
 
-/// The row visible to `ctx`, or the identical 404 for a nonexistent,
-/// foreign, or NULL-initiator (non-admin) job.
+/// The row visible to `ctx`, or the identical 404 (nonexistent/foreign).
 async fn get_visible_job(
     db: &lgl_storage::Db,
     ctx: &lgl_auth::AuthnContext,
@@ -159,11 +136,8 @@ pub(crate) async fn list_jobs(State(state): State<AppState>, headers: HeaderMap)
             return internal_error();
         }
     };
-    // Newest-first is enforced in SQL (`ORDER BY id DESC` in
-    // `list_jobs_newest`); the truncate is only a belt-and-braces cap
-    // in case the storage limit is ever raised, not the paging
-    // mechanism (paging a priority-ordered window and re-sorting it
-    // here would drop the newest jobs once >100 exist).
+    // Newest-first is enforced in SQL; the truncate is a belt-and-braces
+    // cap only, never a re-sort (re-sorting would drop the newest jobs).
     rows.truncate(JOB_LIST_LIMIT as usize);
     let items: Vec<JobDto> = rows.iter().map(job_dto).collect();
     Json(items).into_response()
@@ -229,8 +203,7 @@ pub(crate) async fn cancel_job(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    // Pre-read so an unknown/invisible id is the identical 404 (not a
-    // 200 no-op, and never a state change for a foreign job).
+    // Pre-read: an invisible id is the identical 404, never a 200 no-op.
     if let Err(resp) = get_visible_job(db, &ctx, id, "cancel job lookup failed").await {
         return resp;
     }
@@ -238,8 +211,7 @@ pub(crate) async fn cancel_job(
         tracing::warn!(error = %e, "cancel job failed");
         return internal_error();
     }
-    // Re-read for the current state (queued becomes cancelled; anything
-    // else is returned unchanged) — always 200, see module docs.
+    // Re-read for the current state; always 200.
     match get_visible_job(db, &ctx, id, "cancel job re-read failed").await {
         Ok(row) => Json(job_dto(&row)).into_response(),
         Err(resp) => resp,

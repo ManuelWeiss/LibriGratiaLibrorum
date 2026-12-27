@@ -1,4 +1,4 @@
-//! Full-text extraction (Phase A): EPUB spine text + deterministic chunking.
+//! Full-text extraction: EPUB spine text + deterministic chunking.
 //!
 //! Format-neutral types (`ExtractedSection`, `TextChunk`) and the chunker
 //! live here so both the scanner hook and the `libris index` backfill share

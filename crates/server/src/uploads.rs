@@ -1,19 +1,14 @@
-//! Managed uploads (`POST /api/v1/uploads`, plan §12 item 5 /
-//! §11 quarantine flow).
+//! Managed uploads (`POST /api/v1/uploads`).
 //!
-//! Zero-trust pipeline: writer-only auth → destination is a
-//! managed collection the caller writes to (invisible/nonexistent
-//! is the identical 404; visible-but-not-writable is 400) →
-//! stream the single multipart file into
-//! `<data_dir>/quarantine/<uuid>.bin` (`O_EXCL`, fsync, size cap
-//! enforced while streaming) → sniff + parse under scanner
-//! `ParseLimits` → hash dedupe → no-clobber copy into the
-//! destination → re-hash verify → DB transaction. The client
-//! filename is used only as a sanitized display stem; the
-//! on-disk name is server-chosen (`<stem>.<sniffed-ext>`).
-//! Rejected uploads are never indexed (quarantine deleted, reason
-//! logged for the admin). PDF is not accepted (no PDF handler);
-//! DRM is rejected (400), not stubbed like a scan find.
+//! Zero-trust pipeline: writer-only auth → destination is a managed
+//! collection the caller writes to (invisible/nonexistent identical
+//! 404; visible-but-not-writable 400) → stream the single multipart
+//! file to quarantine (`O_EXCL`, fsync, size cap while streaming) →
+//! sniff + parse under `ParseLimits` → hash dedupe → no-clobber copy
+//! into the destination → re-hash verify → DB transaction. The client
+//! filename is only a sanitized display stem; the on-disk name is
+//! server-chosen. Rejected uploads are never indexed (quarantine
+//! deleted). PDF is not accepted (no PDF handler); DRM is 400.
 
 use axum::Json;
 use axum::extract::State;
@@ -72,9 +67,7 @@ pub(crate) async fn upload_book(
         }
     };
     let max_bytes = state.max_upload_bytes;
-    // Collect the single file part while streaming it to
-    // quarantine. Text fields are ignored; a second file part
-    // rejects the request (single-file contract).
+    // Collect the single file part (a second file part rejects).
     let quarantine_dir = match crate::upload_validate::ensure_quarantine_dir(&state.data_dir) {
         Ok(d) => d,
         Err(e) => {
@@ -126,11 +119,8 @@ pub(crate) async fn upload_book(
             );
         }
         client_filename = field.file_name().map(str::to_string);
-        // Stream this one file part to quarantine. `chunk()` is
-        // the axum streaming API (never `bytes()`, which would
-        // buffer the whole file); our cap is enforced
-        // incrementally so a 500 MiB+ file aborts at the cap
-        // without unbounded memory.
+        // Stream via `chunk()` (never `bytes()`, which would buffer the
+        // whole file); the cap aborts incrementally, bounding memory.
         let mut total: u64 = 0;
         loop {
             let chunk = match field.chunk().await {
@@ -156,8 +146,6 @@ pub(crate) async fn upload_book(
             }
             {
                 use std::io::Write as _;
-                // Write via a small adapter: `File` implements
-                // `Write` directly.
                 if let Err(e) = qfile.write_all(&chunk) {
                     cleanup(&qpath);
                     tracing::warn!(error = %e, "upload quarantine write failed");
@@ -166,7 +154,7 @@ pub(crate) async fn upload_book(
             }
         }
         size = total;
-        // Flush + fsync before validation (quarantine durability).
+        // Flush + fsync before validation.
         {
             use std::io::Write as _;
             if let Err(e) = qfile.flush() {
@@ -228,9 +216,8 @@ pub(crate) async fn upload_book(
             return internal_error();
         }
     };
-    // Hash is computed inside validate; re-hash is not needed
-    // (the quarantine bytes are the source of truth, the dest
-    // re-hash happens in `import_validated` after the copy).
+    // No re-hash needed here (quarantine bytes are the source of
+    // truth; the dest re-hash happens in `import_validated`).
     let stem =
         crate::upload_validate::sanitize_stem(client_filename.as_deref(), &validated.content_hash);
     let actor = crate::upload_import::ImportActor {

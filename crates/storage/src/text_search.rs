@@ -1,26 +1,23 @@
-//! Text search orchestration (Phase B): FTS/vector candidates are
-//! produced by [`crate::Db`] in `vectors`, then fused here (RRF) and
-//! assembled into hits. See `vectors` for the sqlite-vec spike background
-//! and the measured brute-force cost.
+//! Text search orchestration: FTS/vector candidates are produced by
+//! [`crate::Db`] in `vectors`, then fused here (RRF) and assembled
+//! into hits.
 
 use crate::Db;
 use crate::db_err;
 use crate::{StorageError, TextSearchHit, TextSearchMode};
 use std::collections::HashMap;
 
-/// Reciprocal Rank Fusion constant (brief: k = 60).
+/// Reciprocal Rank Fusion constant (k = 60).
 pub const RRF_K: f64 = 60.0;
 
-/// Per-source shortlist size for hybrid fusion (brief: top-40).
+/// Per-source shortlist size for hybrid fusion (top-40).
 pub const RRF_TOP: usize = 40;
 
 impl Db {
     /// Metadata + snippet rows for an arbitrary chunk id set (authz
-    /// re-checked in SQL even though the ids were already filtered when
-    /// produced — defense in depth). `snippet` is the FTS5 snippet for
-    /// chunks that matched FTS (the `<b>` highlight, Phase A contract)
-    /// when `fts_query` is `Some` and the chunk matched it; otherwise a
-    /// plain 240-char content excerpt with NO markup. Both are pure data.
+    /// re-checked in SQL — defense in depth). `snippet` is the FTS5
+    /// snippet for chunks that matched FTS when `fts_query` is `Some`;
+    /// otherwise a plain 240-char content excerpt with NO markup.
     async fn text_hits_for_ids(
         &self,
         collection_ids: &[i64],

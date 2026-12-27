@@ -1,7 +1,6 @@
-//! S3 collection registration (ADR-0004 D3, Slice 1): schema,
-//! validation, duplicate handling, and visibility. Zero S3 I/O by
-//! design: every test here is a DB round-trip; no bucket is ever
-//! contacted.
+//! S3 collection registration: schema, validation, duplicate
+//! handling, and visibility. Zero S3 I/O by design: every test here
+//! is a DB round-trip; no bucket is contacted.
 
 use crate::storage_tests::test_db;
 use crate::{Db, StorageError, validate_s3_bucket, validate_s3_prefix};

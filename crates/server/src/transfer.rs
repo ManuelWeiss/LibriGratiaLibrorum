@@ -1,40 +1,18 @@
-//! Reference transfer (plan §2.2): plan resolution + job execution.
-//!
-//! One module with the HTTP handler (`book_move.rs`): the `transfer`
-//! mode is shared by the request-time validation (all-or-nothing,
-//! 404/422 matrix answered before anything is enqueued) and the
-//! queued `move_files` job (the initiator's access re-checked, the
-//! destination re-verified, then one transaction commits — verify-
-//! then-commit, so a failure leaves every book in its source). No
-//! bytes are copied: each present file must verifiably exist under
-//! the destination root (overlapping/nested roots), proven with
-//! `SecureCollectionFs` + a full `blake3` hash match against the
-//! stored `content_hash`.
-//!
-//! Resurrection: after the transfer the bytes still sit under the
-//! source root, where a plain rescan would re-add them as new books
-//! (the scan finds no source-collection row, and its duplicate join
-//! is collection-scoped). The moved row (or the surviving destination
-//! alias) carries a `transferred_from_json` marker entry for the
-//! source, and the scanner skips an exactly matching candidate
-//! (path + full hash) — see `scanner/src/scan.rs`. That marker is
-//! the mechanism; generation rules only gate missing-marking.
+//! Reference transfer: plan resolution + job execution (verify-then-commit; no bytes copied).
+//! Each present file must verifiably exist under dest (hash match); `transferred_from` marker suppresses rescan resurrection.
 
 use lgl_storage::{BookFileRow, BookRow, CollectionRow, Db, FileJoin, FileMove, StorageError};
 
 use crate::state::WriteFactory;
 
-/// Everything the two entry points (request and job) share: the
-/// plan a whole-book transfer must apply.
+/// Plan shared by request + job entries.
 #[derive(Debug, Default)]
 pub(crate) struct TransferPlan {
     pub moves: Vec<FileMove>,
     pub joins: Vec<FileJoin>,
 }
 
-/// Why a transfer cannot be planned. HTTP maps every failure to the
-/// generic 422 `not_editable` (no oracle: the reason never reaches
-/// the caller); the job reuses the message verbatim.
+/// Plan failure; HTTP maps to generic 422 `not_editable` (no oracle).
 #[derive(Debug)]
 pub(crate) enum TransferReject {
     NotMovable(String),
@@ -48,26 +26,13 @@ impl From<StorageError> for TransferReject {
     }
 }
 
-/// One listed book loaded for planning: the row plus every file row
-/// (any status; only `present` files ever move).
+/// One listed book (row + all file rows; only `present` ever move).
 pub(crate) struct LoadedBook {
     pub book: BookRow,
     pub files: Vec<BookFileRow>,
 }
 
-/// Destination-relative path of one file under a source collection
-/// whose bytes must be verifiable under the destination root. Pure
-/// path math: absolute path = source root + raw, dest-relative =
-/// strip the destination root prefix. `None` when the file is not
-/// under the destination root (reference transfer is not applicable
-/// — use copy, a later slice — never fabricate a path).
-///
-/// When at least one side is s3 (Slice 5) there is no root overlap
-/// to strip (the collections live in different worlds): the
-/// same-relative-path layout applies — exactly `physical`'s
-/// placement rule — and the "(un)verifiable" question moves to
-/// [`verify_present_under_dest`]'s s3 arm (the object at
-/// `<prefix>/<norm>`).
+/// Dest-relative path for a file verifiable under dest; s3 side uses same-relative-path layout. `None` when not under dest.
 fn dest_rel_path(
     src: &CollectionRow,
     dst: &CollectionRow,
@@ -75,8 +40,7 @@ fn dest_rel_path(
 ) -> Option<(String, String)> {
     use unicode_normalization::UnicodeNormalization as _;
     let (Some(src_root), Some(dst_root)) = (src.root_path.as_ref(), dst.root_path.as_ref()) else {
-        // At least one side is s3: same relative path under the
-        // destination (the physical-copy layout).
+        // s3 side: same relative path.
         let raw = file.rel_path_raw.clone();
         lgl_collfs::check_components(&raw).ok()?;
         let norm: String = file.rel_path_norm.clone();
@@ -100,9 +64,7 @@ fn dest_rel_path(
     Some((raw, norm))
 }
 
-/// Why a destination verification failed. Every variant is a refusal
-/// (not a retry): the bytes verification gates on (root, size, full
-/// hash) either match or they do not — retries cannot change them.
+/// Destination-verification failure (all refusals, not retries).
 #[derive(Debug)]
 pub(crate) enum VerifyError {
     NotThere,
@@ -110,11 +72,7 @@ pub(crate) enum VerifyError {
     Io(String),
 }
 
-/// Verify one destination path: exists (regular file only), same size,
-/// same full content hash. Returns the computed hash (the ground
-/// truth for dedup, even when the stored row has none yet).
-/// The s3 arm applies the same checks through the object store
-/// (`stat` + whole-object hash at `<prefix>/<norm>`).
+/// Verify one dest path (regular + size + full hash); s3 arm via store (`<prefix>/<norm>`).
 async fn verify_present_under_dest(
     dst: &CollectionRow,
     raw: &str,
@@ -188,10 +146,7 @@ async fn verify_present_under_dest(
     Ok(computed)
 }
 
-/// Pre-existing destination rows at the alias path (shared by the
-/// transfer and physical/copy planners): one row must own the
-/// (raw, norm) pair; either side occupied without the other (or by
-/// two different rows) is a collision.
+/// Pre-existing dest rows at alias path; one row must own (raw, norm) or it is a collision.
 pub(crate) async fn dest_alias(
     db: &Db,
     dest_collection_id: i64,
@@ -213,9 +168,7 @@ pub(crate) async fn dest_alias(
     Ok(row)
 }
 
-/// Do the bytes verified at the destination path agree with an
-/// alias row? A legacy row without a stored hash adopts the
-/// verified hash (mirror scan refresh).
+/// Verified bytes vs alias row; legacy row without hash adopts verified hash.
 pub(crate) fn alias_holds_bytes(alias: &BookFileRow, verified_hash: &str) -> bool {
     match &alias.content_hash {
         Some(h) => h == verified_hash,
@@ -223,12 +176,7 @@ pub(crate) fn alias_holds_bytes(alias: &BookFileRow, verified_hash: &str) -> boo
     }
 }
 
-/// The destination book a moved/copied file joins: the first
-/// non-hidden destination book already tracking identical bytes
-/// (exact-hash dedup, mirror of the scanner's duplicate-join), else
-/// the source book itself. Hidden books never win (they are not
-/// user-visible); the source book is excluded from the candidate
-/// list by identity, not by id equality across collections.
+/// Dest book to join: first non-hidden book tracking identical bytes, else source book.
 pub(crate) async fn hash_target_book(
     db: &Db,
     dest_collection_id: i64,
@@ -258,12 +206,7 @@ pub(crate) async fn hash_target_book(
     }
 }
 
-/// Resolve every listed book into a transfer plan (single pass over
-/// the present files; destination dedup mirrors the scanner's exact-
-/// hash duplicate-join: a transferred file joins an existing
-/// destination book on exact content-hash match instead of creating
-/// duplicate-bytes books). Missing files never move (split
-/// precedent). Files already in the destination stay put.
+/// Resolve listed books into a plan; missing/already-dest files stay.
 pub(crate) async fn plan_transfer(
     db: &Db,
     dest: &CollectionRow,
@@ -271,10 +214,7 @@ pub(crate) async fn plan_transfer(
     factory: &WriteFactory,
 ) -> Result<TransferPlan, TransferReject> {
     let mut plan = TransferPlan::default();
-    // Destination rel paths already claimed by an earlier planned
-    // move: `(file_id, verified_hash)` of that move. Two source rows
-    // of identical bytes aliasing onto one destination path join the
-    // first move's row instead of colliding with it.
+    // Batch-mate paths claimed earlier: identical bytes join the first row.
     let mut planned: std::collections::HashMap<String, (i64, String)> = Default::default();
     for loaded in books {
         let book_id = loaded.book.id;
@@ -303,8 +243,6 @@ pub(crate) async fn plan_transfer(
                     "file is not verifiably under the destination root".to_string(),
                 ),
             })?;
-            // Batch-mate alias: an earlier planned move claims this
-            // destination path with the same bytes — join its row.
             if let Some((first_file, first_hash)) = planned.get(&dest_raw) {
                 if *first_hash != verified_hash {
                     return Err(TransferReject::NotMovable(
@@ -321,8 +259,6 @@ pub(crate) async fn plan_transfer(
                 });
                 continue;
             }
-            // Pre-existing destination rows at the alias path (the
-            // dest collection already scanned this file).
             if let Some(alias) = dest_alias(db, dest.id, &dest_raw, &dest_norm).await? {
                 if alias.status != "present" {
                     return Err(TransferReject::NotMovable(
@@ -334,8 +270,6 @@ pub(crate) async fn plan_transfer(
                         "destination path holds different bytes".to_string(),
                     ));
                 }
-                // The bytes already have one row in the destination:
-                // collapse the source row into it (same-book or join).
                 plan.joins.push(FileJoin {
                     file_id: file.id,
                     survivor_file_id: alias.id,
@@ -346,9 +280,6 @@ pub(crate) async fn plan_transfer(
                 });
                 continue;
             }
-            // No alias at this path: re-home the row, joining an
-            // existing destination book on exact-hash match when the
-            // dest collection already tracks the same bytes.
             let target_book_id = hash_target_book(db, dest.id, &verified_hash, book_id).await?;
             planned.insert(dest_raw.clone(), (file.id, verified_hash.clone()));
             plan.moves.push(FileMove {
@@ -362,8 +293,6 @@ pub(crate) async fn plan_transfer(
                 dest_raw,
                 dest_norm,
                 verified_hash: verified_hash.clone(),
-                // The verified hash is ground truth for the entry (a
-                // null stored hash adopts it via the move's COALESCE).
                 entry_collection_id: file.collection_id,
                 entry_raw: file.rel_path_raw.clone(),
                 entry_norm: file.rel_path_norm.clone(),
@@ -374,11 +303,7 @@ pub(crate) async fn plan_transfer(
     Ok(plan)
 }
 
-/// Commit a resolved plan in one transaction, emitting one
-/// `file.moved` outbox event per re-homed file (the moved rows are
-/// the facts: collection + path changed under the same file id; the
-/// filter hides `from`/`to` from SSE). Join deletes carry no event
-/// (their row vanishes; the surviving row speaks for the bytes).
+/// Commit a plan in one transaction (`file.moved` per re-homed file; joins emit none).
 pub(crate) async fn apply_plan(db: &Db, plan: &TransferPlan) -> Result<(), StorageError> {
     let mut tx = db.transaction().await?;
     tx.transfer_books(&plan.moves, &plan.joins).await?;
@@ -395,13 +320,7 @@ pub(crate) async fn apply_plan(db: &Db, plan: &TransferPlan) -> Result<(), Stora
     tx.commit().await
 }
 
-/// Everything the two `move_files` job runners share: payload
-/// shape, destination resolution, and the initiator's re-checked
-/// access (plan §5.2: permissions re-evaluated at execution — a
-/// grant revoked since enqueue fails the job with zero writes) plus
-/// the loaded books. `allowed_modes` is the admission list each
-/// runner keeps (transfer: `["transfer"]`; physical/copy:
-/// `["physical", "copy"]`).
+/// Shared `move_files` job context: payload, dest, initiator re-checked access (revoked → zero-write fail).
 pub(crate) struct MoveJobContext {
     pub mode: String,
     pub dest: CollectionRow,
@@ -469,8 +388,7 @@ pub(crate) async fn load_move_job_context(
             "initiator lost write on the destination".to_string(),
         ));
     }
-    // Visibility first (the 404 equivalent), then source-read on
-    // every present file, mirroring the request-time matrix.
+    // Visibility first, then source-read per present file.
     let mut loaded: Vec<LoadedBook> = Vec::with_capacity(book_uuids.len());
     for uuid in &book_uuids {
         let visible = db
@@ -508,13 +426,7 @@ pub(crate) async fn load_move_job_context(
     })
 }
 
-/// Queued `move_files` job execution (verify-then-commit): the
-/// initiator's access is re-checked (plan §5.2: permissions
-/// re-checked at execution — a grant revoked since enqueue fails the
-/// job with zero writes), the plan is re-resolved against current
-/// state, and one transaction commits. A job that already landed
-/// (crash between commit and completion) re-resolves against the new
-/// state and completes as a no-op.
+/// `move_files` job (verify-then-commit): initiator re-checked, plan re-resolved, one commit.
 pub(crate) async fn run_transfer_job(
     db: &Db,
     payload_json: &str,

@@ -49,11 +49,8 @@ pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) ->
     };
     let user_id = ctx.user_id;
     let is_admin = ctx.is_admin();
-    // Cap live SSE streams before any DB work (head lookup included):
-    // each held stream is one task polling the DB every 250 ms. The
-    // reservation moves into the producer task and releases on every
-    // exit path (see `SseGuard`); an over-cap request is refused
-    // without incrementing either counter.
+    // Cap live SSE streams before any DB work (the reservation moves
+    // into the producer task and releases on every exit path).
     let Some(stream_guard) = state.sse_try_acquire(user_id) else {
         return sse_capacity_response();
     };
@@ -64,8 +61,7 @@ pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) ->
             return internal_error();
         }
     };
-    // Cheap `Last-Event-ID` honoring: replay small backlogs, otherwise
-    // resync from the head and let the client refetch state via REST.
+    // Replay small backlogs; a stale `Last-Event-ID` resyncs from the head.
     let cursor = match parse_last_event_id(&headers) {
         Some(id) if max_id - id <= EVENTS_MAX_BACKLOG => id,
         _ => max_id,
@@ -73,9 +69,7 @@ pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) ->
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::convert::Infallible>>(32);
     tokio::spawn(async move {
-        // Held for the task's whole lifetime: disconnects, lifetime
-        // expiry, the disabled-user break, and send failures all drop
-        // it here and release this stream's slot.
+        // The guard releases this stream's slot on every exit path.
         let _stream_guard = stream_guard;
         let mut cursor = cursor;
         let started = Instant::now();
@@ -87,8 +81,7 @@ pub async fn events_stream(State(state): State<AppState>, headers: HeaderMap) ->
             if started.elapsed() > Duration::from_secs(EVENTS_MAX_LIFETIME_SECS) {
                 break;
             }
-            // Re-check account state on every poll so disable/delete
-            // closes live streams (auth was checked at connect).
+            // Re-check account state per poll (disable/delete closes live streams).
             match db.get_user(user_id).await {
                 Ok(u) if u.disabled => break,
                 Ok(_) => {}

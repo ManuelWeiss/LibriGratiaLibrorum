@@ -1,7 +1,7 @@
-//! `collection-add --backend s3` (Slice 6): the CLI create path
-//! mirrors the HTTP s3 rules (Slice 1 validators, no S3 I/O, the
-//! storage conflict on duplicate `(bucket, prefix)`), and the
-//! listing label still reads `s3://bucket/prefix`.
+//! `collection-add --backend s3`: the CLI create path mirrors the
+//! HTTP s3 rules (no S3 I/O, the storage conflict on duplicate
+//! `(bucket, prefix)`), and the listing label still reads
+//! `s3://bucket/prefix`.
 
 use crate::cli_test_support::test_db;
 use crate::commands::{collection_add_s3, collection_location, local_collection_layout, run};

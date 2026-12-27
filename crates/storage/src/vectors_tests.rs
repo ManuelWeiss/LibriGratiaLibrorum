@@ -1,8 +1,7 @@
-//! Semantic vector storage tests (Phase B): BLOB round-trip, cosine
-//! ranking, RRF fusion, cascade, FTS safety, collection authz, and
+//! Semantic vector storage tests: BLOB round-trip, cosine ranking,
+//! RRF fusion, cascade, FTS safety, collection authz, and
 //! embedding-identity invalidation. The DB layer has no provider dep:
-//! vectors arrive as plain `Vec<f32>`; the mock-provider end-to-end path
-//! is covered in `crates/embed` + the scanner/server suites.
+//! vectors arrive as plain `Vec<f32>`.
 
 use crate::TextChunk;
 use crate::storage_tests::test_db;
@@ -84,7 +83,7 @@ async fn vectors_round_trip_and_has_vectors() {
         st.embedding_identity.as_deref(),
         Some("mock/hashing:4:lgl-embed/0.1.0")
     );
-    // Text-only index leaves identity NULL (Phase A shape preserved).
+    // Text-only index leaves identity NULL.
     db.index_file_chunks(f.id, "fp2", &[chunk("No vectors here.", 0)])
         .await
         .unwrap();
@@ -137,7 +136,7 @@ async fn semantic_returns_nearest_chunk_by_cosine() {
     assert_eq!(hits[0].snippet.as_str(), "Cat content here.");
     assert_eq!(hits[1].chunk_id, 2);
     assert_eq!(hits[2].chunk_id, 3);
-    // Empty collection list matches nothing (Phase A fail-closed rule).
+    // Empty collection list matches nothing.
     let (hits, total) = db
         .search_text_full(
             &[],

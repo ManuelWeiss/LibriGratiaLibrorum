@@ -1,5 +1,4 @@
-//!
-//! Session cookie + bearer-token authentication (`authenticated_user`).
+//! Session-cookie + bearer-token authentication (`authenticated_user`).
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
@@ -14,8 +13,6 @@ use crate::state::AppState;
 
 const SESSION_COOKIE: &str = "lgl_session";
 const SESSION_COOKIE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
-
-// ---- session cookie helpers ----
 
 pub(crate) fn session_secret(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(header::COOKIE)?.to_str().ok()?;
@@ -54,10 +51,9 @@ pub(crate) fn client_ip(connect: &ConnectInfo<SocketAddr>) -> String {
     connect.0.ip().to_string()
 }
 
-/// Which credential a request presented. An `Authorization` header, when
-/// present at all, is the request's credential: it is never silently
-/// downgraded to the cookie (precedence is bearer-over-cookie, fail
-/// closed on anything that is not a well-formed `Bearer <token>`).
+/// Which credential a request presented. A present `Authorization`
+/// header is the credential (bearer-over-cookie, fail-closed when
+/// malformed — never silently downgraded to the cookie).
 enum PresentedCredential {
     None,
     Malformed,
@@ -88,10 +84,8 @@ fn presented_credential(headers: &HeaderMap) -> PresentedCredential {
     }
 }
 
-/// Authenticate and load the database reference in one step for
-/// handlers whose first step is authentication followed immediately by
-/// the database check (same 401-then-503 order as calling the two
-/// helpers in sequence).
+/// Authenticate + load the database in one step (same 401-then-503
+/// order as calling the two helpers in sequence).
 pub(crate) async fn authenticated_db(
     state: &AppState,
     headers: &HeaderMap,
@@ -101,15 +95,13 @@ pub(crate) async fn authenticated_db(
     Ok((ctx, db))
 }
 
-/// The database reference or the uniform 503 (same shape for every
-/// handler: `db_unavailable()` when the server has no database).
+/// The database reference or the uniform 503 (`db_unavailable()`).
 pub(crate) fn db_ref(state: &AppState) -> Result<&lgl_storage::Db, Response> {
     state.db.as_ref().ok_or_else(db_unavailable)
 }
 
-/// Authenticate and require the `write` scope in one step for
-/// state-changing handlers (same 401 order as
-/// [`authenticated_user`] then [`require_write_scope`]).
+/// Authenticate + require the `write` scope for state-changing
+/// handlers (same 401 order as the two calls in sequence).
 pub(crate) async fn authenticated_writer(
     state: &AppState,
     headers: &HeaderMap,
@@ -119,9 +111,8 @@ pub(crate) async fn authenticated_writer(
     Ok(ctx)
 }
 
-/// Authenticate, extract + clamp `limit`/`offset`, and load the
-/// database reference for the paginated BookListQuery listings (same
-/// 401 → 400 → 503 order as the three steps in sequence).
+/// Authenticate + clamp `limit`/`offset` + load the database for
+/// paginated listings (same 401 → 400 → 503 order as in sequence).
 pub(crate) async fn authenticated_page(
     state: &AppState,
     headers: &HeaderMap,
@@ -136,9 +127,8 @@ pub(crate) async fn authenticated_page(
     Ok((ctx, db, page))
 }
 
-/// Authenticate, require the `write` scope, and load the database
-/// reference in one step for handlers with no request body between
-/// those checks (the handful of single-object write handlers).
+/// Authenticate + require `write` + load the database for handlers
+/// with no request body between those checks.
 pub(crate) async fn authenticated_writer_db(
     state: &AppState,
     headers: &HeaderMap,
@@ -149,14 +139,11 @@ pub(crate) async fn authenticated_writer_db(
 }
 
 /// Authenticate a protected route: session cookie **or**
-/// `Authorization: Bearer lgl_...` (verified by `lgl-auth`:
-/// prefix+hash at rest, expiry, immediate-revoke, throttled
-/// `last_used_at`). Bearer scope may only narrow the owner's rights:
-/// a token without the `read` scope is out of scope here and fails as
-/// the identical 401, as do invalid/expired/revoked tokens and
-/// disabled owners. Collection rights are re-checked in SQL per
-/// request, so revoking a grant or disabling a user takes effect on
-/// the very next request for tokens exactly as for sessions.
+/// `Authorization: Bearer` (verified by `lgl-auth`). Bearer scope may
+/// only narrow the owner's rights: no `read` scope fails as the
+/// identical 401, as do invalid/expired/revoked tokens and disabled
+/// owners. Collection rights are re-checked in SQL per request, so
+/// revoking a grant or disabling a user takes effect immediately.
 pub(crate) async fn authenticated_user(
     state: &AppState,
     headers: &HeaderMap,
@@ -174,7 +161,7 @@ pub(crate) async fn authenticated_user(
     match authz.authenticate(presented).await {
         Ok(ctx) => {
             let in_scope = match &ctx.token_scopes {
-                // Sessions and (non-HTTP) Basic auth carry full user rights.
+                // Sessions carry full user rights.
                 None => true,
                 Some(scopes) => scopes.iter().any(|s| s == "read"),
             };
@@ -184,9 +171,8 @@ pub(crate) async fn authenticated_user(
                 Err(unauthenticated())
             }
         }
-        // Disabled and invalid/expired/revoked credentials are
-        // indistinguishable over HTTP: no account-state enumeration.
-        // A token row with corrupt scopes (`InvalidInput`) is an
+        // Disabled/invalid/expired/revoked are indistinguishable
+        // (no account-state enumeration). Corrupt token scopes are an
         // invalid token, not a server error: fail closed as 401.
         Err(lgl_auth::AuthError::InvalidCredentials | lgl_auth::AuthError::Disabled) => {
             Err(unauthenticated())

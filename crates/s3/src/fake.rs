@@ -1,29 +1,17 @@
-//! In-memory [`crate::ObjectStore`] fake for hermetic tests
-//! (Slices 3–5: contract tests against the fake, never against a
-//! live bucket).
-//!
-//! Fidelity limits (documented so tests do not over-claim):
-//! - ETags and version ids are synthetic (`fake-etag-<id>`,
-//!   `v<id>` — monotonic per put) and never content-derived, so a
-//!   test cannot accidentally depend on MD5-shaped ETags;
-//! - versioned buckets keep every put's bytes under its version id
-//!   (pinned reads return old bytes; `delete` removes only the
-//!   current version, like a delete marker — history stays
-//!   readable); unversioned buckets keep no history, so a pinned
-//!   read there is `NotFound`;
-//! - `last_modified` is truncated to whole seconds (S3's real
-//!   precision, per ADR-0004);
-//! - listing is server-side snapshot under the lock, with only the
-//!   page-size/continuation mechanics simulated (no concurrent
-//!   mutation mid-list, no truncated-without-token oddity);
-//! - range semantics follow the trait contract exactly (end
-//!   clamping, unsatisfiable => `Permanent`).
+//! In-memory [`crate::ObjectStore`] fake for hermetic tests. Fidelity
+//! limits (so tests do not over-claim): ETags and version ids are
+//! synthetic (`fake-etag-<id>`, `v<id>`) and never content-derived;
+//! versioned buckets keep every put's bytes under its version id
+//! (`delete` removes only the current version, like a delete marker)
+//! while unversioned buckets keep no history; `last_modified` is
+//! whole seconds (S3 precision); listing is a snapshot under the
+//! lock with page-size/continuation simulated; range semantics
+//! follow the trait contract exactly (end clamping, unsatisfiable
+//! => `Permanent`).
 //!
 //! Fault injection: [`FakeObjectStore::inject_failure`] queues one
 //! error per named op (`"list"`, `"stat"`, `"get_range"`, `"put"`,
-//! `"delete"`); the next call of that op consumes and returns it,
-//! after which calls behave normally. That is enough to drive the
-//! error-mapping tests and Slice 3–5 failure paths without network.
+//! `"delete"`); the next call of that op consumes and returns it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -62,11 +50,10 @@ struct FakeState {
     history: HashMap<(String, String, String), Vec<u8>>,
     next_id: u64,
     page_size: usize,
-    /// Whether this fake's backend honors `If-None-Match: *`.
-    /// Default `false` (the fake steers both ways; tests set it
-    /// explicitly for the probe's `true` arm). When false, an
-    /// "if absent" put is an ordinary overwrite — exactly what a
-    /// header-ignoring backend does, which the probe detects.
+    /// Whether this fake honors `If-None-Match: *`. Default `false`:
+    /// when false, an "if absent" put is an ordinary overwrite,
+    /// exactly what a header-ignoring backend does (the probe then
+    /// reports `false`).
     conditional_put_supported: bool,
     failures: HashMap<&'static str, VecDeque<ObjectStoreError>>,
 }
@@ -93,9 +80,8 @@ impl FakeState {
     }
 }
 
-/// An in-memory object store. Clone shares the same state (cheap
-/// handles to one fake, like a client); interior mutability via a
-/// plain `Mutex` — locked only for short, non-awaiting sections.
+/// An in-memory object store. Clone shares the same state; interior
+/// mutability via a plain `Mutex`, locked only for short sections.
 #[derive(Debug, Clone, Default)]
 pub struct FakeObjectStore {
     state: Arc<Mutex<FakeState>>,
@@ -126,9 +112,7 @@ impl FakeObjectStore {
     }
 
     /// Enable versioning for a bucket: subsequent puts assign
-    /// version ids and stored objects keep the latest one (real S3
-    /// keeps history; the fake surfaces only the current version's
-    /// id, which is all the trait exposes).
+    /// version ids; the fake surfaces only the current version's id.
     pub fn enable_versioning(&self, bucket: &str) {
         self.state
             .lock()
@@ -150,12 +134,10 @@ impl FakeObjectStore {
             .push_back(err);
     }
 
-    /// Whether this fake honors `If-None-Match: *` (the
-    /// conditional-put capability the probe measures): `true`
-    /// rejects an existing key with `PreconditionFailed`, `false`
-    /// overwrites like a header-ignoring backend (the probe then
-    /// reports `false` and the write path falls back). Default:
-    /// `false` — tests steer both ways explicitly.
+    /// Whether this fake honors `If-None-Match: *`: `true` rejects
+    /// an existing key with `PreconditionFailed`, `false` overwrites
+    /// like a header-ignoring backend (the probe then reports
+    /// `false`). Default: `false`.
     pub fn set_conditional_put_supported(&self, supported: bool) {
         self.state
             .lock()
@@ -163,7 +145,7 @@ impl FakeObjectStore {
             .conditional_put_supported = supported;
     }
 
-    /// Current conditional-put flag (probe curling in tests).
+    /// Current conditional-put flag.
     pub fn conditional_put_supported(&self) -> bool {
         self.state
             .lock()
@@ -182,10 +164,8 @@ fn meta_of(key: &str, obj: &StoredObject) -> ObjectMeta {
     }
 }
 
-/// Resolve a [`ByteRange`] to a half-open byte slice of `data`,
-/// following the trait contract: end clamped, unsatisfiable range
-/// (start at/past EOF, `Last { suffix: 0 }`, empty object on a
-/// non-`Whole` range) => `Permanent`.
+/// Resolve a [`ByteRange`] to a half-open byte slice of `data`: end
+/// clamped, unsatisfiable range => `Permanent`.
 fn slice_for_range(data: &[u8], range: ByteRange) -> Result<(usize, usize), ObjectStoreError> {
     let len = data.len() as u64;
     let permanent = || ObjectStoreError::Permanent("invalid range".to_string());
@@ -243,8 +223,8 @@ impl ObjectStore for FakeObjectStore {
             return Err(err);
         }
         state.bucket_or_err(bucket)?;
-        // Every key in this bucket with the raw string prefix,
-        // S3 order (lexicographic), then all pages.
+        // Every key in this bucket with the raw string prefix, S3
+        // order (lexicographic), then all pages.
         let mut keys: Vec<&String> = state
             .objects
             .keys()
@@ -305,9 +285,6 @@ impl ObjectStore for FakeObjectStore {
             return Err(err);
         }
         state.bucket_or_err(bucket)?;
-        // Pinned read: serve the bytes recorded under that version id.
-        // An unknown version (or any pin on an unversioned bucket,
-        // which keeps no history) is NotFound.
         let data: Vec<u8> = match version_id {
             Some(v) => state
                 .history
@@ -370,10 +347,9 @@ impl ObjectStore for FakeObjectStore {
         drop(state);
         // Deterministic STUB, never a real signature: the same
         // observable shape the SDK signer produces (endpoint /
-        // bucket / key / expiry / version / response headers in
-        // the URL), so contract tests assert the 302 branch
-        // without credentials or network. Signing — real or fake —
-        // never checks existence, so this signs any bucket/key.
+        // bucket / key / expiry / version / response headers), so
+        // contract tests assert the 302 branch without credentials
+        // or network. Signing never checks existence.
         let mut url = format!(
             "https://fake-s3.test/{bucket}/{key}?X-Amz-Expires={}&X-Amz-Signature=fake-signature",
             ttl.as_secs()
@@ -398,8 +374,7 @@ impl ObjectStore for FakeObjectStore {
 }
 
 /// Percent-encode one query value: alphanumerics and `-_.` pass
-/// through, everything else becomes `%XX` uppercase hex (same
-/// conservative set the SigV4 signer uses for query values).
+/// through, everything else becomes `%XX` uppercase hex.
 fn percent_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
@@ -413,10 +388,9 @@ fn percent_encode(value: &str) -> String {
 }
 
 impl FakeObjectStore {
-    /// Shared `put` / `put_if_absent` body: collect the stream,
-    /// then (under one lock) check the bucket, the conditional
-    /// gate, and store — so a `put_if_absent` check-and-store is
-    /// atomic, like S3's.
+    /// Shared `put` / `put_if_absent` body: collect the stream, then
+    /// check the bucket, the conditional gate, and store — so a
+    /// `put_if_absent` check-and-store is atomic, like S3's.
     async fn put_impl(
         &self,
         bucket: &str,

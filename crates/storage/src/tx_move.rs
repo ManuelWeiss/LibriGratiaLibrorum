@@ -1,15 +1,10 @@
-//! Reference transfer execution (plan §2.2): the two row operations
-//! that land a pre-resolved transfer plan inside one transaction.
-//!
-//! One module per responsibility (cf. `tx_lifecycle.rs` for merge and
-//! split): a `FileMove` re-homes a file (collection + book + paths,
-//! same row identity) and a `FileJoin` collapses a source row into an
-//! already-tracked destination row (source row deleted, history entry
-//! appended to the survivor). The server resolves the plan (path math,
-//! dest-row cases, dedup join targets, dest verification); this module
-//! only executes it, re-validating the file rows it touches the way
-//! [`Tx::split_book`] re-validates its partition — a file that changed
-//! since validation is a [`StorageError::InvalidInput`], never a
+//! Reference transfer execution: the row operations that land a
+//! pre-resolved transfer plan inside one transaction. A `FileMove`
+//! re-homes a file (collection + book + paths, same row identity);
+//! a `FileJoin` collapses a source row into an already-tracked
+//! destination row. The server resolves the plan; this module only
+//! executes it, re-validating the touched rows — a file that changed
+//! since validation is [`StorageError::InvalidInput`], never a
 //! silent overwrite.
 
 use crate::Tx;
@@ -17,17 +12,12 @@ use crate::db_err;
 use crate::{BookFileRow, FileCopy, FileJoin, FileMove, StorageError, transferred_from_with};
 
 impl<'c> Tx<'c> {
-    /// Execute a reference-transfer plan (plan §2.2) inside this
-    /// transaction. `moves` and `joins` must be disjoint in the file
-    /// ids they touch, and join survivors must be pre-existing
-    /// destination rows (the server only joins into rows that existed
-    /// before the batch).
-    ///
-    /// Fails closed with [`StorageError::InvalidInput`] when the
-    /// world moved under the plan: a file row that no longer exists,
-    /// is not `present`, no longer belongs to the expected (book,
-    /// collection, paths), or a destination alias appeared since
-    /// validation. UNIQUE constraints are a backstop, not the guard.
+    /// Execute a reference-transfer plan inside this transaction.
+    /// `moves` and `joins` must be disjoint in the file ids they
+    /// touch, and join survivors must be pre-existing destination
+    /// rows. Fails closed with [`StorageError::InvalidInput`] when
+    /// the world moved under the plan (missing / not `present` /
+    /// paths changed / destination alias appeared).
     pub async fn transfer_books(
         &mut self,
         moves: &[FileMove],
@@ -44,9 +34,7 @@ impl<'c> Tx<'c> {
 
     /// Insert every copied row inside this transaction, returning
     /// the new file ids in plan order. The source row is kept
-    /// untouched (a copy never mutates the original); only its
-    /// identity is re-validated, so a file that changed under the
-    /// plan fails closed instead of minting a duplicate.
+    /// untouched; only its identity is re-validated.
     pub async fn apply_copies(&mut self, copies: &[FileCopy]) -> Result<Vec<i64>, StorageError> {
         let mut ids = Vec::with_capacity(copies.len());
         for copy in copies {

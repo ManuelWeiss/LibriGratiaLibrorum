@@ -90,7 +90,7 @@ impl SecureCollectionFs for FallbackCollectionFs {
             // a FIFO for read would block. (Symlinks are handled above.)
             return Err(FsError::NotRegularFile);
         }
-        // Mirror the Linux backend (fuzz-leftovers S3): open O_RDONLY|
+        // Mirror the Linux backend: open O_RDONLY|
         // O_CLOEXEC|O_NONBLOCK so a FIFO swapped in after the pre-check
         // cannot block, then fstat the opened fd and reject anything that
         // is not a regular file. The pre-check alone is TOCTOU-vulnerable;

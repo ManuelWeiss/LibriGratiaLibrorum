@@ -20,7 +20,7 @@ pub enum Actor {
     /// A background job or maintenance task. Scoped per job kind (never a
     /// universal bypass); carries the initiating user where applicable.
     System { job_kind: Option<String> },
-    /// A plugin identity. Phase 5 only; no plugin runtime in MVP.
+    /// A plugin identity. No plugin runtime in MVP.
     Plugin { plugin_id: String },
 }
 

@@ -1,17 +1,10 @@
 //! Admin-only user management (`/api/v1/admin/users`).
 //!
-//! Every route requires an admin session/token on top of the usual
-//! authentication: logged-out is the identical 401, an authenticated
-//! non-admin is 403 `forbidden` (the caller already knows their own
-//! role from `/me`, so no oracle is added). Validation bounds mirror
-//! the CLI `user_add` exactly (username 1-64 chars, password 12-64
-//! chars, counted in chars like the CLI and login) and are enforced
-//! *before* any argon2 hashing, so oversized passwords never burn a
-//! verification. `display_name` is capped at 128 chars (chars, like the
-//! identifier-scheme precedent) so a multi-MB value cannot bloat the
-//! row or distort UI surfaces. Bootstrap stays CLI-only: there is no first-user
-//! logic over HTTP, and the role is chosen by the explicit `admin`
-//! flag (plus the self-disable guard below).
+//! Logged-out is the identical 401; an authenticated non-admin is 403
+//! `forbidden`. Bounds mirror CLI `user_add` (username 1-64 chars,
+//! password 12-64 chars, counted in chars) and are enforced *before*
+//! any argon2 hashing. `display_name` is capped at 128 chars. Bootstrap
+//! stays CLI-only (no first-user logic over HTTP; role via `admin`).
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -38,8 +31,7 @@ fn user_dto(row: &lgl_storage::UserRow) -> AdminUserDto {
 }
 
 fn session_dto(row: &lgl_storage::SessionRow) -> AdminSessionDto {
-    // Only the non-secret columns cross the wire (see `AdminSessionDto`):
-    // `row.id` (the credential hash) is intentionally not mapped.
+    // Only non-secret columns cross the wire (`row.id` is never mapped).
     AdminSessionDto {
         prefix: row.prefix.clone(),
         user_agent: row.user_agent.clone(),
@@ -56,29 +48,24 @@ pub(crate) fn require_admin(ctx: &lgl_auth::AuthnContext) -> Result<(), Response
     }
 }
 
-/// CLI `user_add` bound: username is 1-64 chars (chars, not bytes).
+/// Username bound: 1-64 chars (chars, not bytes).
 fn username_len_ok(username: &str) -> bool {
     matches!(username.chars().count(), 1..=64)
 }
 
-/// CLI + owner-F1 bound: password is 12-64 chars (chars, not bytes).
-/// Checked before hashing so a hostile oversized password costs
-/// nothing (same reasoning as the login path).
+/// Password bound: 12-64 chars (chars, not bytes). Checked before
+/// hashing so an oversized password costs nothing.
 fn password_len_ok(password: &str) -> bool {
     matches!(password.chars().count(), 12..=64)
 }
 
-/// Display-name bound: at most 128 chars (chars, not bytes), matching
-/// the identifier-scheme cap precedent. Omitted (`None`) is always ok.
+/// Display-name bound: at most 128 chars (chars, not bytes).
 fn display_name_len_ok(display_name: Option<&str>) -> bool {
     display_name.is_none_or(|name| name.chars().count() <= 128)
 }
 
-/// Session-prefix bound: the stored prefix is 12 hex chars
-/// (`SESSION_PREFIX_CHARS`), so anything non-empty up to 128 chars
-/// (chars, not bytes) is a well-formed lookup key; longer values are
-/// rejected before any DB work. It can only ever *narrow* which of the
-/// target user's own sessions are deleted, never widen it.
+/// Session-prefix bound: non-empty, up to 128 chars. It can only
+/// *narrow* which of the target's own sessions are deleted, never widen.
 fn prefix_len_ok(prefix: &str) -> bool {
     matches!(prefix.chars().count(), 1..=128)
 }
@@ -163,8 +150,7 @@ pub(crate) async fn create_admin_user(
         Ok(db) => db,
         Err(resp) => return resp,
     };
-    // Duplicate fast-path before the (deliberately costly) hash; the
-    // Conflict arm on the insert below still closes the race.
+    // Duplicate fast-path before the costly hash; the insert's Conflict arm closes the race.
     match db.get_user_by_name(&req.username).await {
         Ok(_) => {
             return problem(StatusCode::CONFLICT, "conflict", "username already exists");
@@ -243,8 +229,7 @@ pub(crate) async fn patch_admin_user(
             return internal_error();
         }
     };
-    // Compare by id (not by string) so the guard cannot be bypassed
-    // by any username spelling variant. Self-enable is a no-op 200.
+    // Compare by id, not by username spelling (self-enable is a no-op).
     if req.disabled && target.id == ctx.user_id {
         return problem(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -329,9 +314,7 @@ pub(crate) async fn reset_admin_user_password(
     }
 }
 
-/// Target-user lookup shared by the session routes: unknown username
-/// is the identical 404, storage failure is the generic 500 (same
-/// shapes as the patch/reset routes).
+/// Target-user lookup for the session routes (unknown = identical 404).
 async fn target_user(
     db: &lgl_storage::Db,
     username: &str,
@@ -427,10 +410,8 @@ pub(crate) async fn revoke_admin_user_session(
         Ok(row) => row,
         Err(resp) => return resp,
     };
-    // Reuse the existing storage surface: the target user's own
-    // sessions are listed, and only those whose prefix matches are
-    // deleted by their id hash. The hash is used server-side only
-    // and never leaves the handler. No match is still 204.
+    // Only the target's own sessions whose prefix matches are deleted
+    // (hash used server-side only). No match is still 204.
     let rows = match db.list_user_sessions(target.id).await {
         Ok(rows) => rows,
         Err(e) => {

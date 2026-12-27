@@ -11,12 +11,11 @@ pub fn check_json_blob(raw: &str, max_bytes: usize) -> Result<(), StorageError> 
     Ok(())
 }
 
-/// Provenance envelope for a merge survivor: append `loser_uuids` to the
-/// prior `merged_from` list (de-duplicated, prior order first, then the
-/// new losers in the order supplied). Other keys in the prior object
-/// (e.g. `split_from_uuid`) are preserved. A corrupt prior value is
-/// replaced — provenance must never block a merge that has already
-/// passed every authorization check.
+/// Provenance envelope for a merge survivor: append `loser_uuids` to
+/// the prior `merged_from` list (de-duplicated, prior order first).
+/// Other keys (e.g. `split_from_uuid`) are preserved. A corrupt
+/// prior value is replaced — provenance must never block a merge
+/// that already passed authorization.
 pub fn provenance_with_merged_from(existing: &str, loser_uuids: &[String]) -> String {
     let mut obj = match serde_json::from_str::<serde_json::Value>(existing) {
         Ok(serde_json::Value::Object(map)) => map,
@@ -45,11 +44,8 @@ pub fn provenance_with_merged_from(existing: &str, loser_uuids: &[String]) -> St
     serde_json::Value::Object(obj).to_string()
 }
 
-/// Provenance envelope for a merge loser: add `merged_into_uuid`
-/// (the survivor it was absorbed into), preserving any prior keys
-/// (including a prior `merged_from` list from when the loser itself
-/// was a survivor). A corrupt prior value is replaced, as in
-/// [`provenance_with_merged_from`].
+/// Provenance envelope for a merge loser: add `merged_into_uuid`,
+/// preserving any prior keys. A corrupt prior value is replaced.
 pub fn provenance_with_merged_into(existing: &str, survivor_uuid: &str) -> String {
     let mut obj = match serde_json::from_str::<serde_json::Value>(existing) {
         Ok(serde_json::Value::Object(map)) => map,
@@ -63,13 +59,10 @@ pub fn provenance_with_merged_into(existing: &str, survivor_uuid: &str) -> Strin
     serde_json::Value::Object(obj).to_string()
 }
 
-/// File reference carried by a `user_book_state.progress_json` blob:
-/// the top-level `file_id` (integer `book_files.id`) when present, else
-/// the top-level `file_uuid` (string `book_files.uuid`).
-/// `file_uuid` is the portable form (rowids are internal); both are
-/// honoured so rows written against either spelling follow their file.
-/// Anything else (missing key, wrong type, unparsable, non-object)
-/// carries no file reference and must not move (fail closed).
+/// File reference carried by a `progress_json` blob: the top-level
+/// `file_id` when present, else the top-level `file_uuid`. Both are
+/// honoured. Anything else carries no file reference and must not
+/// move (fail closed).
 pub fn progress_file_refs(progress_json: Option<&str>) -> (Option<i64>, Option<String>) {
     let Some(raw) = progress_json else {
         return (None, None);
@@ -85,16 +78,11 @@ pub fn progress_file_refs(progress_json: Option<&str>) -> (Option<i64>, Option<S
     (file_id, file_uuid)
 }
 
-/// Typed reading position carried by a `user_book_state.progress_json`
-/// blob (Phase 4 progress sync). The canonical envelope is
-/// `{"v":1, ...}` with only the present keys: `file_id` (integer
-/// `book_files.id`) + `file_uuid` (string `book_files.uuid`) as the
-/// portable file annotation, `cfi` (EPUB CFI — also the Kobo locator
-/// string), `percent` (0..=100 — KOReader `percent` and Kobo
-/// `percentRead`), `page` (KOReader page number), and `position_hex`
-/// (opaque KOReader/Kobo hex locator, stored verbatim). Parse is fail
-/// closed: a corrupt or wrong-typed value reads as absent, never as
-/// a guessed position.
+/// Typed reading position carried by a `progress_json` blob. The
+/// canonical envelope is `{"v":1, ...}` with only the present keys:
+/// `file_id`, `file_uuid`, `cfi`, `percent` (0..=100), `page`, and
+/// `position_hex`. Parse is fail closed: a corrupt or wrong-typed
+/// value reads as absent, never as a guessed position.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProgressData {
     pub file_id: Option<i64>,
@@ -106,8 +94,7 @@ pub struct ProgressData {
 }
 
 /// Parse a `progress_json` blob into its typed position. `None` and
-/// unparsable/non-object blobs parse to an empty position (all `None`),
-/// matching [`progress_file_refs`]' fail-closed rule.
+/// unparsable/non-object blobs parse to an empty position.
 pub fn parse_progress(progress_json: Option<&str>) -> ProgressData {
     let Some(raw) = progress_json else {
         return ProgressData::default();
@@ -135,10 +122,8 @@ pub fn parse_progress(progress_json: Option<&str>) -> ProgressData {
 }
 
 /// Serialize a typed position into its canonical `progress_json`
-/// envelope. An all-absent position serializes to `None` (stored as
-/// SQL `NULL`, never an empty `{"v":1}`); otherwise every present key
-/// is emitted exactly once. Callers validate the inputs first (caps
-/// live server-side), so the output stays well under the blob cap.
+/// envelope. An all-absent position serializes to `None` (SQL
+/// `NULL`); otherwise every present key is emitted exactly once.
 pub fn progress_to_json(data: &ProgressData) -> Option<String> {
     if data.file_id.is_none()
         && data.file_uuid.is_none()
@@ -178,14 +163,12 @@ pub fn progress_to_json(data: &ProgressData) -> Option<String> {
     Some(serde_json::Value::Object(obj).to_string())
 }
 
-/// Reference-transfer marker accumulator (migration 0006): append one
-/// `{collection_id, rel_path_raw, rel_path_norm, content_hash}` entry to
-/// the prior `transferred_from` list (de-duplicated on the whole
-/// entry: an identical transfer already recorded is not appended
-/// twice; the same path with changed bytes IS a new fact and appends).
-/// Prior entries are preserved verbatim (double transfers accumulate).
-/// A corrupt or missing prior value starts a fresh history —
-/// provenance must never block a move that already passed authorization.
+/// Reference-transfer marker accumulator: append one entry to the
+/// prior `transferred_from` list (de-duplicated on the whole entry:
+/// an identical transfer already recorded is not appended twice).
+/// Prior entries are preserved verbatim. A corrupt or missing prior
+/// value starts a fresh history — provenance must never block a move
+/// that already passed authorization.
 pub fn transferred_from_with(
     existing: Option<&str>,
     collection_id: i64,
@@ -221,8 +204,7 @@ pub fn transferred_from_with(
 
 /// Flatten every [`TransferredMark`] in the marker column: one entry
 /// per recorded transfer, with all fields read. Corrupt or partial
-/// entries are skipped (fail open by leaving the bytes scanned
-/// normally — a marker must never break a scan).
+/// entries are skipped — a marker must never break a scan.
 pub fn parse_transferred_marks(existing: Option<&str>) -> Vec<crate::TransferredMark> {
     let Some(raw) = existing else {
         return Vec::new();
@@ -253,5 +235,3 @@ pub fn parse_transferred_marks(existing: Option<&str>) -> Vec<crate::Transferred
         })
         .collect()
 }
-
-// ---- row types ----

@@ -1,10 +1,10 @@
-//! S3 scan orchestration (ADR-0004 D2-A, Slice 4).
+//! S3 scan orchestration.
 //!
 //! The parse/commit pipeline is reused unchanged (same
 //! `ParsedFile` shape, same `commit_scan`); only the byte
 //! sources change. All S3 I/O is direct `.await` against the
-//! [`lgl_s3::ObjectStore`] (ADR's async spike: no blocking
-//! inline, no `Handle::block_on`). Per-file bytes are fetched
+//! [`lgl_s3::ObjectStore`] (no blocking inline,
+//! no `Handle::block_on`). Per-file bytes are fetched
 //! once per phase and held in memory so the sync `Read`/`Seek`
 //! handlers (`Handler::extract_metadata` et al., which already
 //! accept any `Read + Seek`) see exactly the object version
@@ -14,7 +14,7 @@
 //!   Every GET below passes that pin, so one scan sees one
 //!   snapshot even if the object is overwritten mid-scan. On
 //!   unversioned buckets the pin is `None` and each GET is the
-//!   point-in-time read (Slice 3's documented approximation).
+//!   point-in-time read.
 //! - Fingerprint: ranged GETs (head / tail 64 KB) hashed with
 //!   the SAME `Hasher` sequence as `fingerprint.rs`, so the
 //!   stored fingerprint format is identical across backends
@@ -514,9 +514,8 @@ async fn index_collection_s3(
 /// ranged fingerprint. A version/etag change therefore always
 /// triggers a fingerprint; the fingerprint decides (identical
 /// bytes re-PUT = touch, new bytes = updated). Cost: one
-/// ranged probe per unchanged file per scan (reported
-/// wall-time in STATUS); `deep` scans skip the probe and are
-/// identical to local.
+/// ranged probe per unchanged file per scan; `deep` scans
+/// skip the probe and are identical to local.
 pub(crate) async fn run_scan_s3(
     db: &Db,
     coll: &lgl_storage::CollectionRow,

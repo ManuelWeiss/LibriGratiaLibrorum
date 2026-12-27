@@ -1,4 +1,3 @@
-//!
 //! Auth endpoints: login / logout / me (cookie sessions).
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
@@ -34,8 +33,6 @@ async fn current_user_body(
     })
 }
 
-// ---- auth endpoints ----
-
 #[utoipa::path(
     post,
     path = "/api/v1/auth/login",
@@ -67,15 +64,10 @@ pub(crate) async fn login(
             );
         }
     };
-    // Usernames are 1-64 chars at creation (CLI `user_add`), so any
-    // other length can never name an account. Answer the identical
-    // 401 before the rate-limiter key and the dummy argon2 verify:
-    // a hostile multi-MB username must not become a limiter key nor
-    // burn a password verification, and a 400/401 distinction here
-    // would leak nothing (no real account has such a name).
-    // Passwords longer than 64 chars likewise answer the identical
-    // 401 before the limiter key and dummy verify (fuzz-leftovers F1):
-    // a hostile multi-MB password must not burn an argon2 verification.
+    // Overlong username/password can never name an account (creation
+    // bounds) and must not become a limiter key nor burn a verify:
+    // answer the identical 401 before both. A 400/401 distinction
+    // would leak nothing, but 401 keeps the shape identical.
     if req.username.is_empty()
         || req.username.chars().count() > 64
         || req.password.chars().count() > 64
@@ -113,8 +105,8 @@ pub(crate) async fn login(
         .await
     {
         Ok(ctx) => ctx,
-        // Unknown user, wrong password, and disabled accounts share one
-        // generic failure (dummy verify inside `auth` keeps timing similar).
+        // Unknown user, wrong password, and disabled share one generic
+        // failure (dummy verify inside `auth` keeps timing similar).
         Err(lgl_auth::AuthError::InvalidCredentials | lgl_auth::AuthError::Disabled) => {
             state.login_guard_record_failure(&ip, &account);
             return problem(
@@ -128,7 +120,7 @@ pub(crate) async fn login(
             return internal_error();
         }
     };
-    // Rotate on login: destroy any session this client already presented.
+    // Rotate on login: destroy the presented session, if any.
     if let Some(old) = session_secret(&headers) {
         let _ = lgl_auth::delete_session_by_secret(db, &old).await;
     }
@@ -170,16 +162,12 @@ pub(crate) async fn login(
     )
 )]
 pub(crate) async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    // Logout is a protected route: any valid credential authenticates it.
-    // A session cookie is destroyed server-side; a bearer token has no
-    // session to destroy, so logout is a no-op for it and the token
-    // stays valid (revocation is owned by `lgl token`, CLI).
+    // Bearer tokens have no session, so logout is a no-op for them.
     if let Err(resp) = authenticated_user(&state, &headers).await {
         return resp;
     }
-    // Bearer precedence (see `presented_credential`): when an
-    // Authorization header was presented, the cookie is ignored, so
-    // only destroy a session when no Authorization header was sent.
+    // With an Authorization header the cookie is ignored: destroy a
+    // session only when none was sent.
     if headers.get(header::AUTHORIZATION).is_none()
         && let Some(secret) = session_secret(&headers)
     {

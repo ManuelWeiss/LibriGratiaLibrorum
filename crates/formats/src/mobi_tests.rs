@@ -216,7 +216,7 @@ fn mobi_drm_is_flagged() {
 #[test]
 fn mobi_hostile_exth_offsets_and_lengths_never_panic() {
     let h = MobiHandler::new(ParseLimits::default());
-    // Wrong title offsets/lengths (Wimpy-style traps and extremes):
+    // Wrong title offsets/lengths (trap offsets and extremes):
     // each must be a Result, and any surviving title is normalized.
     for (toff, tlen) in [
         (0u32, 6u32),

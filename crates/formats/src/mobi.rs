@@ -64,12 +64,12 @@ impl FormatHandler for MobiHandler {
 
     fn extract_cover<R: Read + Seek>(&self, _src: &mut R) -> Result<Option<Cover>, FormatError> {
         // Deferred: EXTH cover offsets need PalmDOC decompression to
-        // resolve. Phase 1 returns None rather than a wrong cover.
+        // resolve. Returns None rather than a wrong cover.
         Ok(None)
     }
 
     fn read_toc<R: Read + Seek>(&self, _src: &mut R) -> Result<Vec<TocEntry>, FormatError> {
-        // MOBI is download-only in Phase 1; no in-reader TOC needed.
+        // MOBI is download-only; no in-reader TOC needed.
         Ok(Vec::new())
     }
 }

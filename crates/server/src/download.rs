@@ -1,10 +1,4 @@
-//! Per-file download (`GET /api/v1/books/{uuid}/files/{file_id}/download`).
-//!
-//! This is the OPDS acquisition link target, so it accepts the same
-//! credentials as the feeds (session cookie, Bearer, or Basic under
-//! the OPDS transport policy — see `crate::opds`): an OPDS reader
-//! that browses with Basic auth must be able to follow the links it
-//! was given. JSON REST routes keep the cookie/Bearer-only contract.
+//! Per-file download (`GET /api/v1/books/{uuid}/files/{file_id}/download`); OPDS link target (cookie/Bearer/Basic).
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, State};
@@ -23,12 +17,7 @@ use crate::opds::opds_authenticated_user;
 use crate::session::db_ref;
 use crate::state::AppState;
 
-/// MIME sniffed from the file's own bytes via `lgl-formats` handler
-/// probes (never the extension, never stored metadata). Unknown content
-/// is served as `application/octet-stream` (with `nosniff` + attachment
-/// the client cannot be tricked into rendering it as anything else).
-/// Shared by download (attachment) and content (inline): the sniff
-/// rule is identical, only the disposition/headers differ.
+/// MIME sniffed from bytes (never extension); unknown → `octet-stream` (`nosniff` + attachment).
 pub(crate) fn sniff_download_mime(head: &[u8]) -> &'static str {
     use lgl_formats::FormatHandler as _;
     let limits = lgl_formats::ParseLimits::default();
@@ -41,35 +30,7 @@ pub(crate) fn sniff_download_mime(head: &[u8]) -> &'static str {
     }
 }
 
-/// MIME derived from the stored `format` at presign issue time
-/// (Slice 7 — the presigned path must not fetch server bytes).
-///
-/// The mapping is the same 1:1 the content sniff produces for
-/// every `format` value, because `format` ITSELF is content-derived
-/// at scan time (magic wins over the extension:
-/// `scanner::classify::detect_format` /
-/// `scanner::scan_s3::detect_format_bytes` probe the bytes, and
-/// `book_files.format` is CHECK-constrained to
-/// `epub`/`mobi`/`azw3` — migration `0001`):
-/// - `epub` — the EPUB probe hit, sniffed here as
-///   `application/epub+zip` (both probes agree);
-/// - `mobi`/`azw3` — the MOBI/AZW3 probe hit (both are MOBI
-///   containers; the scanner records `azw3` only when the
-///   extension says so), sniffed here as
-///   `application/x-mobipocket-ebook` (same as
-///   `opds::opds_mime_for_format`);
-/// - anything else (a corrupt row the CHECK should never allow)
-///   falls back to `application/octet-stream`, exactly the sniff
-///   fallback for unknown bytes. No `mime` column / migration is
-///   needed (ADR D1-B's "stored at scan time" letter is satisfied
-///   by `format`, which is stored at scan time from the bytes).
-///
-/// Deviation note: a row whose object bytes were replaced
-/// out-of-band WITHOUT a rescan keeps its scan-time format, so the
-/// presigned MIME can be stale where the proxied sniff would be
-/// fresh. Bytes are identical either way; the MIME is a pure
-/// client hint served with `nosniff` + `attachment`, and a rescan
-/// fixes the row.
+/// MIME from stored `format` at presign time (no server fetch); `epub`/`mobi`/`azw3`, else `octet-stream`.
 #[cfg(feature = "s3")]
 pub(crate) fn mime_for_format(format: &str) -> &'static str {
     match format {
@@ -79,10 +40,7 @@ pub(crate) fn mime_for_format(format: &str) -> &'static str {
     }
 }
 
-/// Server-derived `Content-Disposition` file name: ASCII-safe rendering
-/// of the stored file name (alphanumerics plus `.`, `-`, `_`; anything
-/// else becomes `_`), so no raw path, quote, or control byte can reach
-/// the header. Falls back to `download` when nothing survives.
+/// Server-derived `Content-Disposition` name (ASCII-safe; `download` fallback).
 fn download_filename(rel_path_raw: &str) -> String {
     let sanitized: String = file_basename(rel_path_raw)
         .chars()
@@ -99,11 +57,7 @@ fn download_filename(rel_path_raw: &str) -> String {
     name.chars().take(100).collect()
 }
 
-/// Chunk stream over the single fd opened for a download. A producer
-/// thread reads the fd (never the path again), so bytes come from the
-/// opened snapshot: a later rename/replace/truncate of the path cannot
-/// change what is served (plan section 11). Reading stops at the length
-/// the fd reported when it was opened. Shared by download and content.
+/// Chunk stream over the single opened fd; reads fd (never path) so serve = opened snapshot.
 pub(crate) fn spawn_fd_stream(
     mut file: lgl_collfs::OpenedFile,
     total: u64,
@@ -133,20 +87,7 @@ pub(crate) fn spawn_fd_stream(
     crate::channel_stream::ChannelStream { rx }
 }
 
-/// Bytes source for one visible file row, dispatched on the
-/// collection backend (Slice 3, ADR-0004 D1/D2):
-/// - `Local`: the single fd opened descriptor-relative to the
-///   collection root, with the sniff head read from the same fd and
-///   the fd rewound for streaming. The single open is the security
-///   invariant for both download and content (plan §11): the path is
-///   never re-resolved, and the stream serves the opened snapshot.
-/// - `S3` (feature `s3` only): the store handle plus the addressed
-///   object (`bucket`, `key`, and the `version_id` pinned by the
-///   `stat` at open when the store reports one). No bytes are fetched
-///   at open; the handler makes exactly one ranged `get_range` for
-///   the body (see [`s3_body_stream`]) and peeks its head for MIME
-///   sniffing. On an unversioned bucket there is nothing to pin and
-///   the single GET itself is the point-in-time read.
+/// Visible-file bytes: `Local` = single fd (never re-resolve path, serve snapshot); `S3` = store + bucket/key + pinned `version_id`.
 pub(crate) enum OpenedBody {
     Local {
         opened: lgl_collfs::OpenedFile,
@@ -164,13 +105,11 @@ pub(crate) enum OpenedBody {
 pub(crate) struct OpenedVisibleFile {
     pub(crate) body: OpenedBody,
     pub(crate) total: u64,
-    /// Book row id (warn-log identity only; never bucket/key).
+    /// Book id (warn-log identity only; never bucket/key).
     pub(crate) book_id: i64,
-    /// Stored raw relative path (download's server-derived filename
-    /// only; content never exposes it).
+    /// Raw rel path (download filename only; never exposed by content).
     pub(crate) rel_path_raw: String,
-    /// Stored format (`epub`/`mobi`/`azw3`); the presigned MIME is
-    /// derived from this at issue time ([`mime_for_format`]).
+    /// Stored format; presigned MIME from [`mime_for_format`].
     pub(crate) format: String,
 }
 
@@ -190,10 +129,7 @@ pub(crate) async fn s3_get_range(
         .map_err(|e| crate::object_store::map_store_error(e, book_id, log))
 }
 
-/// One body stream for an s3 file: the single forwarded `get_range`
-/// for `range`, with its head buffered for MIME sniffing (the head
-/// is the first bytes of this same stream, never a second fetch).
-/// Returns `(sniff head, head-prefixed stream)`.
+/// One s3 body stream: single `get_range` with head buffered for sniffing.
 #[cfg(feature = "s3")]
 pub(crate) async fn s3_body_stream(
     store: &dyn lgl_s3::ObjectStore,
@@ -208,10 +144,7 @@ pub(crate) async fn s3_body_stream(
     crate::object_store::peek_stream_head(stream, 4096, book_id, log).await
 }
 
-/// MIME head probe for a non-zero content range: the local path
-/// sniffs from the file head (offset 0) before seeking, so an s3
-/// range body starting past 0 needs the same head. This is a small
-/// head GET only — the body itself stays the one forwarded range.
+/// MIME head probe for non-zero ranges (small head GET only).
 #[cfg(feature = "s3")]
 pub(crate) async fn s3_head_probe(
     store: &dyn lgl_s3::ObjectStore,
@@ -239,7 +172,6 @@ pub(crate) async fn s3_head_probe(
 }
 
 pub(crate) async fn open_visible_book_file(
-    // `_state` only when the s3 feature is off (no store to resolve).
     _state: &AppState,
     db: &lgl_storage::Db,
     user_id: i64,
@@ -248,7 +180,6 @@ pub(crate) async fn open_visible_book_file(
     file_id_raw: &str,
     log: &'static str,
 ) -> Result<OpenedVisibleFile, Response> {
-    // A non-numeric file_id is simply a nonexistent file: identical 404.
     let Ok(file_id) = file_id_raw.parse::<i64>() else {
         return Err(not_found_response());
     };
@@ -260,9 +191,7 @@ pub(crate) async fn open_visible_book_file(
             return Err(internal_error());
         }
     };
-    // Dispatch on the collection backend. The authz/404 gate above
-    // is shared and runs BEFORE any store call (invisible s3 rows
-    // answer the identical 404 with zero store operations).
+    // Authz/404 gate runs BEFORE any store call (invisible s3 rows → identical 404, zero store ops).
     if row.backend == "s3" {
         #[cfg(feature = "s3")]
         {
@@ -282,11 +211,7 @@ pub(crate) async fn open_visible_book_file(
                 }
             };
             let key = crate::object_store::s3_key(prefix, &row.rel_path_norm);
-            // Stat at open: total for Content-Length / 416, plus the
-            // version pin for the body GET (when the bucket reports
-            // one). `NotFound` here is the identical 404 (the DB
-            // says present but the store has no such object — the
-            // same answer an invisible row gives).
+            // Stat at open: total + version pin; `NotFound` → identical 404.
             let meta = match store.stat(bucket, &key).await {
                 Ok(meta) => meta,
                 Err(e) => {
@@ -308,8 +233,6 @@ pub(crate) async fn open_visible_book_file(
         }
         #[cfg(not(feature = "s3"))]
         {
-            // Feature off: the Slice 1 fail-closed placeholder is
-            // preserved byte-for-byte (no store exists to call).
             tracing::warn!(book_id = row.book_id, "{}", log);
             return Err(file_unavailable());
         }
@@ -322,8 +245,7 @@ pub(crate) async fn open_visible_book_file(
         tracing::warn!(book_id = row.book_id, "{}", log);
         return Err(file_unavailable());
     };
-    // One open, descriptor-relative to the collection root. Everything
-    // below reads this fd; the path is never re-resolved.
+    // One descriptor-relative open; path never re-resolved.
     let fs = match lgl_collfs::open_collection(std::path::Path::new(root_path), row.follow_symlinks)
     {
         Ok(fs) => fs,
@@ -342,7 +264,7 @@ pub(crate) async fn open_visible_book_file(
             return Err(file_unavailable());
         }
     };
-    // Sniff the head from the same fd, then rewind it for the stream.
+    // Sniff head from same fd, then rewind.
     let total = opened.len();
     let mut head = vec![0u8; total.min(4096) as usize];
     {
@@ -456,18 +378,7 @@ pub(crate) async fn download_book_file(
             key,
             version_id,
         } => {
-            // Opt-in presigned redirect (Slice 7): the shared
-            // SQL authz gate + `stat` above already ran (authz
-            // BEFORE any signing; invisible/nonexistent answered
-            // 404 with zero store calls). A present `Range` is
-            // validated against the stat total with the same
-            // rules as the content proxy (416 before minting);
-            // a valid one rides to S3 on the redirected request
-            // (S3 serves Range on presigned GETs). The proxied
-            // download below ignores `Range` exactly as before.
-            // The signed URL is NEVER logged: only its `Location`
-            // on this response carries it (see `map_store_error`:
-            // failures log sanitized tokens only).
+            // Presigned: authz before signing (404 zero store calls); validate `Range` → 416 before minting; URL never logged.
             if state.presigned_downloads {
                 if let Some(range_value) = headers.get(header::RANGE)
                     && range_value
@@ -506,8 +417,7 @@ pub(crate) async fn download_book_file(
                 );
                 return (StatusCode::FOUND, out).into_response();
             }
-            // One whole-object GET (download never honours Range),
-            // head peeked from that same stream for sniffing.
+            // One whole-object GET; head peeked from same stream.
             let (head, stream) = match s3_body_stream(
                 store.as_ref(),
                 &bucket,

@@ -1,13 +1,9 @@
-//! Physical move + copy tests (plan §2.2).
+//! Physical move + copy tests.
 //!
-//! The fixture (`test_library::physical_fixture`) has disjoint
-//! managed collections with real bytes on disk, so the job does
-//! real copies through `SecureCollectionFs`. Assertions cover the
-//! hash-verify + delete-ordering rule (source bytes gone only after
-//! a verified commit), the two resurrection behaviors (source scan
-//! after a physical move re-adds nothing; rescan after a copy
-//! duplicates nothing), placement 422s, and a mid-job failure
-//! (unwritable destination → failed job, source untouched).
+//! The fixture has disjoint managed collections with real bytes on
+//! disk. Assertions cover hash-verify + delete-ordering, the two
+//! resurrection behaviors, placement 422s, and mid-job failure
+//! (source untouched).
 
 use axum::http::StatusCode;
 

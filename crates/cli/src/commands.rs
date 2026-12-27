@@ -58,14 +58,13 @@ pub(crate) fn local_collection_layout(
     Ok((mode, name, root.to_string()))
 }
 
-/// Register an s3-backed collection (Slice 6; mirrors the HTTP
-/// `POST /api/v1/collections` rules for s3, ADR-0004 D3/D4).
+/// Register an s3-backed collection (mirrors the HTTP
+/// `POST /api/v1/collections` rules for s3).
 /// Registration-only: bucket/prefix/region/endpoint are validated
-/// by the Slice 1 storage validators inside
-/// `Db::create_s3_collection`, no S3 I/O happens here, and a
-/// duplicate `(bucket, prefix)` surfaces as the storage conflict.
-/// The caller holds a local database context — the same posture as
-/// local `collection-add` today (no new auth model, no
+/// by the storage validators inside `Db::create_s3_collection`,
+/// no S3 I/O happens here, and a duplicate `(bucket, prefix)`
+/// surfaces as the storage conflict.
+/// The caller holds a local database context (no new auth model, no
 /// `allowed_roots`: that is filesystem-only and never applies here).
 pub(crate) async fn collection_add_s3(
     db: &Db,

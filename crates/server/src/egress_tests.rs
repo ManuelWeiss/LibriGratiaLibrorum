@@ -254,7 +254,6 @@ async fn unsupported_ftp_scheme_rejected() {
     );
 }
 
-// ---- TLS rig -------------------------------------------------------
 // `rcgen` (dev-only) mints a self-signed CA + a CA-signed leaf for
 // `localhost` + `127.0.0.1` on every run; the test trusts only that CA
 // (via `FetchLimits::test_tls_roots`, `#[cfg(test)]` so production

@@ -1,22 +1,9 @@
-//! Schemathesis replay corpus (schemathesis-1).
-//!
-//! Deterministic replays of every malformed input the live
-//! Schemathesis run flagged as `ST202 Schema-valid request
-//! rejected` (seed 42). Each case pins the plan-intended
-//! rejection: 400 `invalid_input` for boundary values the
-//! OpenAPI schema under-specifies (empty strings/arrays,
-//! empty patch, out-of-range progress, short passwords) and
-//! 422 for the business-rule rejections the schema cannot
-//! express (invisible ids, unknown provider/mode). None of
-//! these is a 500, a 403 where 404 is the contract, or a
-//! response-schema drift: the server is right, the check is
-//! over-strict. `fuzz/http/schemathesis.toml` documents the
-//! same allowances per operation.
-//!
-//! The live harness (`fuzz/http/`) replays these inputs via
-//! `st replay` (NDJSON/HAR in `fuzz/http/replays/`); this
-//! file is the in-process twin, preferred over a cassette
-//! because it runs under `cargo test` offline.
+//! Schemathesis replay corpus: deterministic replays of every
+//! `ST202 Schema-valid request rejected` input (seed 42). Each case
+//! pins the intended rejection (400 for under-specified boundary
+//! values, 422 for business-rule rejections); none is a 500, a 403
+//! where 404 is the contract, or schema drift. `fuzz/http/` holds the
+//! live harness twin; this file runs under `cargo test` offline.
 
 use axum::http::StatusCode;
 

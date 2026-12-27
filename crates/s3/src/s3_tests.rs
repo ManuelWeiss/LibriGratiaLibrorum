@@ -1,12 +1,11 @@
 //! Tests for `lgl-s3`: fake-backed ops + SeaweedFS capability probe.
 //!
 //! The fake tests cover every [`crate::ObjectStore`] op against
-//! [`crate::FakeObjectStore`] (pagination across the 1000-key
-//! boundary, prefix isolation, range clamping, error mapping for all
-//! error classes, version-id simulation). The SeaweedFS integration
-//! probe is gated behind `LGL_TEST_S3=1` (default off — CI/offline
-//! stays green) and only records outcomes, never asserts them:
-//! capability probes belong to Slices 3/5 (ADR-0004).
+//! [`crate::FakeObjectStore`] (pagination, prefix isolation, range
+//! clamping, error mapping, version-id simulation). The
+//! SeaweedFS integration probe is gated behind `LGL_TEST_S3=1`
+//! (default off — CI/offline stays green) and only records
+//! outcomes, never asserts them.
 
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -743,11 +742,9 @@ async fn fake_presign_get_stub_shape_and_ttl() {
 }
 
 /// Production `presign_get` through the gated-runner pattern
-/// (Slice 2 README: `LGL_TEST_S3=1` with `AWS_*` in the runner's
-/// env, default off so CI/offline stays green). Signing is offline
-/// — no bucket is touched — but the URL shape is asserted against
-/// the real SDK signer: bucket/key, expiry, version pin, and the
-/// response-override encodings the fake's stub mirrors.
+/// (`LGL_TEST_S3=1` with `AWS_*` in the runner's env, default off).
+/// Signing is offline — no bucket is touched — but the URL shape is
+/// asserted against the real SDK signer.
 #[cfg(feature = "client")]
 #[tokio::test]
 async fn seaweedfs_presign_get_shape() -> anyhow::Result<()> {

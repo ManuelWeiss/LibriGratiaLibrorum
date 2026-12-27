@@ -1,31 +1,16 @@
 //! Collection scan (`POST /api/v1/collections/{name}/scan`).
 //!
-//! Two modes, selected by the `mode` query parameter:
-//! - `inline` (default): the scan runs **inline in the request
-//!   handler** and `200` + the counts report are returned. This is
-//!   the pre-existing behavior, byte-identical when no `mode` is
-//!   given (or `mode=inline` is given explicitly).
-//! - `enqueue`: the scan is enqueued as a `scan_collection` job
-//!   (CLI `scan_enqueue` parameters: idempotency key per
-//!   collection, payload `{"collection": name, "deep": false}`,
-//!   priority 0, max_attempts 3) and `202 {id, state}` is returned.
-//!   Re-enqueueing a pending scan returns the SAME job (storage
-//!   `ON CONFLICT DO NOTHING` + select-by-key), never a duplicate.
-//!   The server background worker (`crate::worker`, 5s sleep-poll
-//!   loop started from `main`) executes it; callers poll the job
-//!   (`GET /api/v1/admin/jobs/{id}` — admins see all, non-admins
-//!   only jobs they enqueued, stamped with their user id). A
-//!   re-enqueue returns the existing row with the first enqueuer's
-//!   initiator (never overwritten).
+//! `mode=inline` (default): scan in the request handler, `200` +
+//! counts. `mode=enqueue`: enqueue a `scan_collection` job and answer
+//! `202 {id, state}`; re-enqueueing a pending scan returns the SAME
+//! job (idempotency key, never a duplicate, first-enqueuer initiator
+//! kept). The background worker executes it; callers poll the job.
 //!
-//! Both modes share the exact same auth matrix: invisible and
-//! nonexistent collections are the identical 404 `not_found`, a
-//! visible collection without write is 422 `not_editable`, and
-//! unauthenticated is 401 — all checked before the mode is
-//! dispatched, so an unknown `mode` is a 400 `invalid_input` only
-//! for a caller already authorized to scan. Scan options mirror
-//! the CLI's `scan_inline` (shallow, non-deep scan with
-//! `cache_dir = <data_dir>/cache`).
+//! Both modes share one auth matrix, checked before mode dispatch:
+//! invisible/nonexistent is the identical 404, visible without write
+//! is 422 `not_editable`, unauthenticated is 401. An unknown `mode` is
+//! 400 only for an already-authorized caller (a bogus mode cannot
+//! probe auth state). Scan options mirror the CLI's `scan_inline`.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -74,11 +59,8 @@ pub(crate) async fn trigger_scan(
             return internal_error();
         }
     };
-    // Same write-enforcement helper the auth layer uses everywhere
-    // (`lgl_auth::DbAuthz::can_write_collection`, backed by
-    // `DbAuthz::access_allows` over `collection_access`); no new check
-    // is invented here. Read is checked first so an invisible
-    // collection answers the identical 404 as a nonexistent one.
+    // SQL-backed authz (`can_write_collection` over `collection_access`);
+    // read first so invisible answers the identical 404 as nonexistent.
     let authz = lgl_auth::DbAuthz::new(db.clone());
     let can_read = match authz.can_read_collection(&ctx, coll.id).await {
         Ok(v) => v,
@@ -100,9 +82,7 @@ pub(crate) async fn trigger_scan(
     if !can_write {
         return not_scannable_response();
     }
-    // Mode is validated only after the 401/404/422 matrix above, so
-    // the auth answers are identical for inline and enqueue (and a
-    // bogus mode cannot be used to probe auth state).
+    // Mode validated after the auth matrix, so a bogus mode cannot probe auth state.
     let params = match query_params(query, "scan mode rejected", "invalid scan mode") {
         Ok(params) => params,
         Err(resp) => return resp,
@@ -154,10 +134,8 @@ pub(crate) async fn trigger_scan(
         embedder: state.embedder.clone(),
         ..Default::default()
     };
-    // S3 scan store (feature only): resolve through the same
-    // factory the read path uses (per-collection overrides win).
-    // Construction cannot fail today (credentials are lazy), but
-    // a failure is a server error, never a scan with no store.
+    // S3 store via the read-path factory; a resolution failure is 500,
+    // never a scan with no store.
     #[cfg(feature = "s3")]
     if coll.backend == "s3" {
         match state
@@ -174,10 +152,8 @@ pub(crate) async fn trigger_scan(
     let rep = match lgl_scanner::scan_collection(&db, &name, &opts).await {
         Ok(rep) => rep,
         Err(lgl_scanner::ScanError::LockHeld(msg)) => {
-            // Inline lock contention is 409 `conflict` (the
-            // `DELETE /collections/{name}` precedent), carrying the
-            // scanner message (lease expiry + `--force` hint) as the
-            // detail. Every other scan error stays 500.
+            // Lock contention is 409 `conflict` (scanner message as detail);
+            // every other scan error stays 500.
             let detail = lgl_scanner::ScanError::LockHeld(msg).to_string();
             return problem(StatusCode::CONFLICT, "conflict", &detail);
         }

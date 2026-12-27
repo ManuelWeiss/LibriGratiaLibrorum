@@ -1,9 +1,5 @@
 //! Book reads and writes: ensures/insert/metadata/hide + writability
 //! checks, lifecycle inputs, and scalar patch.
-//!
-//! One module: writes and their read-side guards (writability,
-//! merge/split inputs) change together — splitting them hid the
-//! write/check pairing.
 
 use crate::Db;
 use crate::db_err;
@@ -69,8 +65,8 @@ impl Db {
             .map_err(db_err)?
             .ok_or_else(|| StorageError::NotFound(format!("book uuid {uuid}")))
     }
-    /// Rescan metadata refresh: files are the source of truth in Phase 1
-    /// (no user edits exist yet to protect).
+    /// Rescan metadata refresh: files are the source of truth (no
+    /// user edits exist yet to protect).
     #[allow(clippy::too_many_arguments)]
     pub async fn update_book_metadata(
         &self,
@@ -111,9 +107,8 @@ impl Db {
         Ok(())
     }
     /// True when the actor may edit this book: write on >=1 collection
-    /// holding a `present` file of the (non-hidden) book. Admins: any
-    /// present file. Callers check visibility first and answer
-    /// invisible/nonexistent/hidden uniformly as 404.
+    /// holding a `present` file of the (non-hidden) book. Callers check
+    /// visibility first and answer invisible/nonexistent uniformly as 404.
     pub async fn book_is_writable(
         &self,
         user_id: i64,
@@ -148,9 +143,9 @@ impl Db {
         }
     }
     /// All files (any status) of one book, ordered by file id. Used by
-    /// merge/split to compute the affected-collection write set and the
-    /// file partition (present vs missing) — the visible-book queries
-    /// only ever return `present` files, so this is deliberately broader.
+    /// merge/split to compute the affected-collection write set and
+    /// the file partition — the visible-book queries only ever return
+    /// `present` files, so this is deliberately broader.
     pub async fn list_book_files(&self, book_id: i64) -> Result<Vec<BookFileRow>, StorageError> {
         sqlx::query_as::<_, BookFileRow>("SELECT * FROM book_files WHERE book_id = ? ORDER BY id")
             .bind(book_id)
@@ -159,10 +154,8 @@ impl Db {
             .map_err(db_err)
     }
     /// True when the actor holds `write` on *every* collection in
-    /// `collection_ids` (merge/split gate, plan section 7). Admins: true.
-    /// An empty set is never writable (fail closed): a book with no
-    /// files is invisible, so callers must not reach this with an empty
-    /// set, and an empty set must not silently pass.
+    /// `collection_ids` (merge/split gate). Admins: true. An empty set
+    /// is never writable (fail closed).
     pub async fn all_collections_writable(
         &self,
         user_id: i64,
@@ -190,8 +183,7 @@ impl Db {
         Ok(n as usize == ids.len())
     }
     /// All `user_book_state` rows for the given books (merge input:
-    /// most-recent-wins per user is computed by the server from
-    /// `updated_at`).
+    /// most-recent-wins per user is computed by the server).
     pub async fn list_user_book_states(
         &self,
         book_ids: &[i64],
@@ -243,9 +235,9 @@ impl Db {
         .map_err(db_err)
     }
     /// One user's `user_book_state` row for one book (progress-sync
-    /// read; `None` = never read this book). Callers (server) check
-    /// book visibility first and answer invisible/nonexistent/hidden
-    /// uniformly as 404, so this lookup never leaks existence.
+    /// read; `None` = never read this book). Callers check book
+    /// visibility first and answer invisible/nonexistent uniformly
+    /// as 404, so this lookup never leaks existence.
     pub async fn get_user_book_state(
         &self,
         user_id: i64,
@@ -263,10 +255,8 @@ impl Db {
     }
     /// The caller's `user_book_state` rows for the given book uuids
     /// (list/search/shelf display merge: the books are already
-    /// post-filter visible, so this in-memory join cannot leak
-    /// existence — it only attaches per-user fields to rows the
-    /// caller may already see). Returned as `(book_uuid, row)` pairs;
-    /// books with no row are simply absent from the result.
+    /// post-filter visible, so this join cannot leak existence).
+    /// Returned as `(book_uuid, row)` pairs.
     pub async fn user_book_states_for_uuids(
         &self,
         user_id: i64,
@@ -313,13 +303,9 @@ impl Db {
             .collect())
     }
     /// Upsert one user's `user_book_state` row in full (progress-sync
-    /// write; the server merges the caller's partial PUT against the
-    /// existing row first, so this writes the already-resolved status,
-    /// rating, and progress blob whole). `updated_at` is always the
-    /// server clock (`datetime('now')`, never client time); the row
-    /// is read back so the handler returns the stored timestamp
-    /// verbatim. Unguarded: the server checks visibility + validates
-    /// the file annotation before calling.
+    /// write; the server merges the caller's partial PUT first).
+    /// `updated_at` is always the server clock (never client time).
+    /// Unguarded: the server checks visibility before calling.
     pub async fn put_user_book_state(
         &self,
         user_id: i64,

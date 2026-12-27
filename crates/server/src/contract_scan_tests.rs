@@ -1,12 +1,7 @@
-//! Scan-trigger contract tests (inline + enqueue).
-//!
-//! `CONTRACT_MAP` already carries the one entry for
-//! `post /api/v1/collections/{name}/scan` (the map is keyed by
-//! method+path, and the coverage test requires exactly one entry
-//! per spec operation — a second entry for `mode=enqueue` on the
-//! same path would break that equality). Both tests below exercise
-//! that single operation; this file's `scan_contract` (inline) and
-//! `scan_enqueue_contract` (enqueue) together cover it.
+//! Scan-trigger contract tests (inline + enqueue). `CONTRACT_MAP`
+//! carries one entry for `post /api/v1/collections/{name}/scan`;
+//! `scan_contract` (inline) and `scan_enqueue_contract` together
+//! cover it.
 
 use axum::http::StatusCode;
 

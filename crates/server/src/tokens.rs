@@ -1,20 +1,12 @@
 //! Self-service OPDS tokens: list / issue / revoke / rotate.
 //!
-//! These are the OPDS-reader credentials (Bearer against `/opds`,
-//! the feeds, and the download/cover links). Every route here is
-//! **session-cookie only**: a bearer token — even a valid read token
-//! — or a Basic credential gets the identical 401 as no credential,
-//! so a leaked OPDS token can never mint further tokens (and Basic,
-//! which `authenticated_user` already rejects as malformed, never
-//! reaches this gate). Admin management of other users' tokens stays
-//! with the CLI (`lgl token`), unchanged. Issued tokens are always
-//! read-only (`["read"]`); write-scoped tokens are CLI-managed.
-//!
-//! A token secret is shown once, in the 201 body only: the server
-//! stores prefix + SHA-256 hash, the list form carries no secret
-//! material, and secrets are never logged. Revoke/rotate of another
-//! user's id and of a nonexistent id are the identical 404
-//! `not_found` (never 403).
+//! Every route is **session-cookie only**: a bearer (even a valid read
+//! token) or Basic credential gets the identical 401, so a leaked OPDS
+//! token can never mint further tokens. Issued tokens are always
+//! read-only; write-scoped tokens are CLI-managed. A token secret is
+//! shown once, in the 201 body only (server stores prefix + hash; the
+//! list form carries no secret material; secrets are never logged).
+//! Revoking another user's or a nonexistent id is the identical 404.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -29,8 +21,7 @@ use crate::state::AppState;
 
 /// The session-cookie credential, or the identical 401. `credential`
 /// is `session:<prefix>` for cookies, `token:<prefix>` for bearer
-/// tokens and `basic` for Basic auth (which never reaches here, but
-/// is rejected by the same prefix check, fail closed).
+/// tokens, `basic` for Basic auth (same prefix check, fail closed).
 async fn session_only(
     state: &AppState,
     headers: &HeaderMap,
@@ -74,9 +65,8 @@ fn created_dto(
     })
 }
 
-/// Token ids are the CLI's `lgl token` ids. A non-numeric id is a
-/// nonexistent id: the identical 404 (the download precedent — never
-/// a 400 that would confirm the id shape is meaningful to probe).
+/// Token ids are the CLI's `lgl token` ids. A non-numeric id is the
+/// identical 404, never a 400 confirming the id shape.
 fn token_id(raw: &str) -> Result<i64, Response> {
     raw.parse::<i64>().map_err(|_| not_found_response())
 }
@@ -257,9 +247,7 @@ pub(crate) async fn regenerate_token(
         None => return crate::errors::db_unavailable(),
     };
     let (presented, prefix, token_hash) = lgl_auth::mint_token();
-    // The presented secret is only meaningful if the rotation
-    // lands; on the 404 path nothing was minted server-side (the
-    // minted material is dropped, never logged or stored).
+    // On the 404 path the minted material is dropped (never logged or stored).
     match db
         .rotate_user_token(ctx.user_id, id, &prefix, &token_hash)
         .await
