@@ -284,15 +284,15 @@ impl Db {
     }
 
     /// Whether a scan currently holds this collection's lock
-    /// (`scanner_state.locked_until` in the future). Mirrors
-    /// [`Self::claim_scan`]: a non-NULL future `locked_until` means
-    /// an inline scan transaction is running and the collection must
-    /// not be unregistered half-way through it.
+    /// (`scanner_state.locked_until` at or after `datetime('now')`).
+    /// Mirrors [`Self::claim_scan`]: a non-NULL `locked_until`
+    /// at or after now means an inline scan transaction is running
+    /// and the collection must not be unregistered half-way through it.
     pub async fn scan_in_progress(&self, collection_id: i64) -> Result<bool, StorageError> {
         sqlx::query_scalar::<_, i64>(
             "SELECT EXISTS(SELECT 1 FROM scanner_state \
              WHERE collection_id = ? AND locked_until IS NOT NULL \
-             AND locked_until > datetime('now'))",
+             AND locked_until >= datetime('now'))",
         )
         .bind(collection_id)
         .fetch_one(&self.pool)
@@ -345,7 +345,7 @@ impl Db {
         let locked: i64 = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM scanner_state \
              WHERE collection_id = ? AND locked_until IS NOT NULL \
-             AND locked_until > datetime('now'))",
+             AND locked_until >= datetime('now'))",
         )
         .bind(collection_id)
         .fetch_one(&mut *tx.tx)

@@ -273,6 +273,59 @@ async fn hold_scan_lock_sets_future_locked_until() {
     db.release_scan(c.id, "Completed").await.unwrap();
 }
 
+#[tokio::test]
+async fn scan_lock_boundary_equality_is_held() {
+    // Pinned held rule: `locked_until == datetime('now')` is still
+    // held (`>=`), so `scan_in_progress` reports held at the exact
+    // expiry second and agrees with `claim_scan` (`<` acquire).
+    let (_dir, db) = test_db().await;
+    let c = db
+        .create_collection("c", "/tmp", CollectionMode::Readonly, false, None)
+        .await
+        .unwrap();
+    db.claim_scan(c.id).await.unwrap();
+    for _ in 0..100 {
+        sqlx::query(
+            "UPDATE scanner_state SET locked_until = datetime('now') WHERE collection_id = ?",
+        )
+        .bind(c.id)
+        .execute(db.pool())
+        .await
+        .unwrap();
+        if db.scan_in_progress(c.id).await.unwrap() {
+            match db.claim_scan(c.id).await {
+                Err(StorageError::Conflict(_)) => return,
+                Ok(_) => {
+                    let expired: i64 = sqlx::query_scalar(
+                        "SELECT locked_until < datetime('now') FROM scanner_state WHERE collection_id = ?",
+                    )
+                    .bind(c.id)
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap();
+                    if expired == 1 {
+                        continue;
+                    }
+                    panic!("boundary held but claim succeeded while still at-or-after now");
+                }
+                Err(other) => panic!("unexpected claim error: {other:?}"),
+            }
+        }
+        let (stored, now): (String, String) = sqlx::query_as(
+            "SELECT locked_until, datetime('now') FROM scanner_state WHERE collection_id = ?",
+        )
+        .bind(c.id)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_ne!(
+            stored, now,
+            "boundary equality must be held (>= rule): scan_in_progress=false with locked_until={stored} now={now}"
+        );
+    }
+    panic!("boundary test could not land in the same second after retries");
+}
+
 #[test]
 fn json_blobs_are_validated() {
     assert!(check_json_blob(r#"{"v":1}"#, 64).is_ok());

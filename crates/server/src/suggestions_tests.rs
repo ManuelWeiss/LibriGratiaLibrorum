@@ -253,7 +253,7 @@ async fn invisible_member_hidden_and_cross_user() {
     assert_eq!(v["total"], 0);
     let text = v.to_string();
     assert!(!text.contains("Isbn"), "no alice title leak: {text}");
-    assert!(!text.contains("Isbn"), "no alice title leak: {text}");
+    assert!(!text.contains("Dune"), "no alice title_author leak: {text}");
     // The cross group is equally invisible to alice (strict filter).
     let cross = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM merge_suggestions WHERE group_key = 'id:isbn:9789'",
