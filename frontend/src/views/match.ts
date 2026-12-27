@@ -1,5 +1,5 @@
 // Match-metadata panel: Open Library suggestions for one book
-// (suggest-only, plan §12 item 4 Draft v2: nothing is applied until
+// (suggest-only: nothing is applied until
 // the user checks fields and clicks Apply). Candidates come from
 // `listProviderCandidates` (writer-only server-side, so this panel
 // only ever mounts on editable books). No caching: every open
@@ -14,7 +14,7 @@
 // more than one suggestion, the first suggestion in the list wins.
 // ISBN renders as a reference-only line: the edit form has no
 // identifier inputs, so it is never sent (identifier editing stays
-// out of this slice). Candidate `cover_id` is a provider
+// out of scope). Candidate `cover_id` is a provider
 // identifier with no same-origin URL, so no image is rendered —
 // never a broken one (the book's own cover is `coverImg`'s job).
 //
@@ -68,7 +68,7 @@ function candidateRow(pick: CandidatePick): HTMLElement {
   ];
   if (candidate.isbn !== null) {
     // Reference only: the edit form has no identifier inputs in
-    // this slice, so the ISBN is displayed, never applied.
+    // out of scope, so the ISBN is displayed, never applied.
     lines.push(h("p", { class: "muted" }, `ISBN ${candidate.isbn} (reference only).`));
   }
   lines.push(

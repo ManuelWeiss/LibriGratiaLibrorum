@@ -1,8 +1,8 @@
-// Reader view (Phase 4 slices 1 + 2): book detail "Read" link →
+// Reader view: book detail "Read" link →
 // /reader/{uuid}?file={id} → parent fetches the inline content
 // endpoint and postMessages the bytes to the sandboxed iframe.
 //
-// Slice 1 placeholder test: the content GET is browser-stubbed
+// Placeholder test: the content GET is browser-stubbed
 // with deterministic bytes. Why not the real server bytes there:
 // the server legs (sniffed MIME, inline disposition, sandboxed
 // CSP, IDOR 404s, 401, Range 206/416) are proven Rust-side
@@ -14,9 +14,9 @@
 // seeded book detail itself is still real (no stub on the detail
 // GET). The placeholder needs the dev-fallback frame, so the test
 // stubs `GET /reader-config` to `dev-fallback` (the boot server
-// is configured isolated for the slice-2 tests below).
+// is configured isolated for the real-bytes tests below).
 //
-// Slice 2 tests use the REAL server bytes (no content stub): the
+// Real-bytes tests use the REAL server bytes (no content stub): the
 // seeded EPUBs are genuine parseable EPUBs (`scripts/make-epub.py`
 // shape), the parent fetches them via `/content`, and epub.js
 // bundled on the isolated reader origin renders TOC/title. Range
@@ -70,7 +70,7 @@ test("reader renders placeholder with stubbed mime/size, sandbox is allow-script
 
   const frame = page.frameLocator("iframe");
   await expect(frame.getByRole("heading", { name: BULK_ALPHA_TITLE })).toBeVisible();
-  // Phase 5 friendly fallback: no raw MIME/byte counts to users.
+  // Friendly fallback: no raw MIME/byte counts to users.
   // Actionable copy: names the not-configured reader origin and the
   // config keys an operator must set (the old "isn't switched on"
   // wording no longer matches).

@@ -1,6 +1,6 @@
 // Move / Copy panel, shared by book detail and the library bulk bar
 // (one component, no per-view forks). Destination names come from
-// `listCollections` (writable destinations only: plan §10) and the
+// `listCollections` (writable destinations only) and the
 // submit is a single `moveBooks` POST (`book_uuids`, `dest_collection`
 // name, `mode` `transfer` | `physical` | `copy`, 202 `{job_id, state}`).
 // Validation mirrors the server exactly: destination and mode are
@@ -15,7 +15,7 @@
 // with the `isConnected` guard, the Jobs-view shape) and the caller
 // re-renders on success. Non-admins keep the queued banner with no
 // poll/link and the panel closes (the selection is kept) — polling
-// their own move job is possible now but is a separate UX slice.
+// their own move job is possible now but is a separate UX concern.
 
 import { describeError } from "../api.js";
 import type { ViewCtx } from "../view.js";

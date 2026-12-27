@@ -1,5 +1,5 @@
 // Missing files: books whose file vanished from disk. The fix is a
-// rescan of the owning collection (Phase 4): writers/admins get an
+// rescan of the owning collection: writers/admins get an
 // inline Rescan per collection (one consistent blocking behavior,
 // the same POST the Collections page's writer path uses); the
 // collection name links to the Collections page.
@@ -70,7 +70,7 @@ export async function renderMissing(host: HTMLElement, ctx: ViewCtx): Promise<vo
         titleLink.href = `/books/${encodeURIComponent(item.book_uuid)}`;
         titleLink.textContent = displayTitle({ title: item.title, file_name: item.filename });
         titleLink.dataset.route = "";
-        // Per-collection fix (Phase 4): writers/admins get an inline
+        // Per-collection fix: writers/admins get an inline
         // Rescan right where the missing file is reported; the
         // collection name links to the Collections page.
         const collectionCell: Array<HTMLElement | string> = [link("/collections", item.collection_name)];

@@ -1,4 +1,4 @@
-// Merge suggestions (plan §12 item 4, suggest-only): groups from
+// Merge suggestions (suggest-only): groups from
 // shared identifiers / title+author. A separate /suggestions view
 // (not a duplicates extension) because the duplicates view is
 // exact-hash only, while suggestions carry a reason + confidence.
@@ -128,7 +128,7 @@ function buildGroupCard(
       text.textContent = `Merge ${chosen.length} books into "${survivorTitle}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
     }
     // Radio survivor picker — the same control as the Library and
-    // Duplicates merges (Phase 4 unification); first listed book is
+    // Duplicates merges; first listed book is
     // the default.
     const picker = h("div", {});
     chosen.forEach((book, index) => {

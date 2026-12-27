@@ -40,7 +40,7 @@ impl ApiError {
 /// RFC 9457 problem details (`application/problem+json`).
 ///
 /// `code` on [`ApiError`] becomes `title`; `message` becomes `detail`.
-/// `type` defaults to `about:blank` (no custom type URI in this slice).
+/// `type` defaults to `about:blank` (no custom type URI).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ProblemDetails {
     #[serde(rename = "type")]

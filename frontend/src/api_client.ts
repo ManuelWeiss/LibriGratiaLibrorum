@@ -94,7 +94,7 @@ function isBulkEditResponse(value: unknown): value is BulkEditResponse {
  * value sets it. `title` is a plain optional string: title cannot be
  * cleared (the server treats a null title like an absent title), so
  * the form rejects an empty title instead of sending a clear.
- * `identifiers` stays view-only in this slice: the form never sets
+ * `identifiers` stays view-only: the form never sets
  * it (scheme+value editing is its own UI problem).
  */
 export interface BookPatch {

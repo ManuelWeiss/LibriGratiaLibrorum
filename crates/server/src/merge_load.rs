@@ -20,7 +20,7 @@ pub(crate) async fn load_candidates(
     is_admin: bool,
     uuids: &[String],
 ) -> Result<Vec<MergeCandidate>, Response> {
-    // Phase 1: visibility for every book (never names the failing uuid).
+    // Step 1: visibility for every book (never names the failing uuid).
     let mut cands: Vec<MergeCandidate> = Vec::with_capacity(uuids.len());
     let mut affected_collections: Vec<i64> = Vec::new();
     for uuid in uuids {
@@ -78,7 +78,7 @@ pub(crate) async fn load_candidates(
             locked: std::collections::HashSet::new(),
         });
     }
-    // Phase 1 (continued): write on *every* affected collection.
+    // Step 1 (continued): write on *every* affected collection.
     match db
         .all_collections_writable(user_id, is_admin, &affected_collections)
         .await
@@ -90,7 +90,7 @@ pub(crate) async fn load_candidates(
             return Err(internal_error());
         }
     }
-    // Phase 2: locked-field sets (corrupt shapes fail closed, like edits).
+    // Step 2: locked-field sets (corrupt shapes fail closed, like edits).
     for cand in &mut cands {
         match lgl_calibre::locked_field_names(&cand.raw.metadata_locked_json) {
             Ok(set) => cand.locked = set,

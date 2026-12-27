@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backup/restore drill (plan §8.6) — seeds a small library, backs up, wipes,
+# Backup/restore drill — seeds a small library, backs up, wipes,
 # restores, and verifies convergence (reindex + rescan to zero).
 #
 # Runs against `lgl` + `lgl-server` on PATH (native or inside a

@@ -1,4 +1,4 @@
-//! Isolated reader origin tests (Phase 4 reader slice 2).
+//! Isolated reader origin tests.
 
 use axum::http::{HeaderMap, StatusCode};
 

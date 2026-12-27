@@ -1,4 +1,4 @@
-//! Progress-sync handler tests (Phase 4 §12 item 2).
+//! Progress-sync handler tests.
 //!
 //! Two-user fixture (alice writes, bob reads — see
 //! `contract_fixtures::fixture`): alice's book is invisible to bob,

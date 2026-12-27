@@ -1,4 +1,4 @@
-//! Progress-sync contract tests (Phase 4 §12 item 2).
+//! Progress-sync contract tests.
 
 use axum::http::StatusCode;
 

@@ -36,7 +36,7 @@ use crate::dto_users::{
 
 #[derive(Debug, Clone, OpenApi)]
 #[openapi(
-    info(title = "Libri gratia librorum API", version = env!("CARGO_PKG_VERSION"), description = "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy; admin-only user management and initiator-scoped job visibility + cancel)"),
+    info(title = "Libri gratia librorum API", version = env!("CARGO_PKG_VERSION"), description = "Library API: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy; admin-only user management and initiator-scoped job visibility + cancel"),
     paths(
         crate::health::healthz,
         crate::health::readyz,

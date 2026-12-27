@@ -39,8 +39,8 @@ function selectionCheckbox(
 }
 
 function shelfCard(book: BookDto, checkbox: HTMLInputElement, removeBtn: HTMLButtonElement): HTMLElement {
-  // Same hierarchy as the Library card (Phase 2), now shared here
-  // (Phase 5): authors in ink; series · year · language muted with
+  // Same hierarchy as the Library card, now shared here:
+  // authors in ink; series · year · language muted with
   // the display name; labeled ratings; progress as a thin bar.
   const meta: string[] = [];
   const series = seriesLabel(book.series, book.series_index);
@@ -351,7 +351,7 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
   }
 
   const booksHost = h("div", { class: "shelf-books" });
-  // Shelf settings (Phase 5): the Delete action lives here, never
+  // Shelf settings: the Delete action lives here, never
   // in the header row next to the layout toggle. The wrapper
   // (toggle + panel host) is mounted once; the toggle is wired
   // ONCE (it lives across re-renders), and the panel content is
@@ -413,7 +413,7 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
       // The settings panel reads the fresh name from renders.
       currentShelfName = shelf.name;
       const { controls: modeButtons } = buildModeButtons();
-      // No layout toggle for an empty shelf (Phase 5): it changes
+      // No layout toggle for an empty shelf: it changes
       // nothing until there is content.
       const head = h(
         "div",
@@ -425,7 +425,7 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
       booksHost.append(head);
       if (shelf.books.length === 0) {
         // The empty state carries the action: focus the add search
-        // above (Phase 5 — never a dead end).
+        // above (never a dead end).
         const addBtn = h("button", { type: "button", class: "btn btn-primary" }, "Add a book");
         addBtn.addEventListener("click", () => {
           addSearch.focus();
@@ -473,7 +473,7 @@ export async function renderShelfDetail(host: HTMLElement, ctx: ViewCtx): Promis
   const addSection = h("section", { class: "shelf-add" }, h("h2", {}, "Add a book"), addForm, addResults);
 
   clear(host);
-  // Add a book sits ABOVE the shelf contents (Phase 5): the primary
+  // Add a book sits ABOVE the shelf contents: the primary
   // action for an empty shelf used to be below the fold. Settings
   // (Delete) live at the very bottom, out of the header row.
   host.append(message, addSection, booksHost, settingsWrap);

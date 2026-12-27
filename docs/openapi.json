@@ -1035,7 +1035,7 @@
       },
       "MoveRequest": {
         "additionalProperties": false,
-        "description": "Whole-book move request (`POST /api/v1/books/move`): move whole\nbooks (book uuids = all their present files; file-level moves\nfollow split semantics and are out of scope) to a destination\ncollection named like a scan (`dest_collection`), in one of\nthree modes (`transfer` | `physical` | `copy`, plan §2.2):\n`transfer` copies no bytes (each present file must verifiably\nstill exist under the destination root — overlapping/nested\nroots); `physical` (managed → managed) copies to the same\nrelative path under the destination root, hash-verifies, re-homes\nin one transaction, then deletes the source bytes; `copy` (into a\nmanaged destination) does the same minus the source delete (new\nfile row, source untouched). Any other `mode` value is 422\n`not_yet_supported` (never silently accepted). Larger batches\nare 400 `invalid_input` (cap checked before de-duplication);\nuuids are de-duplicated. The work is queued as one `move_files`\njob, all-or-nothing validation up front.",
+        "description": "Whole-book move request (`POST /api/v1/books/move`): move whole\nbooks (book uuids = all their present files; file-level moves\nfollow split semantics and are out of scope) to a destination\ncollection named like a scan (`dest_collection`), in one of\nthree modes (`transfer` | `physical` | `copy`):\n`transfer` copies no bytes (each present file must verifiably\nstill exist under the destination root — overlapping/nested\nroots); `physical` (managed → managed) copies to the same\nrelative path under the destination root, hash-verifies, re-homes\nin one transaction, then deletes the source bytes; `copy` (into a\nmanaged destination) does the same minus the source delete (new\nfile row, source untouched). Any other `mode` value is 422\n`not_yet_supported` (never silently accepted). Larger batches\nare 400 `invalid_input` (cap checked before de-duplication);\nuuids are de-duplicated. The work is queued as one `move_files`\njob, all-or-nothing validation up front.",
         "example": {
           "book_uuids": [
             "00000000-0000-7000-8000-000000000001"
@@ -1095,7 +1095,7 @@
         "type": "object"
       },
       "ProblemDetails": {
-        "description": "RFC 9457 problem details (`application/problem+json`).\n\n`code` on [`ApiError`] becomes `title`; `message` becomes `detail`.\n`type` defaults to `about:blank` (no custom type URI in this slice).",
+        "description": "RFC 9457 problem details (`application/problem+json`).\n\n`code` on [`ApiError`] becomes `title`; `message` becomes `detail`.\n`type` defaults to `about:blank` (no custom type URI).",
         "properties": {
           "detail": {
             "type": "string"
@@ -1208,7 +1208,7 @@
         "type": "object"
       },
       "ProviderCandidateDto": {
-        "description": "One provider suggestion (candidates only; nothing is stored).\n`cover_id` is the provider's cover identifier (URL only in this\nslice — no cover bytes are fetched).",
+        "description": "One provider suggestion (candidates only; nothing is stored).\n`cover_id` is the provider's cover identifier (URL only —\nno cover bytes are fetched).",
         "properties": {
           "authors": {
             "items": {
@@ -1344,7 +1344,7 @@
         "type": "object"
       },
       "ReaderMode": {
-        "description": "Reader delivery mode. `isolated` means the configured separate\nreader origin (`reader_base_url`, no app cookies) serves the\nreader; `dev-fallback` is the warned same-origin degraded mode\n(plan §12 item 1), never the shipped default.",
+        "description": "Reader delivery mode. `isolated` means the configured separate\nreader origin (`reader_base_url`, no app cookies) serves the\nreader; `dev-fallback` is the warned same-origin degraded mode,\nnever the shipped default.",
         "enum": [
           "isolated",
           "dev-fallback"
@@ -2077,7 +2077,7 @@
             ]
           },
           "rank": {
-            "description": "Mode-dependent rank value (same semantics as Phase A): BM25 for\n`fulltext` (lower = better), cosine for `semantic` (higher =\ncloser), RRF fusion score for `hybrid` (higher = better).",
+            "description": "Mode-dependent rank value: BM25 for\n`fulltext` (lower = better), cosine for `semantic` (higher =\ncloser), RRF fusion score for `hybrid` (higher = better).",
             "format": "double",
             "type": "number"
           },
@@ -2266,7 +2266,7 @@
     }
   },
   "info": {
-    "description": "Library API (Phase 3: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy; admin-only user management and initiator-scoped job visibility + cancel)",
+    "description": "Library API: health + auth sessions + authz-filtered reads + book detail, per-file downloads, covers, bearer tokens, FTS search, missing/duplicate listings, per-user shelves, metadata edit (scalars + authors/tags/identifiers) + all-or-nothing bulk edit; OPDS 1.2 feeds (paginated) + OpenSearch description + SSE realtime on the same SQL policy; admin-only user management and initiator-scoped job visibility + cancel",
     "license": {
       "identifier": "MIT OR Apache-2.0",
       "name": "MIT OR Apache-2.0"
@@ -3503,7 +3503,7 @@
     },
     "/api/v1/books/move": {
       "post": {
-        "description": "Queue a whole-book move to another collection (plan §2.2) in one of three modes. `mode=transfer`: no bytes are copied; each present file must verifiably still exist under the destination collection's root (overlapping/nested roots — the way books leave readonly collections); the job re-homes every present file in a single transaction, joining an existing destination book on exact content-hash match instead of duplicating bytes, and the moved rows carry a marker history so the source scan never resurrects them. `mode=physical`: managed→managed only; files are copied to the same relative path under the destination root, hash-verified at the destination, re-homed in a single transaction, and only then deleted from the source (the source stays authoritative until verify+commit). `mode=copy`: into a managed destination; same copy pipeline minus the source delete — a new file row joins an existing destination book on exact content-hash match or stays linked to the source book (single book per side). The request is 202 `{job_id, state}`; one `move_files` job verifies and commits. `mode` must be exactly `transfer`, `physical` or `copy` (any other value is 422 `not_yet_supported`). Invisible and nonexistent books or collections are the identical 404; missing read on a source or write on the destination is the generic 422 (no oracle, bulk-edit precedent); whole request rejected with zero writes on any failure. Max 100 book uuids (else 400; deduplicated).",
+        "description": "Queue a whole-book move to another collection in one of three modes. `mode=transfer`: no bytes are copied; each present file must verifiably still exist under the destination collection's root (overlapping/nested roots — the way books leave readonly collections); the job re-homes every present file in a single transaction, joining an existing destination book on exact content-hash match instead of duplicating bytes, and the moved rows carry a marker history so the source scan never resurrects them. `mode=physical`: managed→managed only; files are copied to the same relative path under the destination root, hash-verified at the destination, re-homed in a single transaction, and only then deleted from the source (the source stays authoritative until verify+commit). `mode=copy`: into a managed destination; same copy pipeline minus the source delete — a new file row joins an existing destination book on exact content-hash match or stays linked to the source book (single book per side). The request is 202 `{job_id, state}`; one `move_files` job verifies and commits. `mode` must be exactly `transfer`, `physical` or `copy` (any other value is 422 `not_yet_supported`). Invisible and nonexistent books or collections are the identical 404; missing read on a source or write on the destination is the generic 422 (no oracle, bulk-edit precedent); whole request rejected with zero writes on any failure. Max 100 book uuids (else 400; deduplicated).",
         "operationId": "move_books",
         "requestBody": {
           "content": {
@@ -3789,7 +3789,7 @@
     },
     "/api/v1/books/{uuid}/files/{file_id}/content": {
       "get": {
-        "description": "Inline content of one exact `book_files` row for the reader (Phase 4). Same per-file read as download (IDOR-safe identical 404, 401 unauthenticated), MIME sniffed from content, bytes streamed from the single opened fd, `Content-Disposition: inline` with no filename. Single `Range: bytes=start-end`, `bytes=start-`, `bytes=-suffix` is honoured with 206 + `Content-Range`; invalid/unsatisfiable and multi-range requests are 416 with `Content-Range: bytes */total` (no `multipart/byteranges`). No `Range` is 200 whole-file. The download endpoint never honours `Range`. Example: `Content-Type: application/epub+zip`, `Content-Disposition: inline`, `Content-Security-Policy: default-src 'none'; sandbox`, `Accept-Ranges: bytes`.",
+        "description": "Inline content of one exact `book_files` row for the reader. Same per-file read as download (IDOR-safe identical 404, 401 unauthenticated), MIME sniffed from content, bytes streamed from the single opened fd, `Content-Disposition: inline` with no filename. Single `Range: bytes=start-end`, `bytes=start-`, `bytes=-suffix` is honoured with 206 + `Content-Range`; invalid/unsatisfiable and multi-range requests are 416 with `Content-Range: bytes */total` (no `multipart/byteranges`). No `Range` is 200 whole-file. The download endpoint never honours `Range`. Example: `Content-Type: application/epub+zip`, `Content-Disposition: inline`, `Content-Security-Policy: default-src 'none'; sandbox`, `Accept-Ranges: bytes`.",
         "operationId": "book_file_content",
         "parameters": [
           {
@@ -4039,7 +4039,7 @@
     },
     "/api/v1/books/{uuid}/progress": {
       "get": {
-        "description": "The caller's reading position + rating for one visible book (Phase 4 progress sync). Storage is `user_book_state` (rating column + `progress_json` blob). `percent` is 0..=100 (KOReader `percent`, Kobo `percentRead`); `cfi` is the EPUB CFI (Kobo locator); `page` is the KOReader page; `position_hex` is an opaque hex locator verbatim; `rating` is 0..=10 mirroring `source_rating`. A never-read book is 200 with every optional field null (never 404); invisible/nonexistent/hidden uuids are the identical 404. Same session/bearer rules as every other route (no third-party auth); GET needs the read scope.",
+        "description": "The caller's reading position + rating for one visible book. Storage is `user_book_state` (rating column + `progress_json` blob). `percent` is 0..=100 (KOReader `percent`, Kobo `percentRead`); `cfi` is the EPUB CFI (Kobo locator); `page` is the KOReader page; `position_hex` is an opaque hex locator verbatim; `rating` is 0..=10 mirroring `source_rating`. A never-read book is 200 with every optional field null (never 404); invisible/nonexistent/hidden uuids are the identical 404. Same session/bearer rules as every other route (no third-party auth); GET needs the read scope.",
         "operationId": "get_progress",
         "parameters": [
           {
@@ -4089,7 +4089,7 @@
         ]
       },
       "put": {
-        "description": "Record the caller's reading position + rating for one visible book (Phase 4 progress sync). Partial merge, last-writer-wins per user+book on the server clock: absent keys keep the stored value, explicit null clears, a value sets; empty `{}` returns the current state without a write. `percent` is 0..=100 (KOReader `percent` / Kobo `percentRead`), `page` 1..=100000, `rating` 0..=10 (mirroring `source_rating` — never the global rating), `cfi` ≤2048 chars (Kobo locator), `position_hex` ≤512 chars opaque verbatim; any out-of-range value is 400 `invalid_input` (never clamped). `file_id`/`file_uuid` annotate the file read and must belong to this book, else 400 (both spellings are stored when annotated, so split follows the file). Invisible/nonexistent/hidden uuids are the identical 404 (outranks 400). Same session/bearer rules as every other route (no third-party auth); PUT needs the write scope (read-scoped bearer is the identical 401). `updated_at` is always server time; repeated identical PUTs store the same position.",
+        "description": "Record the caller's reading position + rating for one visible book. Partial merge, last-writer-wins per user+book on the server clock: absent keys keep the stored value, explicit null clears, a value sets; empty `{}` returns the current state without a write. `percent` is 0..=100 (KOReader `percent` / Kobo `percentRead`), `page` 1..=100000, `rating` 0..=10 (mirroring `source_rating` — never the global rating), `cfi` ≤2048 chars (Kobo locator), `position_hex` ≤512 chars opaque verbatim; any out-of-range value is 400 `invalid_input` (never clamped). `file_id`/`file_uuid` annotate the file read and must belong to this book, else 400 (both spellings are stored when annotated, so split follows the file). Invisible/nonexistent/hidden uuids are the identical 404 (outranks 400). Same session/bearer rules as every other route (no third-party auth); PUT needs the write scope (read-scoped bearer is the identical 401). `updated_at` is always server time; repeated identical PUTs store the same position.",
         "operationId": "put_progress",
         "parameters": [
           {
@@ -4708,7 +4708,7 @@
     },
     "/api/v1/reader-config": {
       "get": {
-        "description": "Reader delivery configuration (Phase 4 slice 1). Authenticated, any scope. Reports the isolated reader origin or its absence (dev fallback); contains no secrets.",
+        "description": "Reader delivery configuration. Authenticated, any scope. Reports the isolated reader origin or its absence (dev fallback); contains no secrets.",
         "operationId": "reader_config",
         "responses": {
           "200": {

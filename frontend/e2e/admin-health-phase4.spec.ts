@@ -1,4 +1,4 @@
-// Phase 4 (Admin & health): job state badges + relative times +
+// Admin & health: job state badges + relative times +
 // sticky Actions, user labels/badges/session redaction/reset
 // disclosure, collections list-first + labels + descriptive mode
 // options, duplicates title-first heading, missing per-collection

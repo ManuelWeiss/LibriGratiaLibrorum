@@ -1,4 +1,4 @@
-//! Reference-transfer tests (plan §2.2): HTTP matrix + job execution.
+//! Reference-transfer tests: HTTP matrix + job execution.
 //!
 //! The fixture (`test_library::move_fixture`) nests `dst` under
 //! `src` so every file is verifiably under both roots. Transfer

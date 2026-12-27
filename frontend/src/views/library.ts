@@ -13,7 +13,7 @@
 // the search endpoint rejects an empty `q` (400), so no match-all
 // facet fetch exists; the facet rail renders in search mode only.
 // Facets in browse need a server change (facet support on /books or
-// an empty-q match-all) — deliberately out of slice.
+// an empty-q match-all) — deliberately out of scope.
 // Layouts: grid, list, and by-author (one row per author, see
 // `groupByAuthor`). Clicking an author row header filters the normal
 // grid to that author (FTS text search; see `pickAuthor`).
@@ -69,7 +69,7 @@ const BULK_EDIT_DESCRIPTION_MAX = 65536;
 const BULK_EDIT_RELATION_MAX_ENTRIES = 100;
 const BULK_EDIT_RATING_MIN = 0;
 const BULK_EDIT_RATING_MAX = 10;
-// Server batch cap (Phase 3 drive-by): the shelf-batch, bulk-edit
+// Server batch cap: the shelf-batch, bulk-edit
 // and move endpoints each accept at most 100 uuids (400 above).
 // The session selection can exceed that across pages, so the
 // bar disables those three surfaces past 100 with a muted note.
@@ -121,7 +121,7 @@ interface BulkFieldDef {
 }
 
 // Same fields, labels, and input shapes as the single-book form in
-// `views/book.ts` (identifiers stay out, same as slice 1). `title`
+// `views/book.ts` (identifiers stay out). `title`
 // has no Clear: it cannot be cleared (server treats null like absent).
 const BULK_EDIT_FIELDS: BulkFieldDef[] = [
   { key: "title", label: "Title", kind: "text", maxLength: BULK_EDIT_FIELD_MAX, canClear: false },
@@ -305,7 +305,7 @@ function selectionCheckbox(
   return input;
 }
 
-// progressBar lives in ui.ts (shared with shelves.ts, Phase 5).
+// progressBar lives in ui.ts (shared with shelves.ts).
 
 function bookCard(book: BookDto, checkbox: HTMLInputElement): HTMLElement {
   // Metadata hierarchy, capped at three facts (DESIGN.md book-card):
@@ -500,7 +500,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   // offers the way back. Mode toggles keep it (grid/list of the same
   // filtered set); a fresh search submit or facet pick clears it.
   let authorFilter: string | null = null;
-  // Collection filter (Phase 6, `/library?collection=<name>`): narrows
+  // Collection filter (`/library?collection=<name>`): narrows
   // both browse and search to one collection by name (the Collections
   // page links here, per-collection). Like the author filter, the
   // banner in `render` offers the way back.
@@ -1332,7 +1332,7 @@ export async function renderLibrary(host: HTMLElement, ctx: ViewCtx): Promise<vo
   syncToggle();
   modeButtons.append(gridBtn, listBtn, authorsBtn);
 
-  // Continue Reading rail (Phase 6): the caller's in-progress books,
+  // Continue Reading rail: the caller's in-progress books,
   // most recently read first. Built once at mount (not per-render) so
   // live repaints never re-fetch it; a fetch failure hides the rail
   // rather than blocking the library list (the server stays source

@@ -1,4 +1,4 @@
-// Phase 3 (Book detail): sticky header with the primary Read
+// Book detail: sticky header with the primary Read
 // action above the fold, no duplicated Title row, compact
 // progress strip with ONE labeled Source/Your ratings group,
 // short Files-table actions, the right rail at wide viewports,

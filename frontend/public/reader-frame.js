@@ -1,10 +1,10 @@
-// Reader placeholder frame (Phase 4 slice 1, dev-fallback only).
+// Reader placeholder frame (dev-fallback only).
 // Rendered inside <iframe sandbox="allow-scripts">: it receives the
 // book bytes from the cookie-authed parent via postMessage and
 // shows the title plus an actionable "not configured" message
-// (Phase 5 — no raw MIME/byte counts to users; the message names
+// (no raw MIME/byte counts to users; the message names
 // the reader origin config keys so the operator can act). epub.js
-// replaces this in slice 2 on the isolated reader origin; this
+// replaces this on the isolated reader origin; this
 // file is never the shipped default. All rendering is text nodes
 // (no innerHTML).
 
@@ -18,7 +18,7 @@ function renderBook(data) {
   host.replaceChildren();
   const heading = document.createElement("h1");
   heading.append(text(data.title));
-  // Friendly fallback (Phase 5): no raw MIME/byte counts to users.
+  // Friendly fallback: no raw MIME/byte counts to users.
   // The feature is code-complete; this frame renders only when no
   // reader origin is configured (dev-fallback), so the note says
   // so and names the config keys an operator must set.

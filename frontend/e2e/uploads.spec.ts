@@ -1,4 +1,4 @@
-// Managed uploads + watched import folder (plan §12 item 5).
+// Managed uploads + watched import folder.
 // API uploads go through the browser session (FormData carries
 // the session cookie); the watched path drops a file into the
 // boot scratch watched dir.

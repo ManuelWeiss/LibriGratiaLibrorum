@@ -1,4 +1,4 @@
-//! Inline content tests (Phase 4 reader slice 1).
+//! Inline content tests.
 
 use axum::http::StatusCode;
 

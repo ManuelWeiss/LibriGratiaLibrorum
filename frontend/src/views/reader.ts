@@ -1,9 +1,9 @@
-// Reader view (Phase 4 slice 2): cookie-authed parent + sandboxed
+// Reader view: cookie-authed parent + sandboxed
 // iframe. The parent fetches the book bytes same-origin from the
 // inline content endpoint, then postMessages them to the iframe
 // (`{type:'lgl:book', mime, title, buffer}`). The iframe carries
-// `sandbox="allow-scripts"` ONLY — never `allow-same-origin`
-// (plan §12): with both, same-origin script could reach the app
+// `sandbox="allow-scripts"` ONLY — never `allow-same-origin`;
+// with both, same-origin script could reach the app
 // cookies/DOM. Isolated mode points at the configured reader
 // origin (no app cookies there, Host-header routing — see
 // `crates/server/src/reader_origin.rs`) and renders with epub.js
@@ -11,17 +11,17 @@
 // is the warned same-origin dev fallback (`/reader-frame.html`
 // placeholder, console.warn).
 //
-// Bytes choice (slice 2, documented): kept whole-file
+// Bytes choice (documented): kept whole-file
 // `postMessage` over a short-lived single-use token fetch. No token
 // table to expire/revoke/log, and the reader origin stays
 // credential-free; the parent already holds the session. Tradeoff:
 // the whole EPUB is buffered in the parent and cloned into the
 // iframe (chunking would add assembly state without removing the
-// buffering). `Range` on `/content` (same slice) is the escape
+// buffering). `Range` on `/content` is the escape
 // hatch for a later direct-fetch design. Archive buffer is one
 // `ArrayBuffer` (no chunking) for the same reason.
 //
-// Progress sync (Phase 4 §12 item 2, KOReader/Kobo-compatible):
+// Progress sync (KOReader/Kobo-compatible):
 // the isolated reader origin carries no cookies and `connect-src
 // 'none'`, so it cannot PUT `/progress` itself. Instead the epub.js
 // reader postMessages `{type:'lgl:progress', cfi, percent?}` on
@@ -104,7 +104,7 @@ export async function renderReader(host: HTMLElement, ctx: ViewCtx): Promise<voi
   }
 
   clear(host);
-  // Sticky sub-header (Phase 5): Back to book + title + file
+  // Sticky sub-header: Back to book + title + file
   // switcher (when the book has >1 file), always reachable.
   const header = h("div", { class: "reader-subhead" });
   header.append(

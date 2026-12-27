@@ -11,7 +11,7 @@ pub struct SearchQuery {
     pub q: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-    /// Limit the search to one collection by NAME (Phase 6; same
+    /// Limit the search to one collection by NAME (same
     /// resolution rule as `?collection=` on `/books`).
     pub collection: Option<String>,
 }
@@ -140,7 +140,7 @@ pub struct TextSearchHitDto {
     pub chapter_title: Option<String>,
     pub location: Option<String>,
     pub snippet: String,
-    /// Mode-dependent rank value (same semantics as Phase A): BM25 for
+    /// Mode-dependent rank value: BM25 for
     /// `fulltext` (lower = better), cosine for `semantic` (higher =
     /// closer), RRF fusion score for `hybrid` (higher = better).
     pub rank: f64,

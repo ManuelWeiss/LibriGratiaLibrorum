@@ -1,4 +1,4 @@
-//! Reader-config tests (Phase 4 reader slice 1).
+//! Reader-config tests.
 
 use axum::http::StatusCode;
 

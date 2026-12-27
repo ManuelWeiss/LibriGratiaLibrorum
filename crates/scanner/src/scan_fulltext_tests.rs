@@ -86,7 +86,7 @@ async fn scan_without_embedder_is_text_only() {
         .fetch_one(db.pool())
         .await
         .unwrap();
-    assert!(n > 0, "Phase A text chunks still indexed");
+    assert!(n > 0, "text chunks still indexed");
     assert_eq!(vec_count(&db).await, 0);
     assert!(!db.has_vectors().await.unwrap());
 }

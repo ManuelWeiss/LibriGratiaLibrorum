@@ -10,8 +10,8 @@ and contract violations from malformed/hostile inputs.
 * Rust (stable) + the workspace built (`cargo build`).
 * Python 3.13 with pip (the image has no pip/ensurepip):
   ```sh
-  curl -sS https://bootstrap.pypa.io/get-pip.py -o /tmp/opencode/get-pip.py
-  python3 /tmp/opencode/get-pip.py --user --break-system-packages
+  curl -sS https://bootstrap.pypa.io/get-pip.py -o /tmp/lgl-get-pip.py
+  python3 /tmp/lgl-get-pip.py --user --break-system-packages
   pip install --break-system-packages -r fuzz/http/requirements.txt
   ```
 * Verify: `schemathesis --version` (4.36.2), `rustc --version`.

@@ -72,7 +72,7 @@ pub(crate) async fn bulk_edit_book(
         Ok(db) => db,
         Err(resp) => return resp,
     };
-    // Phase 1: visibility + write for every book, before any locked
+    // Step 1: visibility + write for every book, before any locked
     // check (locked status of an invisible book must never leak).
     let mut loaded: Vec<(lgl_storage::VisibleBookRow, lgl_storage::BookRow)> = Vec::new();
     for uuid in &uuids {
@@ -85,7 +85,7 @@ pub(crate) async fn bulk_edit_book(
             _ => return not_editable_response(),
         }
     }
-    // Phase 2: locked fields for every book.
+    // Step 2: locked fields for every book.
     for (_detail, raw) in &loaded {
         if let Err(resp) = locked_check(&req.patch, raw) {
             return resp;

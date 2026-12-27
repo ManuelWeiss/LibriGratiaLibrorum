@@ -1,4 +1,4 @@
-// Progress sync (Phase 4 §12 item 2, KOReader/Kobo-compatible
+// Progress sync (KOReader/Kobo-compatible
 // `GET`/`PUT /api/v1/books/{uuid}/progress`): set → reload →
 // restored, cross-user isolation (bob never sees alice's row),
 // invalid percent / foreign file → 400, book-detail display +
@@ -173,7 +173,7 @@ test("book detail shows X% read and Your rating persists across reload", async (
   expect(put.status).toBe(200);
 
   await searchLibrary(page, BULK_ALPHA_TITLE);
-  // Scoped to the results grid: since Phase 6 the Continue Reading
+  // Scoped to the results grid: the Continue Reading
   // rail also links this title (deep-link into the reader), and an
   // unscoped name match would hit both.
   await page.locator(".library-main").getByRole("link", { name: BULK_ALPHA_TITLE }).click();

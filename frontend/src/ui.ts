@@ -1,6 +1,6 @@
 // Tiny DOM helpers. Everything renders through text nodes
 // (textContent / append), never innerHTML: book metadata arrives from
-// the server and must be escaped by default (plan §10.2).
+// the server and must be escaped by default.
 
 import type { AuthorRef } from "./api_dto.js";
 

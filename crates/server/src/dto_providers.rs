@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 /// One provider suggestion (candidates only; nothing is stored).
-/// `cover_id` is the provider's cover identifier (URL only in this
-/// slice — no cover bytes are fetched).
+/// `cover_id` is the provider's cover identifier (URL only —
+/// no cover bytes are fetched).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct ProviderCandidateDto {
     pub ol_key: String,
@@ -27,7 +27,7 @@ pub struct ProviderCandidatesResponse {
 #[derive(Debug, Clone, Default, Deserialize, IntoParams, ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ProviderCandidatesQuery {
-    /// Which metadata provider to query (`openlibrary` in this slice;
+    /// Which metadata provider to query (`openlibrary`;
     /// absent means `openlibrary`).
     pub provider: Option<String>,
 }

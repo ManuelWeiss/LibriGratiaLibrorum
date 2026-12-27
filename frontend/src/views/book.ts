@@ -160,13 +160,13 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   if (detail.pubdate) meta.push(["Published", detail.pubdate]);
   if (detail.language) meta.push(["Language", languageName(detail.language) ?? detail.language]);
   // No Title row (the h1 carries it) and no Rating row: the source
-  // rating lives in the merged ratings group below (Phase 3).
+  // rating lives in the merged ratings group below.
   const dl = h("dl", { class: "meta-list" });
   for (const [term, value] of meta) {
     dl.append(h("dt", {}, term), h("dd", {}, value));
   }
 
-  // Your progress + rating (Phase 4 progress sync, `user_book_state`):
+  // Your progress + rating (progress sync, `user_book_state`):
   // "X% read · Last read …" from the detail DTO's display fields,
   // and a per-user rating (0..=10, the imported `source_rating`
   // range) saved through the partial PUT — the save never erases
@@ -225,7 +225,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
       await renderBook(host, ctx, "Rating cleared.");
     })();
   });
-  // ONE labeled ratings group (Phase 3): "Source rating" is the
+  // ONE labeled ratings group: "Source rating" is the
   // imported value (editable via the Edit metadata form below,
   // unchanged); "Your rating" is the per-user value saved through
   // putProgress with the same save/clear behavior + validation.
@@ -298,7 +298,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
         }
         syncSplit();
       });
-      // Short action buttons (Phase 3): the filename already sits
+      // Short action buttons: the filename already sits
       // in the File cell, so the full-filename links were noise.
       const download = document.createElement("a");
       download.href = `/api/v1/books/${encodeURIComponent(detail.uuid)}/files/${file.id}/download`;
@@ -353,7 +353,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
   }
 
   // Add to shelf: the existing picker, relocated into the sticky
-  // header actions (Phase 3) - no longer a standalone section.
+  // header actions - no longer a standalone section.
   const shelfSection = h("section", { class: "book-detail-shelf" }, h("h2", {}, "Add to shelf"));
   const shelfStatus = h("div", {});
   shelfSection.append(shelfStatus);
@@ -407,8 +407,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     shelfSection.append(h("p", { class: "muted" }, "Shelf picker unavailable."));
   }
 
-  // Edit-metadata section (single-book slice; bulk edit is a later
-  // slice). No form at all when the server says the caller cannot
+  // Edit-metadata section. No form at all when the server says the caller cannot
   // write — the PATCH gate stays server-side regardless.
   let editSection: HTMLElement | null = null;
   if (detail.editable) {
@@ -528,7 +527,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
         // emptied nullable field sends explicit null (server: null =
         // clears), and an emptied author/tag list sends [] (server:
         // empty list = clears). Identifiers have no inputs here (view-
-        // only this slice) and are never sent.
+        // only) and are never sent.
         const patch: BookPatch = {};
         const newTitle = titleInput.value.trim();
         if (newTitle === "") {
@@ -678,7 +677,7 @@ export async function renderBook(host: HTMLElement, ctx: ViewCtx, flash?: string
     );
   }
 
-  // Sticky header primary actions (Phase 3, DESIGN.md Layout
+  // Sticky header primary actions (DESIGN.md Layout
   // book-detail): Read above the fold. A single readable file
   // links straight to the reader; multiple files open a small
   // picker panel (one Read per file). Download takes the first

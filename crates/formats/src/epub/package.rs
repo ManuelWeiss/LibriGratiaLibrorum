@@ -189,7 +189,7 @@ pub(crate) fn read_package<'a, R: Read + Seek>(
     if archive.len() > limits.max_entries as usize {
         return Err(FormatError::LimitExceeded("archive entry count"));
     }
-    // Plan §5: no absolute/`..` entries and path length cap apply to
+    // No absolute/`..` entries and path length cap apply to
     // the whole archive, not only to entries we happen to read.
     for i in 0..archive.len() {
         let file = archive

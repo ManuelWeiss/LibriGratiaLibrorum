@@ -1,5 +1,5 @@
-//! Metadata providers (plan §12 item 3): suggestions fetched through the
-//! [`crate::egress`] guard, never persisted in this slice.
+//! Metadata providers: suggestions fetched through the
+//! [`crate::egress`] guard, never persisted.
 
 pub(crate) mod openlibrary;
 
@@ -8,8 +8,8 @@ pub(crate) mod openlibrary;
 /// list (see `provider_candidates`), never 404.
 pub(crate) const SUPPORTED_PROVIDERS: &[&str] = &["openlibrary"];
 
-/// One external candidate (suggestion only; the match-and-merge UI that
-/// would accept it is a later slice, and nothing here is stored).
+/// One external candidate (suggestion only; no match-and-merge UI
+/// accepts it here, and nothing is stored).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProviderCandidate {
     pub(crate) ol_key: String,

@@ -20,7 +20,7 @@ lines.push(" * (run from the frontend/ directory).");
 lines.push(" *");
 lines.push(" * Hand-maintained sections (marked, not token-derived): the");
 lines.push(" * universal :focus-visible rule, the derived spacing/layout");
-lines.push(" * shims at the end (pixel-identical copies of pre-Phase-0 values");
+lines.push(" * shims at the end (pixel-identical copies of original values");
 lines.push(" * that have no DESIGN.md token yet), and the dark-scheme");
 lines.push(" * banner/info overrides (DESIGN.md defines no dark banner/info");
 lines.push(" * tokens). Shims exist only so style.css/reader.css carry no");
@@ -93,7 +93,7 @@ for (const [name, v] of Object.entries(tokens.color)) {
   lines.push(`    --color-${name.slice(5)}: ${hex(v)};`);
 }
 lines.push("    /* Dark banner/info: DESIGN.md has no dark tokens for these");
-lines.push("     * roles; values copied from the pre-Phase-0 stylesheet. */");
+lines.push("     * roles; values copied from the original stylesheet. */");
 lines.push("    --color-banner-bg: #450a0a;");
 lines.push("    --color-banner-fg: #fecaca;");
 lines.push("    --color-info-bg: #172554;");

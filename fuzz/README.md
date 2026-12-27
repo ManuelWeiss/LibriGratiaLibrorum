@@ -21,4 +21,4 @@ cargo +nightly fuzz run mobi -- -max_total_time=5
 
 The two `-max_total_time=5` runs are the deterministic
 one-shot smoke step (few seconds each) a future CI job could
-run. CI wiring is out of scope for this slice.
+run. CI wiring is out of scope.
