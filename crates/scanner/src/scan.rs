@@ -11,14 +11,19 @@ use lgl_storage::{BookFileRow, Db, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-fn missing_root_warning(coll: &lgl_storage::CollectionRow) -> String {
-    if coll.backend == "s3" {
-        "s3 collection cannot be scanned locally (backend s3); nothing marked missing".to_string()
+pub(crate) fn missing_root_warning(coll: &lgl_storage::CollectionRow, action: &str) -> String {
+    // The scan report notes that nothing was marked missing; the watch
+    // setup bail carries no such note. Both share the same backend
+    // diagnosis so a `NULL` local root is never blamed on s3.
+    let note = if action == "scanned" {
+        "; nothing marked missing"
     } else {
-        format!(
-            "collection {} has no root_path configured; nothing marked missing",
-            coll.name
-        )
+        ""
+    };
+    if coll.backend == "s3" {
+        format!("s3 collection cannot be {action} locally (backend s3){note}")
+    } else {
+        format!("collection {} has no root_path configured{note}", coll.name)
     }
 }
 
@@ -100,7 +105,7 @@ pub async fn scan_collection(
         }
     }
     let Some(root_path) = coll.root_path.as_deref() else {
-        let warning = missing_root_warning(&coll);
+        let warning = missing_root_warning(&coll, "scanned");
         return Ok(ScanReport {
             collection: coll.name,
             outcome: ScanOutcome::Aborted,
@@ -192,7 +197,7 @@ pub(crate) async fn run_scan(
             collection: coll.name.clone(),
             outcome: ScanOutcome::Aborted,
             generation,
-            warnings: vec![missing_root_warning(coll)],
+            warnings: vec![missing_root_warning(coll, "scanned")],
             ..Default::default()
         });
     };

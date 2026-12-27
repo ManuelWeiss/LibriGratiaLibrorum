@@ -271,6 +271,57 @@ async fn null_root_path_distinguishes_backend() {
     );
 }
 
+#[test]
+fn missing_root_warning_distinguishes_backend_for_watch() {
+    fn row(name: &str, backend: &str) -> lgl_storage::CollectionRow {
+        lgl_storage::CollectionRow {
+            id: 1,
+            uuid: "00000000-0000-0000-0000-000000000001".to_string(),
+            name: name.to_string(),
+            root_path: None,
+            mode: "readonly".to_string(),
+            follow_symlinks: false,
+            scan_interval_secs: None,
+            settings_json: "{}".to_string(),
+            owner_user_id: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            backend: backend.to_string(),
+            s3_bucket: None,
+            s3_prefix: None,
+            s3_region: None,
+            s3_endpoint: None,
+        }
+    }
+    let s3 = crate::scan::missing_root_warning(&row("cloud", "s3"), "watched");
+    assert!(
+        s3.contains("cannot be watched locally (backend s3)"),
+        "s3 watch must keep the s3 text: {s3}"
+    );
+    let local = crate::scan::missing_root_warning(&row("main", "local"), "watched");
+    assert!(
+        local.contains("main") && local.contains("root_path"),
+        "local watch must name the collection: {local}"
+    );
+    assert!(
+        !local.contains("backend s3"),
+        "local watch must not blame s3: {local}"
+    );
+    let scanned_s3 = crate::scan::missing_root_warning(&row("cloud", "s3"), "scanned");
+    assert!(
+        scanned_s3.contains("cannot be scanned locally (backend s3)"),
+        "s3 scan must keep the s3 text: {scanned_s3}"
+    );
+    let scanned_local = crate::scan::missing_root_warning(&row("main", "local"), "scanned");
+    assert!(
+        scanned_local.contains("main") && scanned_local.contains("root_path"),
+        "local scan must name the collection: {scanned_local}"
+    );
+    assert!(
+        !scanned_local.contains("backend s3"),
+        "local scan must not blame s3: {scanned_local}"
+    );
+}
+
 #[tokio::test]
 async fn only_completed_marks_missing() {
     assert!(ScanOutcome::Completed.may_mark_missing());

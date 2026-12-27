@@ -19,7 +19,7 @@ impl Watcher {
     ) -> anyhow::Result<()> {
         let coll = db.get_collection_by_name(&collection).await?;
         let Some(root_path) = coll.root_path.as_deref() else {
-            anyhow::bail!("s3 collection cannot be watched locally (backend s3)");
+            anyhow::bail!("{}", crate::scan::missing_root_warning(&coll, "watched"));
         };
         let root = PathBuf::from(root_path);
         let settle = Duration::from_secs(opts.settle_secs);
