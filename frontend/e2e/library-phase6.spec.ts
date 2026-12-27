@@ -1,4 +1,4 @@
-// Phase 6 (Continue Reading + per-collection Library filter):
+// Continue Reading + per-collection Library filter:
 // the reading rail renders the caller's in-progress books above the
 // search bar and stays hidden when there are none; `/library?collection=`
 // narrows the listing with a banner and a way back; collection rows

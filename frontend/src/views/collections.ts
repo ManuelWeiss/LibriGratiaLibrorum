@@ -10,7 +10,7 @@
 // - Non-admin writers: Rescan keeps the INLINE path (blocking, the
 //   existing counts banner) even though the jobs endpoint is now
 //   initiator-scoped and non-admins could poll their own scan job —
-//   lifting the poll for writers is a separate UX slice, not done
+//   lifting the poll for writers is a separate UX concern, not done
 //   here (only the Jobs view itself was lifted).
 
 import { describeError, type CollectionDto, type ScanResponse } from "../api.js";
@@ -88,7 +88,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
 
   const modeSelect = document.createElement("select");
   modeSelect.setAttribute("aria-label", "Mode");
-  // Descriptive option labels (Phase 4): the values stay the API's
+  // Descriptive option labels: the values stay the API's
   // readonly/managed; the labels explain what they mean in plain
   // language instead of the bare tokens.
   for (const [mode, label] of [
@@ -102,7 +102,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
   }
 
   // Labeled stacked form (label typography; placeholders are hints).
-  // The form sits BELOW the table (Phase 4): existing collections
+  // The form sits BELOW the table: existing collections
   // outrank creation in steady state; see the append order below.
   const createForm = h(
     "form",
@@ -124,7 +124,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
     const tbody = h("tbody", {});
     for (const collection of rows) {
       // The name links into the per-collection Library view
-      // (`/books?collection=<name>`, Phase 6): the user lands on
+      // (`/books?collection=<name>`): the user lands on
       // that collection's books with the filter banner up. (`/books`
       // is the Library's path alias; `/library` is not a route.)
       const nameLink = link(
@@ -305,7 +305,7 @@ export async function renderCollections(host: HTMLElement, ctx: ViewCtx): Promis
   });
 
   paint(collections);
-  // Table first (Phase 4): the list is the page's primary content;
+  // Table first: the list is the page's primary content;
   // the create form follows it.
   host.append(h("div", { class: "page-head" }, h("h1", {}, "Collections")), status, listHost, createForm);
 

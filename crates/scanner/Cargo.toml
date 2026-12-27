@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Collection walking, diffing, move detection (Phase 1+). Phase 0: outcome types."
+description = "Collection walking, diffing, hash-confirmed move detection, sibling grouping, and scan commits."
 
 [features]
 s3 = ["dep:lgl-s3", "lgl-s3/client"]

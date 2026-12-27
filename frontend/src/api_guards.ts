@@ -1,4 +1,4 @@
-// Response validation at the trust boundary (plan §10.2).
+// Response validation at the trust boundary.
 //
 // Every JSON payload is checked with a type guard before the app
 // trusts it: an unexpected shape fails closed (ApiShapeError)

@@ -33,7 +33,7 @@ pub(crate) fn normalised_reader_base_url(raw: Option<&str>) -> Option<String> {
     get,
     path = "/api/v1/reader-config",
     tag = "reader",
-    description = "Reader delivery configuration (Phase 4 slice 1). Authenticated, any scope. Reports the isolated reader origin or its absence (dev fallback); contains no secrets.",
+    description = "Reader delivery configuration. Authenticated, any scope. Reports the isolated reader origin or its absence (dev fallback); contains no secrets.",
     responses(
         (status = 200, description = "Reader configuration", body = ReaderConfigDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),

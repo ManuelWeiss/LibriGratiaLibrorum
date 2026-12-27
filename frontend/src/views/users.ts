@@ -36,7 +36,7 @@ function field(
   input.required = true;
   input.autocomplete = autocomplete;
   // The visible label comes from fieldRow; aria-label would override
-  // the accessible name and break the association (Phase 4).
+  // the accessible name and break the association.
   input.setAttribute("aria-label", label);
   return input;
 }
@@ -283,7 +283,7 @@ export async function renderUsers(host: HTMLElement, ctx: ViewCtx): Promise<void
       fresh.placeholder = "New password…";
       const resetButton = h("button", { type: "submit", class: "btn" }, "Reset password") as HTMLButtonElement;
       // The reset form hides behind a toggle so the Actions cell is
-      // two controls (Disable, Sessions), not three (Phase 4).
+      // two controls (Disable, Sessions), not three.
       const resetToggle = h("button", { type: "button", class: "btn", "aria-expanded": "false", "aria-controls": `reset-${user.username}` }, "Reset password") as HTMLButtonElement;
       const resetForm = h(
         "form",

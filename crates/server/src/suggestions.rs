@@ -1,4 +1,4 @@
-//! Merge-suggestion queue (`/api/v1/suggestions`, plan §12 item 4).
+//! Merge-suggestion queue (`/api/v1/suggestions`).
 //!
 //! Suggest-only: generation (`suggest_merges` job) only persists
 //! groups — nothing auto-applies. Accept merges through the shared

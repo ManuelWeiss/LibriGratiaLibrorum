@@ -10,7 +10,7 @@
 
 /* Author display:flex overrides the UA `[hidden]{display:none}`
  * rule, so panels/forms toggled via the hidden attribute need
- * this guard (reset-password disclosure, Phase 4). */
+ * this guard (reset-password disclosure). */
 [hidden] {
   display: none !important;
 }
@@ -675,7 +675,7 @@ a {
 
 /* A .check as a direct grid cell (field-grid forms) stretches to
  * the cell width, separating its control from its label — pin it
- * to the start (Phase 4 Admin checkbox regression). */
+ * to the start (Admin checkbox regression). */
 .field-grid > .check {
   justify-self: start;
 }
@@ -761,7 +761,7 @@ a {
   background: var(--color-surface);
 }
 
-/* Reader sub-header (Phase 5): sticky under the topbar with
+/* Reader sub-header: sticky under the topbar with
  * Back-to-book, the title, and the multi-file switcher. */
 .reader-subhead {
   position: sticky;
@@ -785,7 +785,7 @@ a {
   min-width: 0;
 }
 
-/* Shelf settings disclosure (Phase 5): Delete lives at the page
+/* Shelf settings disclosure: Delete lives at the page
  * bottom, out of the header row. */
 .shelf-settings-wrap {
   margin-top: var(--spacing-md);
@@ -796,8 +796,8 @@ a {
 }
 
 /* Below the measured fit point the dropdown nav collapses
- * into the "Menu" button (Phase 4; the inline topbar needs
- * 1067px — measured in the Phase 4 topbar e2e at
+ * into the "Menu" button (the inline topbar needs
+ * 1067px — measured in the topbar e2e at
  * 780/1000/1100px. 1120px keeps slack for scrollbars and font
  * variance). Inside the panel the group buttons still open
  * their overlay panels, so every link stays reachable. */
@@ -870,7 +870,7 @@ a {
   }
 }
 
-/* --- Phase 2: Library --- */
+/* --- Library --- */
 
 /* Sticky bulk bar (DESIGN.md bulk-bar): pinned to the viewport
  * bottom while scrolling, below the topbar (--z-bar < --z-overlay).
@@ -1124,7 +1124,7 @@ a {
   word-break: break-word;
 }
 
-/* --- Phase 3: Book detail --- */
+/* --- Book detail --- */
 
 /* Two-column layout: main column + right rail at >=900px,
  * stacked below that (DESIGN.md Layout book-detail). */
@@ -1263,7 +1263,7 @@ a {
   white-space: nowrap;
 }
 
-/* --- Phase 4: Admin & health --- */
+/* --- Admin & health --- */
 
 /* State badges (DESIGN.md badge-*): never plain text in a table. */
 .badge {
@@ -1315,7 +1315,7 @@ a {
   font-size: var(--font-size-body-sm);
 }
 
-/* Login (Phase 5): two columns on desktop — form left, hero
+/* Login: two columns on desktop — form left, hero
  * right — so the only task on the page fits above the fold at
  * laptop heights (the hero-first stack pushed it below 890px).
  * Stacked with a short hero on narrow viewports. */

@@ -5,7 +5,7 @@
  *
  * Hand-maintained sections (marked, not token-derived): the
  * universal :focus-visible rule, the derived spacing/layout
- * shims at the end (pixel-identical copies of pre-Phase-0 values
+ * shims at the end (pixel-identical copies of original values
  * that have no DESIGN.md token yet), and the dark-scheme
  * banner/info overrides (DESIGN.md defines no dark banner/info
  * tokens). Shims exist only so style.css/reader.css carry no
@@ -109,7 +109,7 @@
    * the sticky header, and the right-rail width on wide views. */
   --layout-cover-detail: 112px;
   --layout-rail-width: 320px;
-  /* Login mobile hero height (Phase 5): short banner under the form. */
+  /* Login mobile hero height: short banner under the form. */
   --layout-hero-mobile: 224px;
   --reader-border: #ccc;
   --font-family-reader: system-ui, sans-serif;
@@ -125,7 +125,7 @@
     --color-border: #334155;
     --color-danger: #f87171;
     /* Dark banner/info: DESIGN.md has no dark tokens for these
-     * roles; values copied from the pre-Phase-0 stylesheet. */
+     * roles; values copied from the original stylesheet. */
     --color-banner-bg: #450a0a;
     --color-banner-fg: #fecaca;
     --color-info-bg: #172554;

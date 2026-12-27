@@ -1,4 +1,4 @@
-//! Continue Reading DTOs (Phase 6, `/api/v1/reading`).
+//! Continue Reading DTOs (`/api/v1/reading`).
 
 use serde::Serialize;
 use utoipa::ToSchema;

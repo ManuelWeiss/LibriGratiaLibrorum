@@ -1,4 +1,4 @@
-//! OPDS-token contract tests (Phase 4 §12 item 2).
+//! OPDS-token contract tests.
 
 use axum::http::StatusCode;
 

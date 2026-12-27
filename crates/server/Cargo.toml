@@ -10,8 +10,8 @@ description = "Libri gratia librorum server binary: config, wiring, migrations."
 default = []
 # S3 storage backend (ADR-0004 D6, embeddings precedent): off by
 # default, so default builds contain no aws/smithy tree and
-# `cargo test --offline` keeps working. Slice 3+ wires the client;
-# this slice only needs the crate to link.
+# `cargo test --offline` keeps working. The client is wired in
+# the s3 feature; the crate links without it.
 s3 = ["dep:lgl-s3", "lgl-s3/client", "lgl-scanner/s3"]
 
 [[bin]]
@@ -41,7 +41,7 @@ lgl-scanner.workspace = true
 lgl-jobs.workspace = true
 lgl-embed.workspace = true
 lgl-s3 = { workspace = true, optional = true }
-# Direct edges for the s3 read path (Slice 3): `bytes` for store
+# Direct edges for the s3 read path: `bytes` for store
 # stream chunks, `async-trait` for the test counting wrapper's
 # `ObjectStore` impl. Both already in the lockfile transitively.
 bytes.workspace = true

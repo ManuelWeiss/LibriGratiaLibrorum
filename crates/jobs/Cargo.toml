@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Persistent job queue with leases (Phase 2+). Phase 0: job types."
+description = "Persistent job queue with leases and idempotent workers."
 
 [dependencies]
 serde.workspace = true

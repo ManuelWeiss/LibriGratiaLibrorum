@@ -1,4 +1,4 @@
-//! Continue Reading listing (`GET /api/v1/reading`, Phase 6): the
+//! Continue Reading listing (`GET /api/v1/reading`): the
 //! caller's in-progress books, most-recently-read first.
 //!
 //! "In progress" is graded in SQL from the caller's own

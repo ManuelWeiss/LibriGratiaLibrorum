@@ -84,7 +84,7 @@ pub struct BookListResponse {
 pub struct BookListQuery {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-    /// Limit the listing to one collection by NAME (Phase 6): the
+    /// Limit the listing to one collection by NAME: the
     /// name must be one the caller may read (admins: any); unknown and
     /// unreadable names both answer 400 `invalid_input`.
     pub collection: Option<String>,

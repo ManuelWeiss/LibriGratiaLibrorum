@@ -277,7 +277,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Debug, Parser)]
 #[command(
     name = "lgl-server",
-    about = "Libri gratia librorum server (Phase 3: health, auth sessions, authz-filtered reads)"
+    about = "Libri gratia librorum server: health, auth sessions, authz-filtered reads"
 )]
 struct Args {
     /// Path to TOML config file.

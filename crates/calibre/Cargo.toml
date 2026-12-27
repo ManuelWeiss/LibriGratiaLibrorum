@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Read-only Calibre metadata.db importer: fill-empty metadata into scanned books (Phase 2)."
+description = "Read-only Calibre metadata.db importer: fill-empty metadata into scanned books."
 
 [dependencies]
 anyhow.workspace = true

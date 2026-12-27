@@ -122,7 +122,7 @@ pub struct SplitResponse {
 /// books (book uuids = all their present files; file-level moves
 /// follow split semantics and are out of scope) to a destination
 /// collection named like a scan (`dest_collection`), in one of
-/// three modes (`transfer` | `physical` | `copy`, plan §2.2):
+/// three modes (`transfer` | `physical` | `copy`):
 /// `transfer` copies no bytes (each present file must verifiably
 /// still exist under the destination root — overlapping/nested
 /// roots); `physical` (managed → managed) copies to the same

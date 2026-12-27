@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "SQLite repositories, migrations, FTS5 index (Phase 1+). Phase 0: schema constants."
+description = "SQLite repositories, embedded migrations, and derived indexes (FTS5 full-text chunks, semantic vectors, FTS, jobs, outbox, sharing)."
 
 [dependencies]
 serde.workspace = true

@@ -30,7 +30,7 @@ function distinctBooks(group: DuplicateGroupDto): Array<{ uuid: string; title: s
 /**
  * One duplicate group card: file table + merge bar.
  *
- * Survivor UX (unified in Phase 4): a radio picker in the confirm
+ * Survivor UX: a radio picker in the confirm
  * step, first listed book as the default — the same control as the
  * Library merge. The survivor is sent explicitly as `into` with the
  * uuids in listed order, so the server default (first listed)
@@ -116,7 +116,7 @@ function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
     tbody,
   );
 
-  // Group heading (Phase 4): the first book's title leads — the hash
+  // Group heading: the first book's title leads — the hash
   // is an implementation detail demoted to small muted detail.
   const lead = books[0];
   const section = h(
@@ -147,7 +147,7 @@ function buildGroupCard(group: DuplicateGroupDto, ctx: ViewCtx): HTMLElement {
       text.textContent = `Merge ${chosen.length} books into "${survivorTitle}"? Authors and files are unioned, locked metadata wins, and the other ${chosen.length - 1} books are hidden into the survivor.`;
     }
     // Radio survivor picker — the same control as the Library
-    // merge (Phase 4 unification); the first listed book is the
+    // merge; the first listed book is the
     // default, matching the server's first-listed default.
     const picker = h("div", {});
     chosen.forEach((book, index) => {

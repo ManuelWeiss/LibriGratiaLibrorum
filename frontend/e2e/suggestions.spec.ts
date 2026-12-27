@@ -1,4 +1,4 @@
-// Merge suggestions (plan §12 item 4, suggest-only): seed two books
+// Merge suggestions (suggest-only): seed two books
 // with the same title+author through the browser upload path (same
 // metadata, different markers so the bytes differ and the scanner
 // would see two distinct books), refresh (the `suggest_merges` job,

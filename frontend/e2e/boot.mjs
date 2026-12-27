@@ -2,7 +2,7 @@
 // Playwright webServer boot: seed a scratch instance the lgl-e2e way,
 // then serve it. Stdlib only — no dependencies.
 //
-// Sequence (mirrors .opencode/skills/lgl-e2e/SKILL.md):
+// Sequence:
 //   1. Fresh scratch dirs under os.tmpdir() (data + two collection roots).
 //   2. EPUBs via scripts/make-epub.py (repo's parseable-EPUB writer).
 //   3. Users via `lgl user add` (alice admin, bob), collections via
@@ -106,7 +106,7 @@ runLgl(["worker", "run", "--until-idle", "--kinds", "scan_collection"]);
 console.log("[e2e-boot] seeded: alice(admin)/bob, e2e-main(managed, scanned), e2e-dst(managed, empty)");
 
 // --- Server ----------------------------------------------------------------
-// Isolated reader origin (slice 2): the app is `127.0.0.1:PORT`,
+// Isolated reader origin: the app is `127.0.0.1:PORT`,
 // the reader is `localhost:PORT` — different host strings, so a
 // different browser origin with no shared cookies on the same
 // loopback listener (Host-header routing, see

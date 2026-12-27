@@ -1,4 +1,4 @@
-//! Continue Reading + `?collection=` listing filters (Phase 6).
+//! Continue Reading + `?collection=` listing filters.
 
 use axum::http::StatusCode;
 

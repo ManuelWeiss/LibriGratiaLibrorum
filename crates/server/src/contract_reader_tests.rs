@@ -1,4 +1,4 @@
-//! Reader-config contract tests (Phase 4 reader slice 1).
+//! Reader-config contract tests.
 
 use axum::http::StatusCode;
 

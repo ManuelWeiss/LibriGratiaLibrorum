@@ -1,8 +1,8 @@
-// Isolated epub.js reader (Phase 4 slice 2): runs only on the
+// Isolated epub.js reader: runs only on the
 // isolated reader origin (Host-header routing, see
 // `crates/server/src/reader_origin.rs`). It receives the book
 // bytes from the cookie-authed parent via `postMessage`
-// (`{type: 'lgl:book', mime, title, buffer}` — the Slice 1
+// (`{type: 'lgl:book', mime, title, buffer}` — the
 // contract, kept whole-file; see `src/views/reader.ts` for the
 // size tradeoff note) and renders them with epub.js bundled at
 // build time (npm `epubjs` pinned, no CDN). EPUB scripts are
@@ -26,7 +26,7 @@
 // content. The iframe view would additionally isolate styles,
 // but it cannot paginate under the required sandbox.
 //
-// Progress sync (Phase 4 §12 item 2): the reader origin carries no
+// Progress sync: the reader origin carries no
 // cookies and `connect-src 'none'`, so this document cannot PUT
 // `/progress` itself. It postMessages `{type:'lgl:progress', cfi,
 // percent?}` to the parent on every `relocated` (page change) and
@@ -152,7 +152,7 @@ async function renderBook(mime: string, buffer: ArrayBuffer, savedCfi: string | 
   }
   if (mime !== EPUB_MIME) {
     // epub.js parses EPUB only. MOBI is download-only in the
-    // reader (plan §12 item 7): fail gracefully, never blank.
+    // reader: fail gracefully, never blank.
     showError("This file is not a readable EPUB (MOBI files are download-only).");
     return;
   }

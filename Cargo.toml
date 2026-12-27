@@ -64,7 +64,7 @@ http-body = "1"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-s3 = { version = "1", features = ["behavior-version-latest"] }
 # Direct edge (already transitive via aws-config/aws-sdk-s3) so the
-# credential-chain resolution check (Slice 3 D4 startup) can call
+# credential-chain resolution check (S3 startup) can call
 # `ProvideCredentials::provide_credentials` on the loaded chain.
 aws-credential-types = "1"
 rust-embed = "8"
@@ -79,7 +79,7 @@ rcgen = "0.14"
 # `#/components/schemas/...` pointers, so no HTTP/file retrieval is
 # needed (validators are built `.offline()` in tests).
 jsonschema = { version = "0.65", default-features = false }
-# Local embedding inference (Phase B full-text search). Deliberately NOT a
+# Local embedding inference (semantic full-text search). Deliberately NOT a
 # default feature of `lgl-embed`: the default (rustls) feature set below
 # once downloaded prebuilt ONNX Runtime binaries at build time, which
 # would break the repo's documented offline contract-test workflow

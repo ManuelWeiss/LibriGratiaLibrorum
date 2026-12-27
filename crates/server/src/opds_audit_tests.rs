@@ -1,5 +1,5 @@
 //! OPDS audit pins: link-target Basic auth, no secret/state leakage,
-//! cross-user token opacity, stable pagination (plan §12 item 2).
+//! cross-user token opacity, stable pagination.
 
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{StatusCode, header};

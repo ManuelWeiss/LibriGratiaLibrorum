@@ -5,8 +5,8 @@ use utoipa::ToSchema;
 
 /// Reader delivery mode. `isolated` means the configured separate
 /// reader origin (`reader_base_url`, no app cookies) serves the
-/// reader; `dev-fallback` is the warned same-origin degraded mode
-/// (plan §12 item 1), never the shipped default.
+/// reader; `dev-fallback` is the warned same-origin degraded mode,
+/// never the shipped default.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReaderMode {

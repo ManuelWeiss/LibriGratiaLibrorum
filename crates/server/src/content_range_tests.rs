@@ -1,4 +1,4 @@
-//! Inline content `Range` tests (Phase 4 reader slice 2).
+//! Inline content `Range` tests.
 
 use axum::http::StatusCode;
 

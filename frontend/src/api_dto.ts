@@ -310,7 +310,7 @@ export interface MoveResponse {
 /**
  * One metadata-provider suggestion. Mirrors the server
  * `ProviderCandidateDto` (`dto_providers.rs`): `cover_id` is the
- * provider's cover identifier only (no bytes in this slice — the
+ * provider's cover identifier only (no bytes — the
  * client never renders one). `isbn` is reference-only: the edit form
  * has no identifier inputs, so the match panel never applies it.
  */

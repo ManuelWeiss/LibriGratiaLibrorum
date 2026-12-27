@@ -288,7 +288,7 @@ async fn admin_users_contract() {
     assert_eq!(s, StatusCode::OK, "new password login");
 }
 
-/// Slice-1 hash-leak scan, sharpened for sessions: a session secret
+/// Hash-leak scan, sharpened for sessions: a session secret
 /// and its stored id hash are both 64 lowercase hex chars, while the
 /// only hex that may cross the wire is the 12-char `prefix`. Any run
 /// of more than 16 lowercase hex chars in a response body is therefore

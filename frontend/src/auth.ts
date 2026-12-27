@@ -1,4 +1,4 @@
-// In-memory session state only (plan §10.2: no localStorage tokens).
+// In-memory session state only (no localStorage tokens).
 // The server cookie (HttpOnly) is the credential; this module caches
 // the current user for rendering and re-fetches on every page load.
 

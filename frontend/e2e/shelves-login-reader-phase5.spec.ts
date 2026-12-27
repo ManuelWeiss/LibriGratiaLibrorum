@@ -1,4 +1,4 @@
-// Phase 5 (Shelves, login, reader): Add-a-book above the shelf
+// Shelves, login, reader: Add-a-book above the shelf
 // contents, Delete moved to a Shelf settings disclosure with an
 // inline confirm, no layout toggle for empty shelves, the login
 // form above the fold (two columns on desktop), and the reader
@@ -120,7 +120,7 @@ test("reader: multi-file book shows the file switcher", async ({ page }) => {
     route.fulfill({ status: 200, contentType: "application/epub+zip", body: "PK-x" }),
   );
   // Widen the real single-file detail payload to two files (the
-  // Phase 3 stub pattern; seeds are single-file).
+  // Stub pattern; seeds are single-file).
   const DETAIL_RE = /\/api\/v1\/books\/[^/]+$/;
   await page.route(DETAIL_RE, async (route) => {
     if (route.request().method() !== "GET") {

@@ -1,4 +1,4 @@
-//! Continue Reading contract tests (Phase 6, `/api/v1/reading`).
+//! Continue Reading contract tests (`/api/v1/reading`).
 
 use axum::http::StatusCode;
 

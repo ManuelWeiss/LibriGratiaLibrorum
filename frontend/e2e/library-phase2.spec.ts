@@ -1,5 +1,5 @@
 
-// Phase 2 (Library): hidden-at-zero sticky bulk bar + Clear,
+// Library: hidden-at-zero sticky bulk bar + Clear,
 // session selection across re-renders, facet chips with text+chip
 // AND semantics, display-name languages, page-size select, and the
 // segmented view-toggle pressed state. Screenshots land in
