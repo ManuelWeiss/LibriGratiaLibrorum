@@ -12,7 +12,7 @@ default = []
 # lgl-server. `collection-add --backend s3` (Slice 6) is
 # registration-only and needs no client; the client powers the
 # S3 scanner path (`lgl scan` on s3 collections).
-s3 = ["dep:lgl-s3", "lgl-scanner/s3"]
+s3 = ["dep:lgl-s3", "lgl-s3/client", "lgl-scanner/s3"]
 
 [[bin]]
 name = "lgl"

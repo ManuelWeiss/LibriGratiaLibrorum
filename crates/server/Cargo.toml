@@ -12,7 +12,7 @@ default = []
 # default, so default builds contain no aws/smithy tree and
 # `cargo test --offline` keeps working. Slice 3+ wires the client;
 # this slice only needs the crate to link.
-s3 = ["dep:lgl-s3", "lgl-scanner/s3"]
+s3 = ["dep:lgl-s3", "lgl-s3/client", "lgl-scanner/s3"]
 
 [[bin]]
 name = "lgl-server"

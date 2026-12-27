@@ -9,14 +9,32 @@ description = "S3 object-store client + in-memory fake (ADR-0004): async ObjectS
 [dependencies]
 thiserror.workspace = true
 async-trait.workspace = true
-tokio.workspace = true
 time.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
-http-body.workspace = true
-aws-config.workspace = true
-aws-sdk-s3.workspace = true
-aws-credential-types.workspace = true
+# AWS SDK tree (compile-time gated, embeddings precedent): the trait,
+# the fake and the types compile with default features; only the
+# `client` feature pulls in aws-config / aws-sdk-s3 /
+# aws-credential-types (+ smithy transport), the tokio read adapter
+# and the http-body request-body adapter. The binaries' `s3`
+# feature enables `lgl-s3/client`, so shipped `--features s3` builds
+# are unchanged; default builds never compile the SDK. (Test code
+# still gets tokio via dev-dependencies for `#[tokio::test]`.)
+tokio = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
+aws-config = { workspace = true, optional = true }
+aws-sdk-s3 = { workspace = true, optional = true }
+aws-credential-types = { workspace = true, optional = true }
+
+[features]
+default = []
+client = [
+    "dep:aws-config",
+    "dep:aws-sdk-s3",
+    "dep:aws-credential-types",
+    "dep:tokio",
+    "dep:http-body",
+]
 
 [dev-dependencies]
 anyhow.workspace = true
