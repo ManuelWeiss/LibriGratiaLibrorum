@@ -151,8 +151,6 @@ pub(crate) async fn import_watched_file(
             };
         }
     };
-    let root = Path::new(&source).ancestors().nth(1).unwrap_or(source);
-    let _ = root;
     let copy = copy_source_to_quarantine(source, &mut qfile, cfg.max_upload_bytes);
     let size = match copy {
         Ok(n) => n,

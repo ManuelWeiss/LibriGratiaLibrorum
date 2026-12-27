@@ -11,6 +11,17 @@ use lgl_storage::{BookFileRow, Db, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+fn missing_root_warning(coll: &lgl_storage::CollectionRow) -> String {
+    if coll.backend == "s3" {
+        "s3 collection cannot be scanned locally (backend s3); nothing marked missing".to_string()
+    } else {
+        format!(
+            "collection {} has no root_path configured; nothing marked missing",
+            coll.name
+        )
+    }
+}
+
 pub async fn scan_collection(
     db: &Db,
     collection_name: &str,
@@ -89,14 +100,12 @@ pub async fn scan_collection(
         }
     }
     let Some(root_path) = coll.root_path.as_deref() else {
+        let warning = missing_root_warning(&coll);
         return Ok(ScanReport {
             collection: coll.name,
             outcome: ScanOutcome::Aborted,
             generation: 0,
-            warnings: vec![
-                "s3 collection cannot be scanned locally (backend s3); nothing marked missing"
-                    .to_string(),
-            ],
+            warnings: vec![warning],
             ..Default::default()
         });
     };
@@ -183,10 +192,7 @@ pub(crate) async fn run_scan(
             collection: coll.name.clone(),
             outcome: ScanOutcome::Aborted,
             generation,
-            warnings: vec![
-                "s3 collection cannot be scanned locally (backend s3); nothing marked missing"
-                    .to_string(),
-            ],
+            warnings: vec![missing_root_warning(coll)],
             ..Default::default()
         });
     };

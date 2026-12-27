@@ -223,6 +223,55 @@ async fn scan_lock_held_message_names_locked_until_and_force() {
 }
 
 #[tokio::test]
+async fn null_root_path_distinguishes_backend() {
+    // NULL `root_path` aborts fail-closed either way, but the
+    // diagnosis names the collection for a local row and keeps
+    // the s3 text only for an s3-backend row.
+    let (_d, db, root, cache) = test_setup().await;
+    let opts = test_opts(&cache);
+    let fs = open_collection(&root, false).unwrap();
+    let base = db.get_collection_by_name("main").await.unwrap();
+
+    let mut local = base.clone();
+    local.backend = "local".to_string();
+    local.root_path = None;
+    local.s3_bucket = None;
+    local.s3_prefix = None;
+    let rep_local = crate::scan::run_scan(&db, &local, &*fs, &opts, 1)
+        .await
+        .unwrap();
+    assert_eq!(rep_local.outcome, ScanOutcome::Aborted);
+    assert!(
+        rep_local
+            .warnings
+            .iter()
+            .any(|w| w.contains("main") && w.contains("root_path")),
+        "local NULL must name the collection: {:?}",
+        rep_local.warnings
+    );
+    assert!(
+        rep_local.warnings.iter().all(|w| !w.contains("backend s3")),
+        "local NULL must not blame s3: {:?}",
+        rep_local.warnings
+    );
+
+    let mut s3 = base.clone();
+    s3.backend = "s3".to_string();
+    s3.root_path = None;
+    s3.s3_bucket = Some("bkt".to_string());
+    s3.s3_prefix = Some("books/main".to_string());
+    let rep_s3 = crate::scan::run_scan(&db, &s3, &*fs, &opts, 1)
+        .await
+        .unwrap();
+    assert_eq!(rep_s3.outcome, ScanOutcome::Aborted);
+    assert!(
+        rep_s3.warnings.iter().any(|w| w.contains("backend s3")),
+        "s3 NULL must keep the s3 text: {:?}",
+        rep_s3.warnings
+    );
+}
+
+#[tokio::test]
 async fn only_completed_marks_missing() {
     assert!(ScanOutcome::Completed.may_mark_missing());
     assert!(!ScanOutcome::CompletedWithWarnings.may_mark_missing());
