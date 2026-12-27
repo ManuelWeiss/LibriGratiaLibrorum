@@ -191,7 +191,7 @@ background `#0f172a`). The two schemes map 1:1 by role, never by hex.
   cover containers get a visible border (see Components).
 - **Danger (#b91c1c):** destructive text and destructive-solid fills only.
 - **Success (#15803d) / Warning (#b45309):** status semantics on badges and
-  banners. Success is new (no token existed before this spec).
+  banners.
 - **Info (#eff6ff / #1e3a8a) and Banner (#fef2f2 / #7f1d1d):** info and
   error banners, filter chips.
 
@@ -241,8 +241,7 @@ session timestamps; absolute time as the title attribute.
   Read / Download / Add to shelf) is sticky on scroll. Below it:
   Your progress (compact strip, not a full card), Files, then secondary
   sections (Move / Copy, Match metadata, Edit metadata) in a right rail
-  on wide viewports, stacked below on narrow ones. The seven-section
-  single-column scroll is the layout to retire.
+  on wide viewports, stacked below on narrow ones.
 - **Breakpoints:** 1100px container; 900px (facet rail moves above
   results, actions rail stacks); 700px (tables become stacked rows,
   topbar collapses to Menu button). Tables with >6 columns (Jobs, Users)
@@ -379,41 +378,4 @@ Don't:
 - Don't add a new color, radius, or spacing value ad hoc — extend this
   spec first.
 
-## Rendered Review Notes (2026-12-18)
 
-Grounding for the rules above, from a live local run (5 scanned EPUBs, one
-shelf, one duplicate group, one missing file), screenshotted page by page:
-
-- **Nav overflows at 780px** — a horizontal pill scrollbar renders under
-  the links and the active item truncates to "D" for Duplicates.
-- **View toggle has no active state** — Grid/List/By author are visually
-  identical; `aria-pressed` only.
-- **Bulk bar is always-on noise** — Merge/Edit/Move sit disabled with no
-  explanation; the "No shelves yet" notice wedges between toolbar and
-  results.
-- **Facets are search-only and context-free** — results show no total
-  count; facet values are raw codes (`UND (1)`, `Pink, Daniel H. (1)`) and
-  clicking one replaces the query.
-- **Card metadata is raw and inconsistent** — `Robert, Ludlum, · UND`
-  (inverted author, trailing comma, uppercase code) vs `Lauren Child · en`;
-  white covers vanish into white cards; card heights vary with title wrap.
-- **Book detail has no primary action above the fold** — Read/Download
-  are full-filename text links inside the Files table (`Download Blink and
-  You Die - Lauren Child.epub`); Size wraps `13.8 / MiB`; the page is
-  ~2,400px tall over seven sections. Language renders as `en`.
-- **Forms are placeholder-labeled** — Collections, Users, Shelves create
-  forms have no visible labels; mode renders as raw `readonly`.
-- **Jobs table overflows the page** — 10 columns, raw timestamps, plain-text
-  state, no badges, horizontal page scrollbar.
-- **Duplicates head with a hash** — `Hash 3ce234223e37…`; the merge bar is
-  below the table, off-screen.
-- **Shelf detail buries the action** — "Add a book" sits below the empty
-  state; Delete shelf shares the header row with the layout toggle.
-- **Login form is below the fold** — the hero image pushes the only task
-  off-screen at laptop heights.
-- **Reader locally is the placeholder frame** — raw `application/epub+zip`
-  and `14494639 bytes` shown to users when `reader_base_url` is unset;
-  Back-to-book sits below the iframe.
-- **Good bones worth keeping:** scan-friendly empty-state copy, "Showing
-  X–Y of Z" pagination, active-nav underline, semantic landmarks,
-  `aria-current`/`aria-pressed` wiring, inline banners.

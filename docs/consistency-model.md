@@ -1,7 +1,7 @@
-# Libri gratia librorum — Consistency Model (Phase 0, normative for Phase 1+)
+# Libri gratia librorum — Consistency model
 
-Status: Phase 0 gate document. Scanning, identity, jobs, events, FTS, and
-lifecycle semantics below are binding on implementation.
+The normative consistency rules for scanning, identity, jobs, events,
+FTS, and lifecycle semantics.
 
 ## 1. Identity: four levels, never conflated
 
@@ -60,7 +60,7 @@ change the result is discarded and the file deferred (network-FS churn).
 
 - A logical book may have files in several collections. File-level authz
   applies: visible iff >= 1 accessible present file.
-- Default metadata rule (plan gate 13.1): merged book metadata is served only
+- Default metadata rule: merged book metadata is served only
   when an accessible file exists; per-file fields (file list, cover provenance)
   strictly per-file. Field-provenance views deferred unless needed.
 - No single owning collection; write requires write on the collection(s) of the
@@ -96,8 +96,9 @@ change the result is discarded and the file deferred (network-FS churn).
 - **Metadata providers**: never overwrite locked or user-edited fields;
   provider answers are suggestions (or fill-empty per collection policy).
 - **Job cancel**: initiator or admin.
-- **Migrations**: embedded, run on startup, pre-migration automatic backup;
-  interrupted migration => restore pre-migration snapshot + retry (documented).
-- **Backup/restore**: consistent SQLite snapshot (`VACUUM INTO`), cache
-  disposable/regenerable, config + plugin data included, restore drill tested
-  in CI on a fixture (Phase 3+).
+- **Migrations**: embedded, run on startup. Back up first (migrations are
+  not reversible; see `docs/backup-restore.md`); interrupted migration =>
+  restore pre-migration snapshot + retry (documented).
+- **Backup/restore**: consistent SQLite snapshot (WAL checkpoint then copy,
+  via `lgl backup`), cache disposable/regenerable, config + plugin data
+  included, restore drill exercised by `scripts/backup-restore-drill.sh`.

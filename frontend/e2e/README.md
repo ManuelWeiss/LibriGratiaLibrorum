@@ -35,8 +35,7 @@ If launching fails with "Executable doesn't exist", run
 the `lgl-e2e` way — nothing else. Data dir is random per run; the
 layout below is fixed:
 
-- Users: `alice` admin (`alicepw12345`), `bob` (`bobpw1234567`)
-  (exact passwords from `.opencode/skills/lgl-e2e/SKILL.md`).
+- Users: `alice` admin (`alicepw12345`), `bob` (`bobpw1234567`).
 - Collections (CLI `collection-add`, both `managed`): `e2e-main`
   (scanned) and `e2e-dst` (empty move destination). `bob` granted
   `read` on `e2e-main` via `lgl share add`.

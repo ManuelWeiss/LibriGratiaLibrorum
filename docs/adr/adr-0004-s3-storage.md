@@ -1,21 +1,17 @@
 # ADR-0004: S3-backed collections (object-store trait, `aws-sdk-s3`, proxy reads)
 
-Status: accepted (Slice 0 evidence; `docs/s3-storage-plan.md` is normative where this ADR verifies its "verify in Slice 0" gates).
+Status: accepted.
 Date: 2026-12-25.
 
 ## Context
 
 `crates/collfs/src/lib.rs` (`SecureCollectionFs`) is sync; `OpenedFile` wraps
 `std::fs::File`. Collections are rooted at `collections.root_path`
-(`TEXT NOT NULL UNIQUE`, migration `0001`). The merged plan
-(`docs/implementation-plan.md`) deferred S3/WebDAV `collfs` backends to
-Phase 5 (line 26 table row and Phase 5, item 4). The S3 plan
-(`docs/s3-storage-plan.md`) proposes an async object-store trait, migration
-`0012` with new columns, a `s3` cargo feature (embeddings precedent),
-`aws-sdk-s3`, and MinIO as the local test target. This ADR pins decisions
-D1–D6, the SDK pick, and the Slices 1–6 contract with measurements taken on
-this box on 2026-12-25. Where this ADR contradicts the plan, the ADR wins and
-is flagged as a deviation below.
+(`TEXT NOT NULL UNIQUE`, migration `0001`). S3/WebDAV `collfs` backends
+were deferred in the pre-public planning docs. This ADR pins decisions
+D1–D6 and the SDK pick, with measurements taken on
+this box on 2026-12-25. Where this ADR contradicts older planning text,
+the ADR wins and is flagged as a deviation below.
 
 ## Decision
 
@@ -158,9 +154,9 @@ SeaweedFS verdict, not a MinIO verdict.** Slice 2 must pin the image
 digest (re-verify at that time; `latest` drifts), must set `-volume.max`
 high enough for versioned buckets (see below), and must probe
 conditional/versioning capability at runtime rather than assuming any
-backend — S3-compatible ≠ S3. The plan (`s3-storage-plan.md` §2.1/Slice 2)
-is flagged for a follow-up correction; no plan edit in this docs-only
-slice.
+backend — S3-compatible ≠ S3. The S3 design note's capability-probe
+requirements are flagged as a follow-up check; the probes ship in the
+runtime implementation.
 
 | Behaviour | Verdict (SeaweedFS 4.59) | Raw evidence (essential lines) |
 |---|---|---|
@@ -213,8 +209,8 @@ timeouts and bounded concurrency are required regardless (S3 is WAN).
 ### Cloudflare R2 notes (unverified — no credentials on this box)
 
 R2 behaviour was **not measured** (no R2 credentials, no endpoint test).
-Per `s3-storage-plan.md` §2.2 (taken as plan text, not verified fact): R2
-speaks the S3 API with `endpoint_url https://<account>.r2.cloudflarestorage.com`
+The design note §2.2 (taken as plan text, not verified fact) describes R2
+as speaking the S3 API with `endpoint_url https://<account>.r2.cloudflarestorage.com`
 and `region = auto`, zero egress fees, per-request Class A/B pricing; proxy
 reads (D1) make egress economics moot until Slice 7. **Not verified and
 must not be relied on:** whether R2 honours conditional writes
@@ -267,14 +263,9 @@ claimed from docs alone.
   measurements above are one data point).
 - The `s3` feature gate is load-bearing: default builds must stay
   offline/`cargo test --offline`-green and binary-unchanged; `--features s3`
-  must re-measure the binary delta and `cargo deny`/`audit` in Slice 2.
-- `implementation-plan.md` pointers (line 26 table row + Phase 5 item 4)
-  are updated to this ADR; the plan's separate "§14 item 4" wording refers
-  to numbering that no longer holds (current §14 item 4 is the Frontend
-  decision and is untouched) — flagged here rather than silently
-  renumbered.
+  must re-measure the binary delta and `cargo deny`/`audit` before shipping.
 - No production code, no migration, no config, no compose service changes
-  in this slice. No `docs/STATUS.md` entry (nothing shipped).
+  from this ADR alone.
 
 ## Appendix: exact spike commands + minimal evidence code
 
