@@ -238,7 +238,7 @@ test("screenshots at 1280 and 780: Read above the fold, rail vs stacked", async 
   // main column left edge, roughly in the right third).
   expect((railBox?.x ?? 0) > (mainBox?.x ?? 0) + 400).toBe(true);
   heights["1280"] = await page.evaluate(() => document.documentElement.scrollHeight);
-  await page.screenshot({ path: "test-results/phase3-book-detail-1280.png", fullPage: false });
+  await page.screenshot({ path: "test-results/book-detail-1280.png", fullPage: false });
 
   await page.setViewportSize({ width: 780, height: 800 });
   await expect(read).toBeVisible();
@@ -251,8 +251,8 @@ test("screenshots at 1280 and 780: Read above the fold, rail vs stacked", async 
   // Stacked: the rail starts below the main column ends.
   expect((railBox780?.y ?? 0) >= (mainBox780?.y ?? 0) + (mainBox780?.height ?? 0) - 2).toBe(true);
   heights["780"] = await page.evaluate(() => document.documentElement.scrollHeight);
-  await page.screenshot({ path: "test-results/phase3-book-detail-780.png", fullPage: false });
+  await page.screenshot({ path: "test-results/book-detail-780.png", fullPage: false });
 
   mkdirSync("test-results", { recursive: true });
-  writeFileSync("test-results/phase3-heights.json", JSON.stringify(heights, null, 2));
+  writeFileSync("test-results/book-detail-heights.json", JSON.stringify(heights, null, 2));
 });

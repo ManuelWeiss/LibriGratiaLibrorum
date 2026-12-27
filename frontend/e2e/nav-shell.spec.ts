@@ -73,7 +73,7 @@ test("nav dropdown buttons are visible, links hidden until opened, one open at a
   });
   expect(overflow).toBe(true);
 
-  await page.screenshot({ path: "test-results/phase1-library-1280.png" });
+  await page.screenshot({ path: "test-results/library-nav-1280.png" });
 });
 
 test("nav dropdown: Escape closes and refocuses, link click navigates and closes", async ({
@@ -249,7 +249,7 @@ test("narrow viewport: Menu button opens the panel; group dropdowns expose every
   });
   expect(overflow).toBe(true);
 
-  await page.screenshot({ path: "test-results/phase1-library-390.png" });
+  await page.screenshot({ path: "test-results/library-nav-390.png" });
 });
 
 test("nav dropdown keyboard: Enter opens + focuses first, arrows wrap, Home/End, Escape refocuses, Tab leaves, Enter navigates", async ({

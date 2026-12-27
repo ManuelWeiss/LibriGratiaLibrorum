@@ -5,7 +5,7 @@
 // Rescan, the 780px topbar collapse, and the pagination
 // disabled-attribute fix (Next must actually page).
 //
-// Seed-fixture limits (documented, like library-phase2): the 5
+// Seed-fixture limits (documented, like library): the 5
 // seeded books fit one page even at size 25, and no duplicate
 // group is seeded — the pagination and duplicates legs widen one
 // GET each via route stubs (real component paths run unmocked).
