@@ -270,8 +270,8 @@ claimed from docs alone.
 ## Appendix: exact spike commands + minimal evidence code
 
 Scratch work lived only in `/tmp` (`s3-sdk-bench`, `s3-bin-ab`,
-`s3-minio-spike`, `s3-ver-spike`, `s3-async-spike`) and
-`CARGO_TARGET_DIR`s on `/home/opencode` (never committed). `ls -la`
+`s3-minio-spike`, `s3-ver-spike`, `s3-async-spike`) and separate
+`CARGO_TARGET_DIR`s (never committed). `ls -la`
 binary evidence (§ Binary-size) and the audit JSON
 (`vulnerabilities.count 0`, `warnings {}`) are quoted above. Docker
 commands (exact):
