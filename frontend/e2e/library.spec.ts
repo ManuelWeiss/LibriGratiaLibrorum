@@ -50,7 +50,7 @@ test("bulk bar hidden at zero, appears on select, hidden after clear", async ({ 
   await expect(page.getByRole("button", { name: "Clear", exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 780, height: 800 });
-  await bar.screenshot({ path: "test-results/phase2-bulk-bar-780.png" });
+  await bar.screenshot({ path: "test-results/library-bulk-bar-780.png" });
 
   await page.getByRole("button", { name: "Clear", exact: true }).click();
   await expect(bar).toBeHidden();
@@ -96,7 +96,7 @@ test("facet chip add/remove narrows/widens; text+chip is AND", async ({ page }) 
   await expect(page.getByText("Showing 1–2 of 2")).toBeVisible();
   await expect(page.getByRole("link", { name: BULK_ALPHA_TITLE })).toBeVisible();
   expect(await page.getByRole("link", { name: MOVE_TARGET_TITLE }).count()).toBe(0);
-  await page.locator(".library-main").screenshot({ path: "test-results/phase2-chip-filtered.png" });
+  await page.locator(".library-main").screenshot({ path: "test-results/library-chip-filtered.png" });
 
   // Removing the chip widens back.
   await page.getByRole("button", { name: "Remove filter " + BULK_AUTHOR }).click();
@@ -156,11 +156,11 @@ test("view-toggle pressed state + page-size select", async ({ page }) => {
   const restBg = await listBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(restBg).not.toBe(pressedBg);
 
-  await page.locator(".library-body").screenshot({ path: "test-results/phase2-library-grid-1280.png" });
+  await page.locator(".library-body").screenshot({ path: "test-results/library-library-grid-1280.png" });
 
   await listBtn.click();
   await expect(listBtn).toHaveAttribute("aria-pressed", "true");
-  await page.locator(".library-body").screenshot({ path: "test-results/phase2-library-list-1280.png" });
+  await page.locator(".library-body").screenshot({ path: "test-results/library-library-list-1280.png" });
 
   // Page size: options 25/50/100, default 50, total stays visible.
   const size = page.getByLabel("Page size", { exact: true });
