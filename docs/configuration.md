@@ -7,7 +7,7 @@ TOML file + `LGL_` env overrides. See `config.example.toml`.
 | `bind_addr` | `127.0.0.1:8080` | Loopback. Expose explicitly via reverse proxy / Docker `-p`. |
 | `data_dir` | `./data` | Holds `db.sqlite`, `cache/`, `plugins/`, `logs/`. |
 | `base_url` | none | Required when `trusted_proxies` is set; used for OPDS links/redirects, and as the reader origin's `frame-ancestors` (set it to the app origin when serving app and reader from distinct hosts). Unset/invalid falls back to `'self'` (documented same-config case). |
-| `reader_base_url` | none | Isolated reader origin (Phase 4). No app cookies there; served via Host-header routing on the single listener (see `crates/server/src/reader_origin.rs`). Docker default (`docker-compose.example.yml`): `http://localhost:8080` with the app browsed via `127.0.0.1` (see `docs/deployment.md`). |
+| `reader_base_url` | none | Isolated reader origin. No app cookies there; served via Host-header routing on the single listener (see `crates/server/src/reader_origin.rs`). Docker default (`docker-compose.example.yml`): `http://localhost:8080` with the app browsed via `127.0.0.1` (see `docs/deployment.md`). |
 | `allowed_roots` | `[]` | Roots under which non-admins may create private collections. |
 | `trusted_proxies` | `[]` | Empty = trust no `X-Forwarded-*`/identity headers. |
 | `https_enforced` | `true` | HSTS + Secure cookies when serving HTTPS. |
@@ -16,7 +16,7 @@ TOML file + `LGL_` env overrides. See `config.example.toml`.
 | `uploads_collection` | none | Managed collection **name** receiving uploads + watched imports. Unset = first writable managed (alphabetical by name) for uploads, first managed by name for watched. |
 | `watched_dir` | none (off) | Drop-folder polled for stable new files into the uploads destination via the quarantine path. |
 | `watched_delete_on_import` | `false` | Delete watched sources after a successful import/dedupe only (default is copy, never move). |
-| `watched_poll_secs` | `60` | Watched poll interval (1 min per plan §12; lower for tests). Must be `> 0`. |
+| `watched_poll_secs` | `60` | Watched poll interval (Must be `> 0`; lower for tests). |
 
 Validation (fail fast at startup): `trusted_proxies` without `base_url` is an
 error; `allow_basic_over_http_lan` with `https_enforced=true` is an error;
@@ -26,12 +26,12 @@ an error; a malformed `[s3]` (`region` not a token, `endpoint_url` not an
 
 Validate without starting: `lgl-server --config config.toml --check-config`.
 
-## Semantic embeddings (`[embeddings]`, Phase B)
+## Semantic embeddings (`[embeddings]`)
 
 Local embeddings are opt-in. The `[embeddings]` table (`enabled`,
 `model`, `dims`) plus the `LGL_EMBEDDINGS_ENABLED` / `LGL_EMBED_MODEL` /
 `LGL_EMBED_DIMS` env overrides control them. With embeddings off,
-`/api/v1/search/text` behaves exactly as Phase A (FTS only).
+`/api/v1/search/text` is FTS-only.
 
 When `enabled = true`, scanned and `lgl index`ed chunks are embedded
 locally with nomic-embed-text-v1.5 via fastembed (local inference only;
@@ -54,7 +54,8 @@ instead. If the `.so` cannot be loaded, embeddings are unavailable and
 the server degrades to FTS with a warning — it still starts, scans, and
 indexes text-only (no panic, no startup failure). From-source builds
 place the `.so` into `target/release/lib/` (the exact download/install
-commands are in [`README.md`](../README.md), "Optional: semantic embeddings").
+commands are in [`docs/deployment.md`](deployment.md),
+"Optional: semantic embeddings").
 
 - Model weights download on first use into `<data_dir>/fastembed_cache`
   (first run needs network). Initialization is lazy, so server startup
@@ -67,7 +68,7 @@ commands are in [`README.md`](../README.md), "Optional: semantic embeddings").
   documents/queries). Changing `model` or `dims` re-embeds on the next
   scan/`lgl index` (the stored identity invalidates).
 
-## S3 object storage (`[s3]`, ADR-0004 Slices 1–6)
+## S3 object storage (`[s3]`, ADR-0004)
 
 S3-backed collections register a bucket + key prefix (`POST
 /api/v1/collections` with `backend: "s3"`, admin-only; or at the CLI,
@@ -81,10 +82,10 @@ conflicts).
 | `region` / `LGL_S3_REGION` | none (AWS chain default) | Cloudflare R2: `auto`. |
 | `endpoint_url` / `LGL_S3_ENDPOINT_URL` | none (AWS endpoint) | R2: `https://<account>.r2.cloudflarestorage.com`. |
 | `force_path_style` / `LGL_S3_FORCE_PATH_STYLE` | `false` | Path-style addressing (`1`/`true`/`yes`/`on` accept). Dev/test backends (SeaweedFS) set `true`; AWS virtual-hosted is `false`. Empty/whitespace env = unset. |
-| `presigned_downloads` / `LGL_S3_PRESIGNED_DOWNLOADS` | `false` | Opt-in (Slice 7): s3-collection downloads answer `302` to a short-lived presigned S3 URL and S3 serves the bytes (incl. `Range`); default `false` proxies bytes through lgl, byte-identical to Slices 3–5. Local collections NEVER redirect; inline `.../content` stays proxied either way. |
+| `presigned_downloads` / `LGL_S3_PRESIGNED_DOWNLOADS` | `false` | Opt-in: s3-collection downloads answer `302` to a short-lived presigned S3 URL and S3 serves the bytes (incl. `Range`); default `false` proxies bytes through lgl. Local collections NEVER redirect; inline `.../content` stays proxied either way. |
 | `presigned_ttl_secs` / `LGL_S3_PRESIGNED_TTL_SECS` | `300` (5 min) | Presigned-URL lifetime, `1..=604800` enforced (SigV4's week is the outer limit). A captured URL replays until expiry even after logout/revocation — 5 minutes bounds that window. |
 
-**Presigned downloads (Slice 7).** With `presigned_downloads = true`,
+**Presigned downloads.** With `presigned_downloads = true`,
 the download handler runs the same SQL authz/404 gate + `stat` as the
 proxy path, validates any `Range` against the stat total (invalid or
 unsatisfiable = `416` from lgl, before minting; a valid range rides to
@@ -94,19 +95,19 @@ content-derived at scan time — no `mime` column needed) and the
 sanitized `Content-Disposition` filename are baked into the signature.
 The URL carries a credential-derived signature and is never logged
 (error tokens hold only `<op>: <code>`; there is no access-log layer).
-Turning the flag off restores the Slice 3 proxy byte-for-byte.
+Turning the flag off restores the default proxy path byte-for-byte.
 
 **Credentials are NEVER in config.** The standard AWS chain resolves
 them at use time (env first — `AWS_ACCESS_KEY_ID` /
 `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`; then shared files
 (`~/.aws/.credentials`); then IMDS/ECS instance credentials). `LGL_S3_*` carries
 endpoint defaults only; the database and logs never carry keys.
-Fail-closed (D4): when an s3 collection exists and no credential
+Fail-closed: when an s3 collection exists and no credential
 resolves, the server refuses to start and the CLI scan exits 1 —
 storage is not optional. `--check-config` validates only the table
 shape (it never reaches a bucket, by design — no credential check
 there). Build flag: the binaries need `--features s3` for the server
-or CLI to use S3 at all (off by default, D6 — same as embeddings):
+or CLI to use S3 at all (off by default):
 
 ```sh
 cargo build -p lgl-server -p lgl-cli --features s3

@@ -1,4 +1,4 @@
-# Backup + restore (§8.6)
+# Backup and restore
 
 ## What a backup contains
 
@@ -24,7 +24,7 @@ Not included:
 `kill` the process) so the checkpoint + copy is quiescent. Hot backup
 (server running) is supported — SQLite serializes writers, and the
 checkpoint-then-copy sequence is atomic — but stopping removes all doubt
-about in-flight transactions and is what the drill below does.
+about in-flight transactions.
 
 File permissions: DB files and backups should be `0600` (they contain
 credential-adjacent data: password hashes, session/token hashes). The
@@ -43,7 +43,8 @@ docker compose start lgl
 ```
 
 Host flow is identical minus the `docker compose` wrapper
-(`lgl --data-dir /data backup <out>`).
+(`lgl --data-dir /data backup <out>`). `lgl backup` creates missing
+parent directories, so a `/data/backups/` path works on a fresh volume.
 
 Before upgrading images or running a migration: **back up first** (migrations
 run automatically on server start via `Db::open`). Pair each backup with
@@ -99,133 +100,8 @@ replaying. Never hand-edit the schema to "fix" a partial migration; restore
 
 ## Drill
 
-Reproducible via `scripts/backup-restore-drill.sh` (needs `lgl` +
-`lgl-server` on `PATH`; in-container via `--entrypoint`, or native
-against the release build — identical commands). The same drill was also
-run inside a bookworm (`debian:bookworm-slim`) rootfs with the runtime-stage
-contents copied in (binaries at `/usr/local/bin`, entrypoint, `/data`,
-read-only collection tree), proving glibc parity with what
-`docker build` ships, and against the real `docker build` image (named
-`/data` volume, `:ro` collection mount, published port via the explicit
-`LGL_BIND_ADDR=0.0.0.0:8080` opt-in). All runs green, 2026-12-10,
-branch `opencode/docker-image`.
-
-Bookworm-rootfs run (verbatim; collection mounted with `chmod 555` +
-read-only files, scan/backup/restore/serve all operate under it):
-
-```text
-### A. glibc parity: ldd on bookworm inside ns
-/usr/local/bin/lgl:
-	linux-vdso.so.1 (0x00007a933e79b000)
-	libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007a933dbd7000)
-	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007a933daf7000)
-	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007a933d915000)
-	/lib64/ld-linux-x86-64.so.2 (0x00007a933e79d000)
-/usr/local/bin/lgl-server:
-	linux-vdso.so.1 (0x00007e31882db000)
-	libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1 (0x00007e3187b15000)
-	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007e3187a35000)
-	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007e3187853000)
-	/lib64/ld-linux-x86-64.so.2 (0x00007e31882dd000)
-config ok: bind=127.0.0.1:8080 data_dir=./data
-### B. seed present, register readonly collection + scan inside chroot
-added collection main (01a25f23-dbbb-70ac-8e4d-daec8646608d)
-scan main: Completed gen=1 added=3 updated=0 moved=0 restored=0 missing=0
-scan main: Completed gen=2 added=0 updated=0 moved=0 restored=0 missing=0
-### C. create admin + boot via entrypoint (config.toml auto-picked)
-first user: granted admin
-user drilladmin id=1 uuid=01a25f23-dcac-70b5-90ee-21ab3fcb001b role=admin
-{"status":"ok","version":"0.1.0"} /healthz
-{"status":"ok","version":"0.1.0"} /readyz
-{"username":"drilladmin","role":"admin","display_name":null}
-### D. backup (checkpoint+copy) in chroot, wipe, restore, verify
-backup written to /data/backup.sqlite
-integrity_check: ok
-scan main: Completed gen=3 added=0 updated=0 moved=0 restored=0 missing=0
-1 drilladmin admin disabled=false
-### E. reboot on restored DB, /healthz + login intact
-{"status":"ok","version":"0.1.0"} /healthz
-{"username":"drilladmin","role":"admin","display_name":null}
-CHROOT DRILL GREEN
-```
-
-Native run of `scripts/backup-restore-drill.sh` against the release build
-(same steps, key lines verbatim):
-
-```text
-### 2. register readonly collection + scan (expect added=3)
-scan main: Completed gen=1 added=3 updated=0 moved=0 restored=0 missing=0
-### 3. rescan converges to zero
-scan main: Completed gen=2 added=0 updated=0 moved=0 restored=0 missing=0
-{"status":"ok","version":"0.1.0"} /healthz OK
-{"status":"ok","version":"0.1.0"} /readyz OK
-### 6. backup (checkpoint + copy), then wipe /data db files
-backup written to /tmp/opencode/drill/backup.sqlite
-### 7. restore + verify (reindex ok, rescan zeros, login intact)
-integrity_check: ok
-scan main: Completed gen=3 added=0 updated=0 moved=0 restored=0 missing=0
-1 drilladmin admin disabled=false
-### 8. server still boots on restored DB (/healthz + login)
-{"status":"ok","version":"0.1.0"}{"username":"drilladmin","role":"admin","display_name":null}
-DRILL GREEN
-```
-
-Real-Docker run (`docker build -t lgl:latest .` exit 0,
-171MB image; boot + restore against the shipped image with a named
-`/data` volume and a `chmod 555` collection tree mounted `:ro`):
-
-```text
-### 1. seed 3 small EPUBs, freeze collection tree read-only (555/444)
-dr-xr-xr-x 3 opencode opencode 100 Dec 10 23:54 /tmp/opencode/docker-drill/lib
--r--r--r-- 1 opencode opencode 1532 Dec 10 23:54 book1.epub
-### 2. register readonly collection + scan (expect added=3)
-added collection main (01a26260-e737-7076-b38b-6753f26e153c)
-scan main: Completed gen=1 added=3 updated=0 moved=0 restored=0 missing=0
-### 3. rescan converges to zero (also: scan of a 555 tree writes nothing)
-scan main: Completed gen=2 added=0 updated=0 moved=0 restored=0 missing=0
-### 4. create admin user
-first user: granted admin
-user drilladmin id=1 uuid=01a26260-ecf3-74ea-9d2d-a983ca42ff6d role=admin
-### 5. boot server container (published port needs explicit 0.0.0.0 bind opt-in)
-GET /healthz -> {"status":"ok","version":"0.1.0"}
-GET /readyz  -> {"status":"ok","version":"0.1.0"}
-container: lgl-drill status=Up Less than a second (health: starting) ports=127.0.0.1:18080->8080/tcp
-health=healthy user=lgl
-### 6. login + /me
-{"username":"drilladmin","role":"admin","display_name":null}
-### 7. stop server, backup (checkpoint + copy), copy snapshot off-volume
-backup written to /data/backups/db-2026-12-10.sqlite
--rw-r--r-- 1 lgl lgl 278528 Dec 10 23:54 db-2026-12-10.sqlite
--rw-r--r-- 1 lgl lgl 278528 Dec 10 23:54 /out/backup.sqlite
-### 8. wipe db files + cache, restore, verify
--rw------- 1 lgl lgl 278528 Dec 10 23:54 /data/db.sqlite
-integrity_check: ok
-scan main: Completed gen=3 added=0 updated=0 moved=0 restored=0 missing=0
-1 drilladmin admin disabled=false
-### 9. reboot container on restored DB, /healthz + login intact
-GET /healthz -> {"status":"ok","version":"0.1.0"}
-{"username":"drilladmin","role":"admin","display_name":null}
-DOCKER DRILL GREEN
-```
-
-(Step 7 uses the documented `/data/backups/db-<date>.sqlite` path on a
-fresh volume — it succeeds only because `lgl backup` creates missing
-parent dirs; before that fix it failed with `Error: No such file or
-directory`, which the Docker drill caught and the fix resolved.)
-
-Image checks around that run: `docker run --rm <image> --check-config`
-prints `config ok: bind=127.0.0.1:8080 data_dir=/data` (exit 0, also the
-build-smoke line); the runtime fs contains only
-`/usr/local/bin/lgl`, `/usr/local/bin/lgl-server`, and
-`docker-entrypoint.sh` (no sources, no `/src`); the container process
-runs as uid 10001 (`docker exec <c> id` →
-`uid=10001(lgl)`); the `HEALTHCHECK` (`curl -fsS
-http://127.0.0.1:8080/healthz`) reports `healthy`, and `/proc/net/tcp`
-inside the container shows the sole listener as `127.0.0.1:8080` — with
-the default loopback bind a published port therefore yields no HTTP
-response from the host (connection reset by the port proxy), exactly as
-documented in `docs/deployment.md`. The entrypoint's auto-config was
-verified both ways: with a `/data/config.toml:ro` mounted it is picked up
-and an invalid config fails validation (`Error: trusted_proxies is set but
-base_url is missing`, exit 1); without it, `--check-config` passes on
-defaults + `LGL_` env.
+The restore flow is exercised by `scripts/backup-restore-drill.sh`
+(needs `lgl` + `lgl-server` on `PATH`; in-container via `--entrypoint`,
+or native against the release build — identical commands). It seeds a
+small library, backs up, wipes the data directory, restores, and
+verifies convergence (`reindex` ok, rescan to zero, login intact).

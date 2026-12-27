@@ -1,7 +1,7 @@
-# Libri gratia librorum — Security Model (Phase 0, normative for Phase 1+)
+# Libri gratia librorum — Security model
 
-Status: Phase 0 gate document. Implementation MUST satisfy this before Phase 2
-schema/API work begins. Where this conflicts with older draft text, this wins.
+The normative security rules for the server. Where this conflicts with
+older draft text, this wins.
 
 ## 1. Assets
 
@@ -28,9 +28,9 @@ schema/API work begins. Where this conflicts with older draft text, this wins.
 - **F. Network / deployment**: user accidentally binding `0.0.0.0`, trusting
   attacker `X-Forwarded-*` headers, Basic credentials over HTTP, secrets in logs.
 
-Out of scope for MVP: malicious server operator, compromised build machine
-(mitigated later by SBOM/reproducible builds), physical theft (documented
-backup encryption guidance only).
+Out of scope: malicious server operator, compromised build machine
+(mitigated by SBOM/reproducible builds over time), physical theft
+(documented backup encryption guidance only).
 
 ## 3. Trust boundaries and contracts
 
@@ -47,27 +47,28 @@ backup encryption guidance only).
   the root. No symlink may ever resolve outside the collection.
 - I/O uses `rel_path_raw`; matching/indexing uses `rel_path_norm` (NFC).
   Collisions are explicit errors, never silent overwrites.
-- `cap-std` is the Phase 1 backend, wrapped behind the `SecureCollectionFs`
-  trait so `rustix` direct `openat2` can replace it. Pinned version MUST be
-  checked against RustSec (fallback-resolver advisories exist).
+- The Linux backend is direct `rustix` `openat2(RESOLVE_BENEATH)`
+  calls against the root fd; the non-Linux fallback does
+  component-wise checks under a lock (production runs Linux). The
+  `SecureCollectionFs` trait is the contract; callers never branch.
 
 ### 3.2 File-parsing boundary (`FormatHandler` + limits)
 
 - EPUB = untrusted ZIP + XML + XHTML + CSS + images. MOBI/AZW3 likewise hostile.
 - Streaming reads only; limits enforced WHILE decompressing (never from ZIP
-  metadata). Never extract to disk. Normative limits table: plan section 5
-  (2 GB compressed cap, 5 GB / 10x decompressed cap, 1000x ratio tripwire,
+  metadata). Never extract to disk. Normative limits: 2 GB compressed cap,
+  5 GB / 10x decompressed cap, 1000x ratio tripwire,
   10k entries, 500 MB single entry, 1024 path length, 10 MB XML / depth 100,
-  50 MP images, 64 KB metadata fields, 30 s per-file timeout).
+  50 MP images, 64 KB metadata fields, 30 s per-file timeout.
 - XML: reject `<!DOCTYPE`/`<!ENTITY` outright, no external entities, no network,
   depth/size caps. Streaming `quick-xml` only.
 - Images: pre-decode limits, strip metadata, re-encode; SVG never served raw.
 - Metadata/HTML: `ammonia` allowlist at ingest; frontend escaping is a second
   layer, not the only one.
 - Violations are PERMANENT job failures (no infinite retry of hostile files).
-- Parser runs in-process with limits in Phase 1; the trait is shaped so a
-  `parse-worker` subprocess (rlimits, no network, read-only fd) can replace it
-  without domain changes (Phase 4 upgrade path).
+- Parser runs in-process with limits; the trait is shaped so a
+  `parse-worker` subprocess (rlimits, no network, read-only fd) can replace
+  it without domain changes (see [docs/ROADMAP.md](ROADMAP.md)).
 
 ### 3.3 Browser / reader boundary
 
@@ -109,7 +110,8 @@ backup encryption guidance only).
 
 ### 3.5 Outbound HTTP boundary (`EgressGuard`, single chokepoint)
 
-- Applies to webhooks AND metadata providers (and later plugins).
+- Applies to metadata providers (webhook delivery, when it ships, is
+  the second consumer).
 - DNS resolve -> reject private/reserved/loopback/link-local/metadata IPs ->
   connect to validated IP (pin) -> redirects OFF by default (manual, re-validated)
   -> connect/read timeouts -> streaming response-size cap.
@@ -120,18 +122,18 @@ backup encryption guidance only).
 
 - Default bind `127.0.0.1:8080`. Docker/reverse-proxy exposure is explicit opt-in.
 - `trusted_proxies` empty by default; only configured CIDRs' forwarding/identity
-  headers trusted. Proxy-header auth is Phase 5+, off by default.
+  headers trusted.
 - Non-root container; read-only collections mounted `:ro`.
 - Never log passwords, session IDs, tokens, `Authorization`, full plugin configs
   with secrets, or sensitive metadata. DB/config/backups `0600`-ish.
 - Rate limits/quotas: per-user job creation, one scan per collection at a time,
   expensive-op limits, SSE caps, request timeouts/sizes.
 
-## 4. Non-negotiable test gates (before Phase 2+)
+## 4. Security test coverage
 
 Path traversal, symlink-swap mid-access (TOCTOU), special files, Unicode
 collisions, hostile ZIP/decompression bombs, XXE, hostile EPUB XHTML (no app
 credential reach), SVG covers, cross-collection IDOR, facet/SSE leaks, revoked
 token/session rejection, CSRF, webhook/provider SSRF (localhost, private nets,
 metadata IP, redirects, DNS rebinding), oversized requests, job flooding.
-See plan section 13 + `docs/consistency-model.md`.
+See `docs/consistency-model.md`.
