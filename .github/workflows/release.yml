@@ -60,6 +60,7 @@ jobs:
             exit 1
           fi
 
+      - uses: Swatinem/rust-cache@v2
       - name: Build release binaries (default features)
         run: cargo build --release --locked
 
@@ -82,6 +83,10 @@ jobs:
       # binaries (see workspace Cargo.toml); the `.so` ships in the
       # fastembed tarball's `lib/` below. Separate target dir so the default
       # binaries packaged above are never overwritten.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-fastembed
+          workspaces: . -> target-fastembed
       - name: Build release binaries (fastembed, dynamic ONNX)
         run: cargo build --release --locked -p lgl-server -p lgl-cli --features lgl-embed/fastembed --target-dir target-fastembed
 

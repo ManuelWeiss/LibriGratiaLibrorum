@@ -21,6 +21,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           components: clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   build-test:
@@ -28,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
 
@@ -53,5 +55,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: Swatinem/rust-cache@v2
       - run: LGL_WRITE_SPEC=1 LGL_SPEC_OUT="$RUNNER_TEMP/openapi.json" cargo test -p lgl-server spec_export --locked
       - run: diff -u docs/openapi.json "$RUNNER_TEMP/openapi.json"
