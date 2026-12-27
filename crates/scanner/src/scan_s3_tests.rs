@@ -1,4 +1,4 @@
-//! S3 scanner tests (Slice 4, ADR-0004 D2-A).
+//! S3 scanner tests.
 //!
 //! All tests are `#[cfg(feature = "s3")]` (the module is only
 //! compiled with the feature) and run against the in-memory
@@ -391,8 +391,8 @@ async fn s3_empty_bucket_is_clean_scan() {
 
 #[tokio::test]
 async fn s3_without_store_aborts() {
-    // Positive control for the Slice 1 seam: no store configured
-    // (and the feature-off/default path) fails closed with Aborted.
+    // Positive control: no store configured (and the
+    // feature-off/default path) fails closed with Aborted.
     let fx = s3_setup("bkt", "books/main", false).await;
     put(
         &fx.store,

@@ -1,8 +1,8 @@
-//! Hostile Calibre import round (fuzz-scanner-3, S1-decided in
-//! fuzz-leftovers): hostile `path` matching keys and hostile
-//! metadata/custom/lock values. Paths are pure string keys (never
-//! filesystem access); metadata text with control chars is normalized
-//! via the single `clean_text_field` boundary (strip + truncate).
+//! Hostile Calibre import round: hostile `path` matching keys and
+//! hostile metadata/custom/lock values. Paths are pure string keys
+//! (never filesystem access); metadata text with control chars is
+//! normalized via the single `clean_text_field` boundary (strip +
+//! truncate).
 use super::calibre_tests::{
     book_id_by_stem, make_calibre_db, scan_and_clear, seed_two_books, test_setup,
 };
@@ -124,10 +124,10 @@ async fn hostile_numbers_and_languages_are_bounded() {
 
 #[tokio::test]
 async fn control_metadata_text_is_cleaned_via_single_helper() {
-    // S1 decided (Q1/Q2 ratified): parsers/scanner normalize. Calibre
-    // text now goes through `lgl_formats::clean_text_field` (strip +
-    // truncate) like the EPUB boundary: `A\x01B` stores as `AB`,
-    // blank/control-only becomes missing, overlong truncates.
+    // Parsers/scanner normalize. Calibre text goes through
+    // `lgl_formats::clean_text_field` (strip + truncate) like the
+    // EPUB boundary: `A\x01B` stores as `AB`, blank/control-only
+    // becomes missing, overlong truncates.
     let (_d, db, root, cache) = test_setup().await;
     seed_two_books(&root);
     scan_and_clear(&db, &root, &cache).await;
@@ -160,7 +160,7 @@ async fn control_metadata_text_is_cleaned_via_single_helper() {
 async fn hostile_custom_and_lock_values_are_bounded() {
     // Pure-function hostiles: no panic, `Err`/warnings, never a
     // stored truthy control string except where the limiter already
-    // enforces finiteness/range (see report).
+    // enforces finiteness/range.
     for s in [
         "",
         "null",

@@ -1,26 +1,18 @@
 //! Book move (`POST /api/v1/books/move`).
 //!
-//! Three modes (plan §2.2) of whole books to `dest_collection` (a
-//! collection name, like scan): `transfer` (no bytes copied; each
-//! file must verifiably exist under the destination root),
-//! `physical` (managed → managed; copy → hash-verify → delete
-//! source), `copy` (into a managed destination; new file row, source
-//! untouched). The request answers `202 {job_id, state}` and the
-//! queued `move_files` job does the verify+commit (the server
-//! background worker in `crate::worker`; the CLI worker takes kinds
-//! from args and is untouched). All validation is up front and
-//! all-or-nothing: a reject enqueues nothing and writes nothing.
+//! Three modes of whole books to `dest_collection`: `transfer` (no
+//! bytes copied; each file must verifiably exist under the destination
+//! root), `physical` (managed → managed; copy → hash-verify → delete
+//! source), `copy` (into a managed destination; source untouched). The
+//! request answers `202 {job_id, state}`; the queued `move_files` job
+//! does verify+commit. All validation is up front and all-or-nothing:
+//! a reject enqueues nothing and writes nothing.
 //!
-//! Auth matrix (checks run in this order, the mode last — the same
-//! precedence as `crate::scan`, so a bogus mode cannot probe auth):
+//! Auth matrix in order (mode last, so a bogus mode cannot probe auth):
 //! logged-out 401 / invisible-or-nonexistent book or collection 404
-//! (byte-identical, never 403) / missing read on a source collection
-//! or missing write on the destination 422 `not_editable` (generic,
-//! bulk-edit precedent: never names the failing book) / unknown mode
-//! 422 `not_yet_supported`.
-//! The per-collection helpers are `DbAuthz::can_read_collection` /
-//! `can_write_collection` (SQL over `collection_access`), plus
-//! `Db::visible_book_detail` for the book-side 404.
+//! (byte-identical, never 403) / missing read on a source or missing
+//! write on the destination generic 422 `not_editable` (names no
+//! failing book) / unknown mode 422 `not_yet_supported`.
 
 use axum::Json;
 use axum::extract::State;
@@ -37,9 +29,7 @@ use crate::session::{authenticated_writer, db_ref};
 use crate::state::AppState;
 use crate::transfer::{LoadedBook, TransferReject, plan_transfer};
 
-/// Hard cap for `POST /api/v1/books/move` (bulk-edit precedent:
-/// all-or-nothing per-object checks bound the batch; bigger ones are
-/// 400 `invalid_input`).
+/// Hard cap for `POST /api/v1/books/move` (bigger batches are 400).
 const MAX_MOVE_BOOKS: usize = 100;
 
 #[utoipa::path(
@@ -83,7 +73,7 @@ pub(crate) async fn move_books(
             "book_uuids must all be non-empty",
         );
     }
-    // De-duplicate, preserving first-seen order.
+
     let mut seen = std::collections::HashSet::new();
     let mut uuids: Vec<String> = Vec::new();
     for u in &req.book_uuids {
@@ -95,8 +85,7 @@ pub(crate) async fn move_books(
         Ok(db) => db,
         Err(resp) => return resp,
     };
-    // Destination first (scan precedent): invisible == nonexistent
-    // (identical 404), visible without write is the generic 422.
+    // Destination first: invisible == nonexistent (identical 404).
     let dest = match db.get_collection_by_name(&req.dest_collection).await {
         Ok(c) => c,
         Err(lgl_storage::StorageError::NotFound(_)) => return not_found_response(),
@@ -116,10 +105,8 @@ pub(crate) async fn move_books(
     if !can_read {
         return not_found_response();
     }
-    // Phase 1 (404 dominates): every listed book must be visible
-    // (invisible == nonexistent, identical 404). Only then do the
-    // 422s apply (missing write on the destination, missing read on
-    // a source) so an invisible book never answers 422.
+    // 404 dominates: every listed book must be visible before any 422
+    // applies, so an invisible book never answers 422.
     let mut loaded: Vec<LoadedBook> = Vec::with_capacity(uuids.len());
     for uuid in &uuids {
         let visible = match db
@@ -147,9 +134,8 @@ pub(crate) async fn move_books(
         };
         loaded.push(LoadedBook { book: raw, files });
     }
-    // Phase 2 (422, generic): write on the destination + read on
-    // every collection holding a present file (else the whole
-    // request fails with zero writes, never naming the failing side).
+    // Generic 422s apply now: destination write + read on every
+    // collection holding a present file; any failure is zero writes.
     let can_write = match authz.can_write_collection(&ctx, dest.id).await {
         Ok(v) => v,
         Err(e) => {
@@ -174,16 +160,12 @@ pub(crate) async fn move_books(
             }
         }
     }
-    // Mode is validated only after the 401/404/422 matrix above, so
-    // the auth answers are identical for every mode (and a bogus mode
-    // cannot probe auth state). Anything but the three documented
-    // modes is answered with the roadmap, never submitted.
+    // Mode validated after the auth matrix: a bogus mode cannot probe auth.
     if !matches!(req.mode.as_str(), "transfer" | "physical" | "copy") {
         return unsupported_mode_response(&req.mode);
     }
-    // Phase 2: path math + destination verification (all-or-nothing).
-    // Every planning failure is the generic not-movable (never ships
-    // file/collection detail); storage failures are 500.
+    // Path math + verification, all-or-nothing (planning failures are
+    // generic not-movable; storage failures are 500).
     let planned = match req.mode.as_str() {
         "transfer" => plan_transfer(db, &dest, &loaded, &state.write_factory())
             .await
@@ -207,8 +189,7 @@ pub(crate) async fn move_books(
             return not_movable_response();
         }
     }
-    // Phase 3: one job per request (its own idempotency key) and the
-    // 202; the job re-resolves and applies (verify-then-commit).
+    // One job per request; the job re-resolves and applies.
     let key = lgl_jobs::idempotency_key(lgl_jobs::JobKind::MoveFiles, &lgl_storage::new_uuid());
     let payload = serde_json::json!({
         "mode": req.mode,

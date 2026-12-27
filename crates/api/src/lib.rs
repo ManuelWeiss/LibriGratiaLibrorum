@@ -1,4 +1,4 @@
-//! API shared types (routers land in Phase 3). Phase 0: error + health DTOs.
+//! API shared types (error + health DTOs).
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;

@@ -1,10 +1,8 @@
 //! Visibility filters: every read is filter-then-pick in SQL.
 //!
-//! One module on purpose: list/detail/files/cover/in-collection/SSE
-//! predicates are all the same authz rule (≥1 `present` file in a
+//! All predicates are the same authz rule (≥1 `present` file in a
 //! readable collection, hidden excluded) applied at different
-//! granularities. ~480 lines of mostly-SQL filters that read as one
-//! policy — splitting them by endpoint would scatter the rule.
+//! granularities.
 
 use crate::Db;
 use crate::db_err;
@@ -20,8 +18,7 @@ use crate::{
 
 impl Db {
     /// Attach `(name, sort)` author lists to already-fetched visible
-    /// rows with one batch query (no N+1). Books without authors keep
-    /// the empty vec from sqlx.
+    /// rows with one batch query (no N+1).
     pub(crate) async fn attach_authors_visible(
         &self,
         rows: &mut [VisibleBookRow],
@@ -68,9 +65,8 @@ impl Db {
     }
 
     /// Book list visible to the actor: ≥1 `present` file in a readable
-    /// collection, checked with `EXISTS` in SQL (file-level authz, plan
-    /// section 7). Returns the page plus the post-filter total count.
-    /// Hidden books are never listed.
+    /// collection, checked with `EXISTS` in SQL. Returns the page plus
+    /// the post-filter total count; hidden books are never listed.
     pub async fn list_visible_books(
         &self,
         user_id: i64,
@@ -254,12 +250,11 @@ impl Db {
             .map_err(db_err)
         }
     }
-    /// Cover of one book the actor may read (matrix §7 cover rule): a
-    /// `cover`/`orig` asset whose `source_file_id` names a `present` file
-    /// of this book in a collection the actor can read. Assets with no
-    /// provenance (`source_file_id IS NULL`) or a provenance file the
-    /// caller cannot read yield `None`, even when the book itself is
-    /// visible via another file.
+    /// Cover of one book the actor may read: a `cover`/`orig` asset
+    /// whose `source_file_id` names a `present` file of this book in
+    /// a collection the actor can read. Assets with no provenance or
+    /// an unreadable provenance file yield `None`, even when the book
+    /// itself is visible via another file.
     pub async fn visible_book_cover(
         &self,
         user_id: i64,
@@ -305,13 +300,11 @@ impl Db {
             .map_err(db_err)
         }
     }
-    /// Visible books that hold ≥1 `present` file in one named collection
-    /// (OPDS acquisition feed). Same rule as [`Self::list_visible_books`]
-    /// (hidden excluded; non-admin requires `read`/`write` on that
-    /// collection), narrowed to `collection_id`. Callers must have already
-    /// established that the collection itself is visible; the query still
-    /// enforces readability so it cannot be used as a backdoor. Returns the
-    /// page plus the post-filter total for that collection.
+    /// Visible books that hold ≥1 `present` file in one named
+    /// collection. Same rule as [`Self::list_visible_books`], narrowed
+    /// to `collection_id`; the query still enforces readability so it
+    /// cannot be used as a backdoor. Returns the page plus the
+    /// post-filter total for that collection.
     pub async fn list_visible_books_in_collection(
         &self,
         user_id: i64,
@@ -376,10 +369,8 @@ impl Db {
         }
     }
     /// Present files of one book that the actor may read *within one
-    /// collection* (OPDS entry links). Same per-file rule as
-    /// [`Self::visible_book_files`], narrowed to `collection_id`, so an
-    /// acquisition entry links only files the download handler would
-    /// serve for this caller from this collection.
+    /// collection*. Same per-file rule as
+    /// [`Self::visible_book_files`], narrowed to `collection_id`.
     pub async fn visible_book_files_in_collection(
         &self,
         user_id: i64,
@@ -488,8 +479,7 @@ impl Db {
     /// to the actor: the book is not hidden and the file's own collection
     /// is readable. Deliberately status-agnostic (unlike
     /// [`Self::visible_book_file`]): a `file.missing` event must still
-    /// reach a reader of that collection even though the book may no
-    /// longer satisfy the present-file list rule.
+    /// reach a reader of that collection.
     pub async fn file_subject_visible(
         &self,
         user_id: i64,
@@ -525,12 +515,11 @@ impl Db {
         }
     }
 
-    /// Continue Reading: the caller's in-progress books (>=1 `present`
-    /// file in a readable collection; hidden excluded), ordered
+    /// Continue Reading: the caller's in-progress books, ordered
     /// most-recently-read first. "In progress" = the stored position
     /// parses to a percent that is not finished (a corrupt blob
-    /// parses to no percent and is excluded, exactly like
-    /// `parse_progress`). Returns the page plus the post-filter total.
+    /// parses to no percent and is excluded, like `parse_progress`).
+    /// Returns the page plus the post-filter total.
     pub async fn list_reading(
         &self,
         user_id: i64,

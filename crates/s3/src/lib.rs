@@ -1,30 +1,11 @@
-//! S3 object-store client + in-memory fake (ADR-0004).
+//! S3 object-store client + in-memory fake.
 //!
-//! The [`ObjectStore`] trait is the async backend seam (D2-A)::
-//! download/content, the scanner, uploads, and physical move/copy all
-//! `await` these five operations. `SecureCollectionFs` stays
-//! local-only; this crate is its S3 counterpart, never a replacement.
-//!
-//! Two implementations:
-//! - [`S3ObjectStore`]: `aws-sdk-s3` over a client built by
-//!   [`S3ObjectStore::from_config`] (per-collection region/endpoint
-//!   overrides win over `[s3]`; credentials are env-only via the
-//!   standard AWS chain, D4).
-//! - [`FakeObjectStore`]: in-memory, with version-id simulation and
-//!   fault injection, so Slices 3–5 tests are hermetic.
-//!
-//! The crate is only linked with the `s3` cargo feature on
-//! `lgl-server` / `lgl-cli` (D6): default builds never contain the
-//! aws/smithy tree, and `cargo test --offline` keeps working.
-//!
-//! Shipped targets (config only, no code fork): AWS S3 (virtual-hosted
-//! default) and Cloudflare R2 (`endpoint_url` + `region = "auto"`).
-//! Capability probes (conditional write, versioning) are NEVER
-//! assumed: Slices 3/5 probe at runtime (ADR-0004 Consequences).
-//! The conditional-write probe lives in [`probe_conditional_write`]
-//! (one double-put against a random probe key, then deleted); the
-//! write path falls back to stat + hash compare when it reports
-//! false.
+//! [`ObjectStore`] is the async backend seam; [`S3ObjectStore`] is the
+//! real client, [`FakeObjectStore`] the hermetic fake. Default builds
+//! never link aws/smithy (feature `client` only). Capability probes
+//! (conditional write, versioning) are never assumed — measured at
+//! runtime via [`probe_conditional_write`], falling back to stat + hash
+//! compare when unsupported.
 
 #[cfg(feature = "client")]
 mod client;
@@ -43,10 +24,8 @@ pub use error::ObjectStoreError;
 pub use fake::FakeObjectStore;
 pub use probe::probe_conditional_write;
 
-/// Response-override headers baked into one presigned GET (Slice 7,
-/// ADR-0004 D1-B): the store signs the response `Content-Type` and
-/// `Content-Disposition` at issue time, so S3 serves exactly what the
-/// proxied path serves (server-derived, never client-supplied).
+/// Response-override headers baked into one presigned GET. Content-Type
+/// and Content-Disposition are server-derived, never client-supplied;
 /// `None` leaves the stored object's header untouched.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PresignHeaders {
@@ -62,15 +41,12 @@ use futures_core::Stream;
 use std::pin::Pin;
 use time::OffsetDateTime;
 
-/// Chunk stream returned by [`ObjectStore::get_range`]: yields the
-/// object's bytes in order, ends with `None`, and fails mid-stream
-/// with a [`ObjectStoreError`] when the connection dies.
+/// Chunk stream from [`ObjectStore::get_range`]: yields bytes in order,
+/// ends with `None`, fails mid-stream with [`ObjectStoreError`] if the connection dies.
 pub type ObjectStream = Pin<Box<dyn Stream<Item = Result<Bytes, ObjectStoreError>> + Send + Sync>>;
 
-/// Chunk stream consumed by [`ObjectStore::put`]: yields the bytes to
-/// upload in order. One-shot by definition: a failed `put` consumes
-/// the stream and the caller must retry with a fresh one (the SDK
-/// cannot replay a streaming request body).
+/// Chunk stream consumed by [`ObjectStore::put`]: one-shot — a failed
+/// `put` consumes it, and the caller must retry with a fresh one.
 pub type InputStream = Pin<Box<dyn Stream<Item = Result<Bytes, ObjectStoreError>> + Send + Sync>>;
 
 /// One stored object: the metadata half of `list` / `stat`.
@@ -80,35 +56,23 @@ pub struct ObjectMeta {
     pub key: String,
     /// Object size in bytes.
     pub size: u64,
-    /// Server-side last-modified, second precision on S3 (ADR-0004:
-    /// never rely on sub-second differences; the content fingerprint
-    /// is the change-detection authority, not this timestamp).
+    /// Server-side last-modified, second precision on S3. Never rely on
+    /// sub-second differences; the content fingerprint is the authority.
     pub last_modified: Option<OffsetDateTime>,
     /// Entity tag exactly as returned by the store, usually quoted.
-    ///
-    /// ETag is never treated as a content hash: single-part PUTs
-    /// happen to be MD5s, but multipart ETags are `"<hash>-<count>"`
-    /// and encode no content-hash meaning (ADR-0004).
+    /// Never treated as a content hash — multipart ETags are
+    /// `"<hash>-<count>"` and encode no content-hash meaning.
     pub etag: Option<String>,
-    /// Version id when the bucket has versioning enabled (`None` on
-    /// unversioned buckets; `list` entries never carry one — only
-    /// `stat` does, see `client` module docs).
+    /// Version id when the bucket has versioning (`None` on unversioned
+    /// buckets; `list` never carries one — only `stat` does).
     pub version_id: Option<String>,
 }
 
-/// A byte range for [`ObjectStore::get_range`], in S3 `Range` syntax:
-///
-/// - [`ByteRange::Whole`]: the whole object (no `Range` header);
-///   the empty object reads as an empty stream.
-/// - [`ByteRange::Inclusive`]: `bytes=start-end`; `end` is CLAMPED
-///   to the last byte (S3 semantics); `start >= size` fails with
-///   [`ObjectStoreError::Permanent`].
-/// - [`ByteRange::From`]: `bytes=start-`; `start >= size` fails
-///   with `Permanent` (use [`ByteRange::Whole`] for empty objects —
-///   `From { start: 0 }` on one is unsatisfiable, exactly like S3).
-/// - [`ByteRange::Last`]: `bytes=-suffix`; `suffix` past the start
-///   returns the whole object; `suffix == 0` or an empty object
-///   fails with `Permanent`.
+/// A byte range for [`ObjectStore::get_range`], in S3 `Range` syntax.
+/// `Inclusive` ends are clamped to the last byte; `start >= size`
+/// fails with [`ObjectStoreError::Permanent`]; `Last` with
+/// `suffix == 0` or on an empty object also fails. Use
+/// [`ByteRange::Whole`] for whole-object reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteRange {
     /// `bytes=start-end` (end inclusive, clamped by the store).
@@ -124,8 +88,6 @@ pub enum ByteRange {
 impl ByteRange {
     /// The S3 `Range` header value, or `None` for [`ByteRange::Whole`]
     /// (no header is sent — the empty-object-safe whole read).
-    /// Used by the client (`client` feature); in default builds the
-    /// `range_header_strings` test is the consumer.
     #[cfg_attr(not(feature = "client"), allow(dead_code))]
     pub(crate) fn range_header(self) -> Option<String> {
         match self {
@@ -140,28 +102,21 @@ impl ByteRange {
 /// Result of a successful [`ObjectStore::put`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PutOutcome {
-    /// Entity tag of the stored object.
-    ///
-    /// ETag is never treated as a content hash (single-part PUTs are
-    /// MD5-shaped, multipart ETags are `"<hash>-<count>"`).
+    /// Entity tag of the stored object (never a content hash).
     pub etag: Option<String>,
     /// Version id assigned when bucket versioning is enabled.
     pub version_id: Option<String>,
 }
 
-/// The async S3 object-store seam (ADR-0004 D2-A).
-///
-/// All methods are direct `.await` calls (never `block_in_place`,
-/// `Handle::block_on`, or inline blocking — ADR's async spike
-/// measured the panics). `spawn_blocking` is the only sanctioned
-/// bridge if a legacy sync caller ever needs one.
+/// The async S3 object-store seam. All methods are direct `.await`
+/// calls; `spawn_blocking` is the only sanctioned bridge for legacy
+/// sync callers.
 #[async_trait::async_trait]
 pub trait ObjectStore: Send + Sync {
     /// Every object under `prefix` in `bucket`, walking all pages.
     /// Keys come back in S3 order (lexicographic). Any enumeration
-    /// failure fails the whole call — there is no partial listing
-    /// (Slice 4 relies on this: an enumeration error blocks
-    /// missing-marking, exactly like the local walk rule).
+    /// failure fails the whole call — there is no partial listing, so
+    /// an enumeration error blocks missing-marking.
     async fn list(&self, bucket: &str, prefix: &str) -> Result<Vec<ObjectMeta>, ObjectStoreError>;
 
     /// Metadata for one object. Missing bucket or key is
@@ -172,15 +127,11 @@ pub trait ObjectStore: Send + Sync {
     /// `NotFound`; an unsatisfiable range is `Permanent`. The stream
     /// itself yields `Transient` when a connection dies mid-read.
     ///
-    /// `version_id = Some(v)` pins the read to that version (the
-    /// snapshot rule for Slice 3: pin the `version_id` reported by
-    /// [`stat`](Self::stat) at open, so bytes served are the
-    /// point-in-time bytes even if the object is overwritten between
-    /// `stat` and this call). `None` reads the current version — on
-    /// an unversioned bucket that is the only read there is (a single
-    /// GET is the point-in-time read; there is no fd snapshot to
-    /// approximate). A pinned read of an unknown version is
-    /// `NotFound` (S3's `NoSuchVersion` is a 404-class answer).
+    /// `version_id = Some(v)` pins the read to the `stat`-time version
+    /// (bytes served are the point-in-time bytes even if the object is
+    /// overwritten between `stat` and this call); `None` reads the
+    /// current version. A pinned read of an unknown version is
+    /// `NotFound`.
     async fn get_range(
         &self,
         bucket: &str,
@@ -203,22 +154,17 @@ pub trait ObjectStore: Send + Sync {
     ) -> Result<PutOutcome, ObjectStoreError>;
 
     /// Upload `body` as one object ONLY if the key is absent
-    /// (`If-None-Match: *`) — the no-clobber fast path (ADR-0004).
-    /// A key that already exists fails with
+    /// (`If-None-Match: *`) — the no-clobber fast path. A key that
+    /// already exists fails with
     /// [`ObjectStoreError::PreconditionFailed`]; the caller
-    /// re-stats + hash-compares (same hash = idempotent keep,
-    /// different hash = refuse). The stream is consumed exactly
-    /// like [`put`](Self::put).
+    /// re-stats + hash-compares. The stream is consumed like
+    /// [`put`](Self::put).
     ///
     /// The default implementation reports the backend as not
-    /// supporting conditional writes. Backends that only accept the
-    /// header without honoring it must NOT override this: a backend
-    /// that silently overwrites would fake no-clobber. Only
-    /// override when the header is honored (`S3ObjectStore`
-    /// verified against SeaweedFS in ADR-0004 — but that verdict is
-    /// measured, not assumed: use
-    /// [`probe_conditional_write`] to find out about the backend
-    /// actually configured).
+    /// supporting conditional writes. Only override when the header is
+    /// honored — a backend that silently overwrites would fake
+    /// no-clobber. Use [`probe_conditional_write`] to find out about
+    /// the backend actually configured.
     async fn put_if_absent(
         &self,
         bucket: &str,
@@ -236,31 +182,23 @@ pub trait ObjectStore: Send + Sync {
     /// succeeds (deleting a missing bucket is `NotFound`).
     async fn delete(&self, bucket: &str, key: &str) -> Result<(), ObjectStoreError>;
 
-    /// Sign one short-lived GET URL for `bucket`/`key` (Slice 7,
-    /// ADR-0004 D1-B): S3 serves the bytes, the caller 302s to the
-    /// URL. The returned URL is credential-derived (SigV4 signature)
-    /// — it must NEVER be logged (tracing, access logs, error
-    /// strings); error tokens carry only `<op>: <code>` and never
-    /// the URL or its signature.
+    /// Sign one short-lived GET URL for `bucket`/`key`. The returned
+    /// URL is credential-derived (SigV4 signature) — it must NEVER be
+    /// logged (tracing, access logs, error strings); error tokens
+    /// carry only `<op>: <code>` and never the URL or signature.
     ///
     /// - `version_id = Some(v)` pins the URL to the `stat`-time
     ///   version (same snapshot rule as
     ///   [`get_range`](Self::get_range)); `None` reads current.
     /// - `headers` bakes the response overrides (content type /
     ///   disposition) into the signature; a client `Range` header
-    ///   is NOT signed, so it rides onto the redirected S3 request
-    ///   (S3 serves Range on presigned GETs).
-    /// - `ttl` bounds the URL's life (callers use minutes — a
-    ///   captured URL replays until expiry even after logout).
-    ///   [`PresigningConfig`] rejects TTLs over one week.
+    ///   is NOT signed, so it rides onto the redirected S3 request.
+    /// - `ttl` bounds the URL's life; [`PresigningConfig`] rejects
+    ///   TTLs over one week.
     ///
-    /// Signing is offline (no network). The default implementation
-    /// fails closed: backends/tests that do not sign report
-    /// [`ObjectStoreError::Other`]. [`FakeObjectStore`] overrides it
-    /// with a deterministic stub (same observable shape — bucket /
-    /// key / version / expiry / response headers in the URL —
-    /// never a real signature); the real signer is proven offline
-    /// + live (Slice 7 report).
+    /// Signing is offline (no network). The default fails closed
+    /// ([`ObjectStoreError::Other`]); [`FakeObjectStore`] overrides
+    /// with a deterministic stub, never a real signature.
     async fn presign_get(
         &self,
         bucket: &str,

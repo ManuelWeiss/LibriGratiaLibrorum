@@ -1,23 +1,14 @@
-//! Upload validation: quarantine I/O, sniff, parse, hashes + names.
+//! Upload validation (shared by HTTP uploads and watched imports):
+//! quarantine file → magic-byte sniff (never extension/MIME) →
+//! scanner-parity parse under `ParseLimits` → blake3 hash +
+//! scanner fingerprint. Nothing here touches the DB; the caller
+//! decides dedupe + placement (`crate::upload_import`).
 //!
-//! The single validation path for both HTTP uploads
-//! (`crate::uploads`) and watched-folder imports
-//! (`crate::watched`): quarantine file → magic-byte sniff (never
-//! extension / MIME header) → scanner-parity parse (metadata +
-//! cover under `ParseLimits`, so zip-bomb / XXE / image-bomb caps
-//! apply) → blake3 full hash + scanner fingerprint. Nothing here
-//! touches the database or the collections; the caller decides
-//! dedupe + placement (`crate::upload_import`).
-//!
-//! Format policy: `epub` + MOBI/AZW3 bytes (MOBI probe) are
-//! accepted. PDF is deliberately NOT accepted: there is no PDF
-//! `FormatHandler` in `lgl-formats`, so PDF bytes are unknown
-//! (400), never guessed. MOBI/AZW3 uploads are always stored as
-//! `mobi` (the extension is untrusted, and the scanner picks
-//! `azw3` only from the extension, which uploads never trust).
-//! DRM-locked MOBI is rejected (400): the scanner keeps a stub
-//! row for DRM files found on disk so they are not re-parsed, but
-//! an explicit upload of unreadable bytes is a caller error.
+//! Format policy: `epub` + MOBI bytes accepted. PDF is never accepted
+//! (no `FormatHandler` — unknown bytes are 400, never guessed).
+//! MOBI/AZW3 uploads are always stored as `mobi` (the extension is
+//! untrusted). DRM-locked MOBI is rejected 400 (an explicit upload of
+//! unreadable bytes is a caller error, unlike on-disk stub rows).
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -64,8 +55,7 @@ pub(crate) fn ensure_quarantine_dir(data_dir: &Path) -> std::io::Result<PathBuf>
     Ok(dir)
 }
 
-/// Create `<quarantine>/<uuid>.bin` with `O_EXCL` (retry on the
-/// vanishingly unlikely uuid collision). Never overwrites.
+/// Create `<quarantine>/<uuid>.bin` with `O_EXCL`. Never overwrites.
 pub(crate) fn create_quarantine_file(dir: &Path) -> std::io::Result<(PathBuf, File)> {
     for _ in 0..8 {
         let id = lgl_storage::new_uuid();
@@ -86,12 +76,9 @@ pub(crate) fn create_quarantine_file(dir: &Path) -> std::io::Result<(PathBuf, Fi
     ))
 }
 
-/// Magic-byte sniff. The same probes the scanner's
-/// `detect_format` uses, so an uploaded file is parsed as exactly
-/// what it is, never as what its name claims. For EPUB the
-/// `infer` crate's zip detection corroborates the PK probe
-/// (MOBI has no `infer` type, so the MOBI probe is the only
-/// gate there — documented, not a gap).
+/// Magic-byte sniff (scanner-parity probes: an upload is parsed as
+/// what it is, never as what its name claims; EPUB's probe is
+/// corroborated by `infer`, MOBI has no `infer` type).
 pub(crate) fn sniff_format(head: &[u8], limits: &ParseLimits) -> Option<FileFormat> {
     if EpubHandler::new(limits.clone()).probe(head) {
         infer::get(head)?;
@@ -104,7 +91,7 @@ pub(crate) fn sniff_format(head: &[u8], limits: &ParseLimits) -> Option<FileForm
 }
 
 /// Validate one quarantine file: sniff + parse + hash in place.
-/// The caller deletes the file on every error path.
+/// The caller deletes the file on every error.
 pub(crate) fn validate_quarantine(
     path: &Path,
     size: u64,
@@ -139,8 +126,7 @@ pub(crate) fn validate_quarantine(
             };
             file.seek(SeekFrom::Start(0))
                 .map_err(|e| ValidateError::Io(e.to_string()))?;
-            // Cover failures are warnings in the scanner (book
-            // still imports); mirror that here.
+            // Cover failures are warnings (book still imports).
             let cv = epub.extract_cover(&mut file).unwrap_or_default();
             (md, cv)
         }
@@ -170,8 +156,7 @@ pub(crate) fn validate_quarantine(
     })
 }
 
-/// Full blake3 content hash, streamed in 1 MB chunks (same chunk
-/// size as the scanner's `full_hash`).
+/// Full blake3 content hash, streamed in 1 MB chunks (scanner parity).
 pub(crate) fn hash_file(path: &Path) -> Result<String, ValidateError> {
     hash_reader(&mut File::open(path).map_err(|e| ValidateError::Io(e.to_string()))?)
 }
@@ -195,9 +180,8 @@ pub(crate) fn hash_reader(file: &mut File) -> Result<String, ValidateError> {
     Ok(h.finalize().to_hex().to_string())
 }
 
-/// Scanner fingerprint: `size + blake3(first/last 64 KB)` in the
-/// scanner's exact `{size:x}:{hex}` shape, so an uploaded row
-/// and a scanned row are interchangeable.
+/// Scanner fingerprint in the exact `{size:x}:{hex}` shape, so
+/// uploaded and scanned rows are interchangeable.
 pub(crate) fn fingerprint_file(path: &Path, size: u64) -> Result<String, ValidateError> {
     let mut file = File::open(path).map_err(|e| ValidateError::Io(e.to_string()))?;
     fingerprint_reader(&mut file, size)
@@ -224,11 +208,8 @@ pub(crate) fn fingerprint_reader(file: &mut File, size: u64) -> Result<String, V
     Ok(format!("{size:x}:{}", h.finalize().to_hex()))
 }
 
-/// Sanitized display stem (never a filesystem path): the client
-/// name's last component with both `/` and `\` separators
-/// stripped, control chars removed, and Windows-invalid chars
-/// replaced. The caller appends the sniffed-format extension;
-/// the client extension is discarded.
+/// Sanitized display stem (never a filesystem path). The caller appends
+/// the sniffed-format extension; the client extension is discarded.
 pub(crate) fn sanitize_stem(client_filename: Option<&str>, fallback_hash: &str) -> String {
     let raw = client_filename.unwrap_or("");
     let base = raw

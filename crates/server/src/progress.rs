@@ -1,29 +1,18 @@
 //! Per-user reading position + rating (`GET`/`PUT
-//! /api/v1/books/{uuid}/progress`, Phase 4 §12 item 2).
+//! /api/v1/books/{uuid}/progress`).
 //!
-//! Storage is the existing `user_book_state` row (one per
-//! user+book): the `rating` column plus the `progress_json`
-//! versioned blob (see `lgl_storage::ProgressData`). GET is
-//! `authenticated_user` (read scope); PUT is `authenticated_writer`
-//! (write scope, same as shelves/edit — a read-scoped bearer is the
-//! identical 401). Visibility reuses `visible_book_detail`:
-//! invisible/nonexistent/hidden is the identical 404 (never 403),
-//! and 404 outranks 400 (an invalid body on an invisible book is
-//! still 404 — no validation oracle).
+//! GET is `authenticated_user` (read); PUT is `authenticated_writer`
+//! (write; read-scoped bearer is the identical 401). Visibility reuses
+//! `visible_book_detail`: invisible/nonexistent/hidden is the identical
+//! 404 (never 403), and 404 outranks 400 (no validation oracle).
 //!
-//! PUT is a partial merge, last-writer-wins per user+book with the
-//! server clock deciding: absent keys keep the stored value,
-//! explicit `null` clears, a value sets. An empty `{}` returns the
-//! current state without a write. `percent` is 0..=100 (KOReader
-//! `percent` / Kobo `percentRead`); out-of-range is 400
-//! `invalid_input` (never clamped). `rating` is 0..=10, mirroring
-//! `source_rating` (`0001_initial_schema` + `edit_validate`).
-//! `file_id`/`file_uuid` annotate the file read and must belong to
-//! this book, else 400; the stored blob always carries both spellings
-//! when annotated, so split's file-following rule works unchanged.
-//! `updated_at` is always server time; repeated identical PUTs store
-//! the same position (idempotent modulo the clock, which advances —
-//! the documented last-writer-wins rule).
+//! PUT is a partial merge, last-writer-wins on the server clock: absent
+//! keys keep, explicit `null` clears, a value sets; empty `{}` returns
+//! the current state without a write. `percent` 0..=100, `rating` 0..=10
+//! (mirroring `source_rating`) — never clamped, out-of-range is 400.
+//! `file_id`/`file_uuid` annotate the file read and must belong to this
+//! book (both spellings always stored when annotated). `updated_at` is
+//! always server time.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -36,11 +25,8 @@ use crate::errors::{internal_error, json_body, not_found_response, problem};
 use crate::session::{authenticated_db, authenticated_writer, db_ref};
 use crate::state::AppState;
 
-/// Display fields attached to book list/detail/search DTOs from one
-/// user's stored state: `(user_rating, progress_percent,
-/// progress_updated_at)`. A corrupt blob parses to no percent (fail
-/// closed, see `lgl_storage::parse_progress`); the timestamp is the
-/// stored server time verbatim.
+/// Display fields `(user_rating, progress_percent, progress_updated_at)`
+/// from one user's state. A corrupt blob yields no percent (fail-closed).
 pub(crate) fn progress_display_fields(
     row: Option<&lgl_storage::UserBookStateRow>,
 ) -> (Option<i64>, Option<f64>, Option<String>) {
@@ -51,11 +37,9 @@ pub(crate) fn progress_display_fields(
     (row.rating, percent, Some(row.updated_at.clone()))
 }
 
-/// Fetch the caller's states for visible book uuids and index them
-/// by uuid for the list/search/shelf display merge. Failure is
-/// `None` (callers render without per-user fields on a DB error —
-/// the failure is already logged; the book rows themselves are
-/// still served).
+/// Caller's states for visible uuids, indexed by uuid for display
+/// merges. On DB error callers render without per-user fields (the
+/// book rows themselves are still served).
 pub(crate) async fn progress_by_uuid(
     db: &lgl_storage::Db,
     user_id: i64,
@@ -105,10 +89,8 @@ fn check_text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 
-/// Range/cap validation for the values a PUT tries to set (absent and
-/// explicit clears pass; the file-belongs check needs the DB and runs
-/// after this, still 400). Percent is 0..=100, page 1..=100000,
-/// rating 0..=10 — all rejected (never clamped) as `invalid_input`.
+/// Range/cap validation for PUT values (absent/clears pass; the
+/// file-belongs check needs the DB and runs after, still 400).
 fn validate_ranges(req: &PutProgressRequest) -> Result<(), Response> {
     if let Some(Some(percent)) = req.percent
         && (!percent.is_finite() || !(0.0..=100.0).contains(&percent))
@@ -247,14 +229,11 @@ pub(crate) async fn put_progress(
             return internal_error();
         }
     };
-    // Empty PUT: return the current state without a write (no row is
-    // invented for a never-read book).
+    // Empty PUT: return the current state without a write.
     if req.is_empty() {
         return Json(progress_dto(&uuid, existing.as_ref())).into_response();
     }
-    // Resolve the file annotation against this book's files (any
-    // status: annotation only, not a read). A clear wins over an
-    // absent file key; a clear mixed with a set is 400.
+    // A clear wins over absent; a clear mixed with a set is 400.
     let next_file = match resolve_file(db, visible.id, &existing, &req).await {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -317,11 +296,9 @@ pub(crate) async fn put_progress(
     Json(progress_dto(&uuid, Some(&stored))).into_response()
 }
 
-/// Resolve the `file_id`/`file_uuid` annotation for a PUT into the
-/// stored `(file_id, file_uuid)` pair. Absent keys keep the existing
-/// pair; an explicit clear on either key clears the pair (a clear
-/// mixed with a set is 400); a set names a file of this book (else
-/// 400) and the pair is stored in both spellings.
+/// Resolve a PUT's `file_id`/`file_uuid` annotation into the stored
+/// pair. Absent keeps; clear on either clears (clear+set is 400); a
+/// set must name a file of this book (else 400).
 async fn resolve_file(
     db: &lgl_storage::Db,
     book_id: i64,
@@ -349,8 +326,7 @@ async fn resolve_file(
             });
         return Ok((old.file_id, old.file_uuid));
     }
-    // At least one spelling is a set (both-absent handled above;
-    // clear handled above).
+
     let files = match db.list_book_files(book_id).await {
         Ok(v) => v,
         Err(e) => {

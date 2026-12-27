@@ -4,14 +4,14 @@ use lgl_collfs::{FsError, RelativePath, SecureCollectionFs};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// Owner-ordered tightening (fuzz-leftovers): subtrees deeper than 32
-/// levels are skipped with a warning naming the path. No count cap —
-/// a count cap could break legitimate 100k-file libraries.
+/// Subtrees deeper than 32 levels are skipped with a warning
+/// naming the path. No count cap — a count cap could break
+/// legitimate 100k-file libraries.
 pub(crate) const MAX_SCAN_DEPTH: usize = 32;
 
 /// Walk the tree. Returns candidates, whether the walk itself was clean,
 /// and the norms skipped after `stat` AND the rescue `open` both failed.
-/// Enumeration only: every security decision happens in `fs` calls.
+/// Enumeration only: path-safety decisions happen in `fs` calls.
 /// Fail-closed rule: only whole-walk failures (readdir/enumeration
 /// errors, root escape) set `walk_ok = false` and block missing-marking
 /// wholesale. A per-file `stat` failure is never a walk failure: it is

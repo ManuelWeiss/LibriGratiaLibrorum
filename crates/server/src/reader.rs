@@ -1,10 +1,8 @@
 //! Reader configuration (`GET /api/v1/reader-config`).
 //!
-//! Authenticated (any scope the shared `authenticated_user` gate
-//! allows: session or read-scoped bearer; 401 otherwise), no
-//! secrets — the only value is the operator-configured isolated
-//! reader origin (or its absence). The frontend uses it to pick
-//! the iframe `src` (isolated origin vs warned dev fallback).
+//! Authenticated (any scope; 401 otherwise), no secrets — only the
+//! operator-configured isolated reader origin (or its absence). The
+//! frontend uses it to pick the iframe `src`.
 
 use axum::Json;
 use axum::extract::State;
@@ -17,13 +15,8 @@ use crate::session::authenticated_user;
 use crate::state::AppState;
 
 /// Normalised reader base URL: trimmed, trailing slashes stripped,
-/// empty/whitespace-only treated as unset (dev fallback). Only
-/// `http(s)://` origins are accepted (fail closed to dev fallback):
-/// the frontend uses this value verbatim as an iframe `src`, so a
-/// `javascript:`/`data:` value must never survive normalisation
-/// even though the config itself is operator-trusted. The frontend
-/// concatenates `{reader_base_url}/reader?...`, so a configured
-/// trailing slash must not double.
+/// empty treated as unset. Only `http(s)://` survives (fail closed to
+/// dev fallback — `javascript:`/`data:` must never reach the iframe `src`).
 pub(crate) fn normalised_reader_base_url(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() {

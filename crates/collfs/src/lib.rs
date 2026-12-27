@@ -2,7 +2,7 @@
 //!
 //! Path validation and file opening are one operation: callers pass a relative
 //! path, the backend opens it descriptor-relative to the collection root
-//! handle (`cap-std` `Dir` + `openat2(RESOLVE_BENEATH)` on Linux in Phase 1).
+//! handle (`cap-std` `Dir` + `openat2(RESOLVE_BENEATH)` on Linux).
 //! Canonicalize-then-open is explicitly NOT a valid backend strategy.
 //!
 //! Rules enforced by every backend (see security model):
@@ -80,10 +80,10 @@ pub fn check_components(raw: &str) -> Result<Vec<&str>, FsError> {
     Ok(out)
 }
 
-/// An opened regular file. The fd was resolved descriptor-relative to the
-/// collection root in a single syscall (Linux `openat2(RESOLVE_BENEATH)`),
-/// so the handle cannot name anything outside the collection even if the
-/// path was swapped concurrently.
+/// An opened regular file. On the Linux backend the fd was resolved
+/// descriptor-relative to the collection root in a single syscall
+/// (`openat2(RESOLVE_BENEATH)`), so the handle cannot name anything
+/// outside the collection even if the path was swapped concurrently.
 #[derive(Debug)]
 pub struct OpenedFile {
     file: std::fs::File,
@@ -100,10 +100,9 @@ impl OpenedFile {
     }
 
     /// Metadata of the already-opened fd (fstat, no new path lookup).
-    /// The fd was resolved descriptor-relative to the collection root,
-    /// so this cannot name anything outside the collection. The scanner
-    /// rescue uses it when `stat` (O_PATH) is refused but `open_read`
-    /// (RDONLY) succeeds, to build the same `FileMetadata` shape.
+    /// The scanner rescue uses it when `stat` (O_PATH) is refused
+    /// but `open_read` (RDONLY) succeeds, to build the same
+    /// `FileMetadata` shape.
     pub fn metadata(&self) -> Result<FileMetadata, FsError> {
         let md = self
             .file

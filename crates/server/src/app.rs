@@ -1,10 +1,9 @@
-//! HTTP router wiring (thin file: routes + shared layers).
+//! HTTP router wiring (routes + shared layers).
 //!
 //! Handlers live in their domain modules; the OpenAPI document is
-//! [`crate::doc::ApiDoc`]. Security headers (plan section 8.2) are
-//! applied to every response via `SetResponseHeaderLayer`; HSTS is
-//! sent when `https_enforced` is on. CORS is deny-by-default: no
-//! `CorsLayer` is installed.
+//! [`crate::doc::ApiDoc`]. Security headers are applied to every
+//! response via `SetResponseHeaderLayer` (HSTS when `https_enforced`).
+//! CORS is deny-by-default: no `CorsLayer` is installed.
 
 use axum::Router;
 use axum::body::Body;
@@ -80,14 +79,9 @@ async fn method_not_allowed() -> Response {
     )
 }
 
-/// Authoritative route table: one line per route path.
-/// [`build_router`] registers exactly these paths (in this order, so
-/// static-vs-dynamic matching is unchanged); the spec-coverage test
-/// (`contract_spec_tests`) derives its expected path set from
-/// [`route_paths`] (which derives from this table) and probes the
-/// served methods, so adding a route here without a utoipa annotation
-/// fails the test instead of shipping undocumented. New routes must
-/// add one line here (plus the utoipa `paths(...)` entry in `doc.rs`).
+/// Authoritative route table ([`build_router`] registers exactly these).
+/// The spec-coverage test derives its expected paths from here, so a
+/// route added without a utoipa entry in `doc.rs` fails the test.
 pub(crate) fn route_table() -> Vec<(&'static str, MethodRouter<AppState>)> {
     vec![
         ("/healthz", get(healthz).fallback(method_not_allowed)),
@@ -302,11 +296,8 @@ pub(crate) fn route_table() -> Vec<(&'static str, MethodRouter<AppState>)> {
         ),
         (
             "/api/v1/uploads",
-            // Uploads enforce their own `max_upload_bytes` cap while
-            // streaming to quarantine, so Axum's 2 MB default body
-            // limit must not clip them. Scoped to this route only —
-            // every other route keeps the default (the login
-            // oversize contract depends on it).
+            // Uploads enforce their own streaming cap; disable Axum's
+            // 2 MB default for this route only.
             post(upload_book)
                 .layer(axum::extract::DefaultBodyLimit::disable())
                 .fallback(method_not_allowed),
@@ -314,9 +305,7 @@ pub(crate) fn route_table() -> Vec<(&'static str, MethodRouter<AppState>)> {
     ]
 }
 
-/// Route path templates registered by [`build_router`], derived from
-/// [`route_table`] (the single source the router is built from).
-/// Test-only: the production binary has no use for the path list.
+/// Route paths registered by [`build_router`] (test-only).
 #[cfg(test)]
 pub(crate) fn route_paths() -> Vec<&'static str> {
     route_table().into_iter().map(|(path, _)| path).collect()
@@ -326,11 +315,9 @@ pub fn build_router(state: AppState) -> Router {
     let https_enforced = state.https_enforced;
     let reader_base_for_guard = state.reader_base_url.clone();
     let app_base_for_guard = state.base_url.clone();
-    // App CSP is fixed for the process: `frame-src` must name the
-    // isolated reader origin so the app page may embed it (the
-    // reader CSP's `frame-ancestors` does the inverse check).
-    // Built from the validated origin only; anything unparsable
-    // falls back to `frame-src` via `default-src 'self'`.
+    // App CSP: `frame-src` names the isolated reader origin (the reader's
+    // `frame-ancestors` is the inverse check). Unparsable origins fall
+    // back to `default-src 'self'`.
     let app_csp_value = HeaderValue::from_str(&crate::reader_origin::app_csp(
         reader_base_for_guard.as_deref(),
     ))
@@ -342,13 +329,11 @@ pub fn build_router(state: AppState) -> Router {
     let mut router = inner
         .fallback(crate::frontend::fallback)
         .with_state(state)
-        // Isolated reader origin (Host-header routing, plan §12):
-        // innermost layer, so its short-circuit 404s still flow
-        // through the outer security-header layers. On the reader
-        // origin only the reader document + hashed assets survive;
-        // every other path (including /api/*) is the identical 404
-        // here — the reader origin carries no privileged API and
-        // never sets a cookie. See `crate::reader_origin`.
+        // Isolated reader origin (Host-header routing): innermost layer,
+        // so its short-circuit 404s still flow through the outer security
+        // layers. Only the reader document + assets survive there; every
+        // other path (incl. /api/*) is the identical 404 — no privileged
+        // API, never a cookie. See `crate::reader_origin`.
         .layer(axum::middleware::from_fn(
             move |req: axum::http::Request<Body>, next: Next| {
                 let reader_base = reader_base_for_guard.clone();
@@ -371,21 +356,14 @@ pub fn build_router(state: AppState) -> Router {
             HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
         ))
-        // `if_not_present` (not `overriding`) so the inline-content
-        // endpoint can set its own stricter sandboxed CSP
-        // (`default-src 'none'; sandbox`, plan §12) and the reader
-        // origin its own CSP (`crate::reader_origin`) per-response;
-        // every other handler sets no CSP and gets this app default
-        // (`frame-src` names the reader origin when isolated).
+        // `if_not_present` so inline-content and the reader origin can
+        // set their own stricter CSPs; others get this app default.
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             app_csp_value,
         ))
-        // `if_not_present` (not `overriding`) so the isolated reader
-        // origin can set its own framing policy
-        // (`ALLOW-FROM <app-origin>` / `SAMEORIGIN`, see
-        // `crate::reader_origin`) per-response; every other handler
-        // sets no XFO and gets this app default `DENY`.
+        // `if_not_present` so the reader origin can set its own framing
+        // policy per-response; all others get `DENY`.
         .layer(SetResponseHeaderLayer::if_not_present(
             HeaderName::from_static("x-frame-options"),
             HeaderValue::from_static("DENY"),

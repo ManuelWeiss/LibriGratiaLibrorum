@@ -1,11 +1,7 @@
 //! Transactional lifecycle: merge (multi-table rewrite) + split
-//! (files move, state follows file refs).
-//!
-//! One module: merge and split are the two plan-§11 book-lifecycle
-//! operations sharing one transaction discipline (resolve first,
-//! single commit). Kept together so the all-or-nothing rule and the
-//! provenance stamps read in one place (~390 lines, justified: the
-//! alternative is two fragments that only make sense together).
+//! (files move, state follows file refs). Both share one
+//! transaction discipline (resolve first, single commit) with
+//! provenance stamps.
 
 use crate::Tx;
 use crate::db_err;
@@ -15,21 +11,18 @@ use crate::{
 };
 
 impl<'c> Tx<'c> {
-    /// Execute a merge (plan section 11) inside this transaction.
-    /// Unguarded: the server has already established visibility and
-    /// write-on-every-affected-collection for every involved book
-    /// (any failure is a generic `not_editable` before any write, so a
-    /// rejected merge commits nothing). What runs here, atomically:
-    /// survivor scalars/relations replaced with the server-resolved
-    /// [`MergeResolved`], unioned locked fields, `field_values` copied,
-    /// assets copied (survivor's own `(kind, variant)` wins), shelves
-    /// unioned, per-user state moved for the server-picked
-    /// most-recent winners (`user_state_winners`: `(user_id,
-    /// donor_book_id)` — the donor row is re-pointed at the survivor
-    /// after deleting the survivor's older row; losing rows stay on
-    /// the hidden losers), every file of every loser re-pointed at the
-    /// survivor, survivor provenance accumulating `merged_from`, and
-    /// losers hidden + stamped `merged_into_uuid`.
+    /// Execute a merge inside this transaction. Unguarded: the
+    /// server has already established visibility and write on every
+    /// affected collection (any failure is a generic `not_editable`
+    /// before any write, so a rejected merge commits nothing).
+    /// What runs here, atomically: survivor scalars/relations
+    /// replaced with the server-resolved [`MergeResolved`], unioned
+    /// locked fields, `field_values` copied, assets copied
+    /// (survivor's own `(kind, variant)` wins), shelves unioned,
+    /// per-user state moved for the server-picked most-recent winners
+    /// (`user_state_winners`), every file of every loser re-pointed
+    /// at the survivor, survivor provenance accumulating
+    /// `merged_from`, and losers hidden + stamped `merged_into_uuid`.
     pub async fn merge_books(
         &mut self,
         survivor_id: i64,
@@ -44,7 +37,6 @@ impl<'c> Tx<'c> {
             ));
         }
         let survivor_uuid = self.get_book(survivor_id).await?.uuid;
-        // Survivor metadata + locked-field union.
         self.patch_book_metadata(
             survivor_id,
             &resolved.title,
@@ -81,8 +73,8 @@ impl<'c> Tx<'c> {
             .await
             .map_err(db_err)?;
         }
-        // Assets: survivor's own (kind, variant) wins; losers fill gaps
-        // in listed order (DO NOTHING on conflict).
+        // Assets: survivor's own (kind, variant) wins; losers fill
+        // gaps in listed order (DO NOTHING on conflict).
         for loser_id in loser_ids {
             sqlx::query(
                 "INSERT OR IGNORE INTO book_assets (book_id, kind, variant, path, source_file_id)
@@ -95,11 +87,9 @@ impl<'c> Tx<'c> {
             .await
             .map_err(db_err)?;
         }
-        // Shelves are unioned: every shelf that held a loser now holds
-        // the survivor too (appended at the end; already-present is a
-        // no-op). Loser rows are kept (the losers are hidden, so they
-        // drop out of every visible shelf read; unhiding would restore
-        // them — provenance, not deletion).
+        // Shelves are unioned: every shelf that held a loser now
+        // holds the survivor too. Loser rows are kept (the losers are
+        // hidden, so they drop out of visible shelf reads).
         for loser_id in loser_ids {
             let shelf_ids: Vec<i64> = sqlx::query_scalar(
                 "SELECT shelf_id FROM shelf_books WHERE book_id = ? ORDER BY position",
@@ -137,7 +127,6 @@ impl<'c> Tx<'c> {
                 .await
                 .map_err(db_err)?;
         }
-        // Every file joins the survivor (collection_id unchanged).
         for loser_id in loser_ids {
             sqlx::query("UPDATE book_files SET book_id = ? WHERE book_id = ?")
                 .bind(survivor_id)
@@ -146,7 +135,6 @@ impl<'c> Tx<'c> {
                 .await
                 .map_err(db_err)?;
         }
-        // Provenance + hide losers.
         let prior = self.get_book(survivor_id).await?.provenance_json;
         let provenance = provenance_with_merged_from(&prior, loser_uuids);
         sqlx::query("UPDATE books SET provenance_json = ? WHERE id = ?")
@@ -170,32 +158,28 @@ impl<'c> Tx<'c> {
         }
         Ok(())
     }
-    /// Execute a split (plan section 11) inside this transaction.
-    /// Unguarded: the server has already established visibility and
-    /// write-on-every-affected-collection for the source book and that
-    /// every named file is a `present` file of the source with at least
-    /// one `present` file remaining. Re-validated here (fail closed):
-    /// unknown/foreign/missing files or a split that would leave the
-    /// source with no `present` file are [`StorageError::InvalidInput`]
-    /// (callers answer the generic `not_editable`); only the listed
-    /// `present` files move.
+    /// Execute a split inside this transaction. Unguarded: the
+    /// server has already established visibility and write on every
+    /// affected collection for the source book and that every named
+    /// file is a `present` file of the source with at least one
+    /// `present` file remaining. Re-validated here (fail closed):
+    /// unknown/foreign/missing files or a split leaving the source
+    /// with no `present` file are [`StorageError::InvalidInput`];
+    /// only the listed `present` files move.
     ///
     /// The new book copies the source's scalars, locked fields,
     /// relations, and custom field values; assets whose
     /// `source_file_id` moves are transferred (assets with `NULL`
-    /// provenance stay on the source); shelves do *not* move (the book
-    /// the user shelved is the source); per-user state moves only when
-    /// its `progress_json` names a moving file (`file_id`/`file_uuid`,
-    /// see [`progress_file_refs`]) — the whole row (status + rating +
-    /// progress) follows the file actually read, and rows with no file
-    /// reference stay on the source.
+    /// provenance stay on the source); shelves do *not* move;
+    /// per-user state moves only when its `progress_json` names a
+    /// moving file (see [`progress_file_refs`]).
     pub async fn split_book(
         &mut self,
         source_id: i64,
         file_ids: &[i64],
     ) -> Result<i64, StorageError> {
-        // De-duplicate defensively: the server dedupes first, but a
-        // duplicated id must not corrupt the remaining-file count.
+        // De-duplicate defensively: a duplicated id must not corrupt
+        // the remaining-file count.
         let mut file_ids: Vec<i64> = file_ids.to_vec();
         let mut seen = std::collections::HashSet::new();
         file_ids.retain(|id| seen.insert(*id));
@@ -233,8 +217,7 @@ impl<'c> Tx<'c> {
                 "split must leave at least one present file on the source".to_string(),
             ));
         }
-        // New book: exact copy of the source scalars + locks, stamped
-        // with split provenance.
+        // New book: exact copy of the source scalars + locks.
         let new_uuid = new_uuid();
         let provenance = serde_json::json!({"v": 1, "split_from_uuid": source.uuid}).to_string();
         let new_id = sqlx::query(
@@ -259,8 +242,8 @@ impl<'c> Tx<'c> {
         .await
         .map_err(db_err)?
         .last_insert_rowid();
-        // Relations + custom fields are copied (not moved): both books
-        // describe the same content, so both keep them.
+        // Relations + custom fields are copied (not moved): both
+        // books describe the same content, so both keep them.
         sqlx::query(
             "INSERT OR IGNORE INTO book_authors (book_id, author_id, position)
              SELECT ?, author_id, position FROM book_authors WHERE book_id = ?",
@@ -297,9 +280,8 @@ impl<'c> Tx<'c> {
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
-        // Assets whose source file moves are transferred; the rest stay
-        // (NULL provenance stays: never duplicate an unprovenanced
-        // asset onto both books).
+        // Assets whose source file moves are transferred; the rest
+        // stay (NULL provenance stays).
         let assets: Vec<BookAssetRow> = sqlx::query_as::<_, BookAssetRow>(
             "SELECT book_id, kind, variant, path, source_file_id
                FROM book_assets WHERE book_id = ?",
@@ -335,7 +317,6 @@ impl<'c> Tx<'c> {
                 .await
                 .map_err(db_err)?;
         }
-        // Move the listed files.
         for file_id in &file_ids {
             sqlx::query("UPDATE book_files SET book_id = ? WHERE id = ? AND book_id = ?")
                 .bind(new_id)
@@ -345,8 +326,8 @@ impl<'c> Tx<'c> {
                 .await
                 .map_err(db_err)?;
         }
-        // Per-user state follows the file actually read: only rows whose
-        // progress names a moving file (id or uuid) are re-pointed.
+        // Per-user state follows the file actually read: only rows
+        // whose progress names a moving file are re-pointed.
         let moving_ids: std::collections::HashSet<i64> = file_ids.iter().copied().collect();
         let moving_uuids: std::collections::HashSet<String> = all_files
             .iter()
@@ -377,8 +358,7 @@ impl<'c> Tx<'c> {
                 .map_err(db_err)?;
             }
         }
-        // Shelves intentionally untouched: the shelved book is the
-        // source (the book the user interacted with).
+        // Shelves intentionally untouched: the shelved book is the source.
         Ok(new_id)
     }
 }

@@ -1,11 +1,6 @@
-//! Scan lock: claim/release (per-collection, lease-based).
-//!
-//! Held rule (pinned): a lock is HELD iff
-//! `locked_until IS NOT NULL AND locked_until >= datetime('now')`.
-//! This is the same rule `claim_scan` uses (free when NULL or
-//! `< datetime('now')`): an expired-but-not-released lease reads as
-//! NOT held everywhere (`clear_scan_lock`, `get_scan_lock`,
-//! `list_scan_locks`, `LockHeld` surfacing).
+//! Scan lock: claim/release (per-collection, lease-based). Held iff
+//! `locked_until IS NOT NULL AND locked_until >= datetime('now')`;
+//! expired-but-not-released leases read as NOT held everywhere.
 
 use crate::Db;
 use crate::StorageError;
@@ -31,10 +26,10 @@ pub struct ScanLockState {
 }
 
 impl Db {
-    /// Claim the per-collection scan lock. Returns the new generation, or
-    /// [`StorageError::Conflict`] when another scan holds it. The
+    /// Claim the per-collection scan lock. Returns the new generation,
+    /// or [`StorageError::Conflict`] when another scan holds it. The
     /// conflict message names the current `locked_until` so a stranded
-    /// lock is diagnosable from the error alone.
+    /// lock is diagnosable.
     pub async fn claim_scan(&self, collection_id: i64) -> Result<i64, StorageError> {
         sqlx::query(
             "INSERT INTO scanner_state (collection_id, generation, locked_until, updated_at)
@@ -98,11 +93,9 @@ impl Db {
 
     /// Break a held scan lock (force-release): sets
     /// `locked_until = NULL`, `last_outcome = 'released-by-admin'`
-    /// (touching `updated_at`) where a lock is actually held.
-    /// Returns whether a lock was held (`rows_affected > 0`).
-    /// Idempotent: with no held lock (no row, released, or an
-    /// expired-but-not-released lease) it returns `false`, never
-    /// errors, and leaves `last_outcome` untouched for expired rows.
+    /// where a lock is actually held. Returns whether a lock was
+    /// held. Idempotent: with no held lock it returns `false` and
+    /// leaves `last_outcome` untouched for expired rows.
     pub async fn clear_scan_lock(&self, collection_id: i64) -> Result<bool, StorageError> {
         let r = sqlx::query(
             "UPDATE scanner_state
@@ -143,11 +136,9 @@ impl Db {
         .map_err(db_err)
     }
 
-    /// Scan-lock state for EVERY collection (one join, never N+1),
-    /// ordered by collection name. Collections with no
-    /// `scanner_state` row read as `generation = 0`,
-    /// `locked_until = NULL`, `lock_held = false`,
-    /// `last_outcome = NULL`, `updated_at = NULL`.
+    /// Scan-lock state for EVERY collection (one join, never N+1).
+    /// Collections with no `scanner_state` row read as
+    /// `generation = 0`, `locked_until = NULL`, `lock_held = false`.
     pub async fn list_scan_locks(&self) -> Result<Vec<ScanLockState>, StorageError> {
         sqlx::query_as::<_, ScanLockState>(
             "SELECT c.name AS collection,
@@ -168,22 +159,15 @@ impl Db {
 
 impl<'c> Tx<'c> {
     /// Hold the scan lock for the duration of the caller's
-    /// transaction (the delete's writer lock).
-    ///
-    /// Mirrors [`Db::claim_scan`]'s `locked_until` rule exactly:
-    /// `NULL`/past is free, otherwise held; a free row is held with
-    /// `datetime('now', '+15 minutes')`. The same INSERT + conditional
-    /// UPDATE makes a concurrent `claim_scan` see a future
-    /// `locked_until` and return [`StorageError::Conflict`]
-    /// (surfaced to scanners as `ScanError::LockHeld`) rather than
-    /// running against rows being deleted. `generation` is
-    /// deliberately left untouched (a delete is not a scan); the row
-    /// is deleted with the collection (`CASCADE`), so there is
-    /// nothing to release.
-    ///
-    /// Returns [`StorageError::Conflict`] if a scan claimed between
-    /// the caller's lock check and this hold (conditional UPDATE
-    /// affects 0 rows), so the caller aborts with zero writes.
+    /// transaction (the delete's writer lock). Mirrors
+    /// [`Db::claim_scan`]'s `locked_until` rule exactly: `NULL`/past
+    /// is free, otherwise held. The INSERT + conditional UPDATE makes
+    /// a concurrent `claim_scan` see a future `locked_until` and
+    /// return [`StorageError::Conflict`] rather than running against
+    /// rows being deleted. `generation` is left untouched (a delete
+    /// is not a scan); the row is deleted with the collection
+    /// (`CASCADE`). Returns [`StorageError::Conflict`] if a scan
+    /// claimed between the caller's lock check and this hold.
     pub(crate) async fn hold_scan_lock(&mut self, collection_id: i64) -> Result<(), StorageError> {
         sqlx::query(
             "INSERT INTO scanner_state (collection_id, generation, locked_until, updated_at)

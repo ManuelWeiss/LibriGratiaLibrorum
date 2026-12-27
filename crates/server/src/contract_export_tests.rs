@@ -1,32 +1,16 @@
 //! Checked-in OpenAPI export + drift check.
 //!
-//! `docs/openapi.json` is the canonical export of `ApiDoc::openapi()` —
-//! the same document served live at `GET /openapi.json`, rendered
-//! canonically (`contract_spec::canonical_spec_json`: sorted keys,
-//! pretty-printed, newline-terminated). It is the spec source of
-//! truth for SDK/client generation and for the upcoming Schemathesis
-//! slice; never hand-edit it.
-//!
-//! Regenerate (one command):
+//! `docs/openapi.json` is the canonical export of `ApiDoc::openapi()`
+//! (the live `GET /openapi.json` document, canonically rendered).
+//! Never hand-edit it. Regenerate:
 //!
 //! ```sh
 //! LGL_WRITE_SPEC=1 cargo test -p lgl-server spec_export
 //! ```
 //!
-//! With `LGL_WRITE_SPEC=1` the `spec_export` test writes the canonical
-//! bytes to `docs/openapi.json` (or to `$LGL_SPEC_OUT` when set, e.g.
-//! a temp file for the CI drift check). Without the flag the same
-//! test is the drift check: it reads `docs/openapi.json` and asserts
-//! byte equality with the canonical rendering, failing with a
-//! regenerate hint on any drift.
-//!
-//! Byte stability: key order is normalized by rebuilding every object
-//! in sorted order (see `canonical_spec_json`), so diffs are
-//! reviewable and independent of `utoipa`/derive reordering. The live
-//! handler serves `ApiDoc::openapi().to_json()` bytes; the checked-in
-//! file is semantically identical (compact vs. pretty differ only in
-//! whitespace/key order), which `openapi_spec_contract` locks by
-//! comparing the served value against `ApiDoc::openapi()`.
+//! Without the flag the same test is the drift check (byte equality
+//! against the checked-in file). `openapi_spec_contract` locks the
+//! served value against `ApiDoc::openapi()`.
 
 use crate::contract_spec::canonical_spec_json;
 use std::path::PathBuf;

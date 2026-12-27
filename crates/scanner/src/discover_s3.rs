@@ -1,4 +1,4 @@
-//! List-based S3 enumeration (ADR-0004 D2-A, Slice 4).
+//! List-based S3 enumeration.
 //!
 //! Mirrors [`crate::discover::discover`] rule-for-rule, with
 //! `ListObjectsV2` pagination (hidden inside
@@ -9,7 +9,7 @@
 //!   boundary is a slash (`<prefix>/...`): an object at exactly
 //!   the prefix (or at `<prefix>2/...` from an over-broad S3
 //!   prefix query) is skipped, never stored.
-//! - Key rules reuse Slice 1 (`lgl_collfs::check_components`):
+//! - Key rules reuse `lgl_collfs::check_components`:
 //!   no empty / `.` / `..` / absolute / NUL segments. A store
 //!   containing such a key logs + skips it (without echoing the
 //!   raw key, so hostile keys cannot inject log lines) and

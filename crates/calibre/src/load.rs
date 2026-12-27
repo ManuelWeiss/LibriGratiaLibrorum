@@ -112,7 +112,7 @@ pub(crate) async fn load_linked_names(
     for r in &vocab_rows {
         let id: Option<i64> = r.try_get("id").ok();
         let name: Option<String> = r.try_get("name").ok();
-        // Single EPUB boundary (S1): authors/tags/series/publishers
+        // Single EPUB boundary: authors/tags/series/publishers
         // go through `clean_text_field` (strip + truncate).
         if let (Some(id), Some(name)) = (id, name)
             && let Some(cleaned) = clean_text_field(&name, limits.max_field_len)

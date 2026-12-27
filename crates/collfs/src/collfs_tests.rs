@@ -207,7 +207,7 @@ fn check_components_hostiles_are_deterministic() {
     // rejects traversal/absolute/empty segments but must never
     // panic. Control/whitespace/backslash/overlong are valid POSIX
     // components here; the scanner rejects controls at discover and
-    // normalizes title fallbacks via `clean_text_field` (see report).
+    // normalizes title fallbacks via `clean_text_field`.
     for bad in [
         "", "/", "/abs", "..", "../x", "a/../b", "a//b", ".", "a/./b", "a\0b",
     ] {

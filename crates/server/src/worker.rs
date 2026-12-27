@@ -1,23 +1,12 @@
 //! Server background worker: `scan_collection` + `reindex` +
 //! `move_files` + `suggest_merges`.
 //!
-//! The scan + reindex handler mirrors
-//! `crates/cli/src/backend.rs` `CliHandler::handle` (same payload
-//! parsing, same `ScanOptions` with `cache_dir = data_dir/cache`,
-//! same retry-on-incomplete-scan rule). It is a separate
-//! server-side struct because the server must not depend on the CLI
-//! crate (wrong dependency direction). Reference transfer
-//! (`move_files`) is server-only: the CLI worker takes kinds from
-//! args and is untouched by this change.
-//!
-//! Wake mechanism: `crates/jobs` exposes no external wake/`Notify` for
-//! the worker loop (its `Notify` is heartbeat-internal to
-//! `Worker::run_once`), so the loop below is a 5s sleep-poll — the
-//! task-prescribed fallback. Known limitation: the spawned task has
-//! no graceful-shutdown wiring (no cancellation token / `JoinHandle`
-//! await on listener shutdown); it lives until the process exits,
-//! and a job claimed at shutdown is recovered by the next startup's
-//! `recover_crashed`.
+//! The scan + reindex handler mirrors the CLI's `CliHandler` (same
+//! payload parsing, `cache_dir = data_dir/cache`, retry on incomplete
+//! scan) but is separate: the server must not depend on the CLI crate.
+//! The loop sleep-polls every 5s (no jobs-crate wake mechanism) and has
+//! no graceful-shutdown wiring; a job claimed at shutdown is recovered
+//! by the next startup's `recover_crashed`.
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -26,17 +15,14 @@ use lgl_scanner::{ScanOutcome, ScanPhase, ScanProgress, scan_progress_step};
 use lgl_storage::{Db, JobRow};
 use std::sync::Arc;
 
-/// Lease for a claimed job, mirroring the CLI worker default
-/// (`WorkerCmd::Run --lease-secs`, 300s).
+/// Lease for a claimed job (mirrors the CLI worker default).
 const LEASE_SECS: i64 = 300;
 
-/// Poll interval when no job is claimable. See module docs: there
-/// is no jobs-crate wake mechanism to wait on instead.
+/// Poll interval when no job is claimable (no jobs-crate wake mechanism).
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Minimum interval between outbox prunes. The last-run timestamp is
-/// in-memory only: a restart resets it, so the first loop iteration
-/// after startup prunes immediately.
+/// Minimum interval between outbox prunes. Last-run is in-memory only,
+/// so the first iteration after a restart prunes immediately.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Whether an outbox prune is due: always on the first run
@@ -48,17 +34,15 @@ pub(crate) fn prune_due(last_run: Option<Instant>, now: Instant) -> bool {
     }
 }
 
-/// Factory argument for [`ServerHandler`] (ADR-0004, Slice 4):
-/// the `Arc` when the `s3` feature is on, `()` when off, so
-/// [`spawn_worker`] keeps one signature across feature states.
+/// Factory argument for [`ServerHandler`]: the `Arc` with the `s3`
+/// feature on, `()` when off, so [`spawn_worker`] keeps one signature.
 #[cfg(feature = "s3")]
 pub(crate) type WorkerFactory = std::sync::Arc<crate::object_store::ObjectStoreFactory>;
 /// Factory argument for [`ServerHandler`] (feature-off form).
 #[cfg(not(feature = "s3"))]
 pub(crate) type WorkerFactory = ();
 
-/// Test-only factory for `ServerHandler` fixtures (feature on:
-/// default-config factory; feature off: the `()` form).
+/// Test-only factory for `ServerHandler` fixtures.
 #[cfg(test)]
 #[allow(clippy::unused_unit)]
 pub(crate) fn test_factory() -> WorkerFactory {
@@ -74,18 +58,15 @@ pub(crate) fn test_factory() -> WorkerFactory {
     }
 }
 
-/// Server-side job handler. Handles exactly the two kinds the CLI
-/// worker handles; anything else is a permanent error (never a
-/// retry loop on a kind this worker can never do).
+/// Server-side job handler. Unknown kinds are permanent errors (never
+/// a retry loop on a kind this worker cannot do).
 #[derive(Debug)]
 pub(crate) struct ServerHandler {
     pub(crate) db: Db,
     pub(crate) data_dir: PathBuf,
-    /// Local embedding provider for scan hooks (Phase B); `None` when
-    /// embeddings are disabled (Phase A behaviour).
+    /// Local embedding provider for scan hooks; `None` when disabled (FTS-only).
     pub(crate) embedder: Option<std::sync::Arc<dyn lgl_embed::EmbeddingProvider>>,
-    /// Object-store factory for s3 scans (feature only).
-    /// Feature-off the field is never read (reads are cfg'd).
+    /// Object-store factory for s3 scans; never read feature-off.
     #[allow(dead_code)]
     pub(crate) object_store_factory: WorkerFactory,
 }
@@ -124,10 +105,7 @@ impl JobHandler for ServerHandler {
                     })),
                     ..Default::default()
                 };
-                // S3 scan store (feature only): queued scans get
-                // the same factory-resolved store as inline scans
-                // and the CLI worker. Unknown collections keep
-                // their scan error path below.
+
                 #[cfg(feature = "s3")]
                 if let Ok(coll) = self.db.get_collection_by_name(&collection).await
                     && coll.backend == "s3"
@@ -182,10 +160,8 @@ impl JobHandler for ServerHandler {
     }
 }
 
-/// Spawn the background worker loop. Called only from `main`
-/// (real server startup), never from `AppState` construction:
-/// spawning it in state would make every in-process test fixture
-/// run a claim loop against its scratch DB and race assertions
+/// Spawn the background worker loop. Called only from `main`, never
+/// from `AppState` construction — spawning it there would race tests
 /// that enqueue jobs and expect them to stay `queued`.
 pub(crate) fn spawn_worker(
     db: Db,
@@ -195,9 +171,7 @@ pub(crate) fn spawn_worker(
     object_store_factory: WorkerFactory,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        // Startup recovery mirrors the CLI worker (`worker_run`):
-        // jobs whose previous worker died un-heartbeated go back
-        // to `queued` instead of stranding as `running`.
+        // Recover crashed jobs back to `queued` (un-heartbeated).
         if let Err(e) = db.recover_crashed().await {
             tracing::warn!(error = %e, "worker recover_crashed failed");
         }

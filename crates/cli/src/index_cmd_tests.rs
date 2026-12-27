@@ -1,5 +1,5 @@
-//! CLI full-text index tests (Phase A/B): `index_cmd` backfill preserves
-//! Phase A (text-only) and embeds vectors when a provider is passed.
+//! CLI full-text index tests: `index_cmd` backfill preserves
+//! text-only indexing and embeds vectors when a provider is passed.
 
 use crate::cli_test_support::test_db;
 use crate::cmd_helpers::index_cmd;

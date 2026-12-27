@@ -1,34 +1,5 @@
-//! Watched import folder (plan §12 item 5, optional, off by
-//! default).
-//!
-//! `watched_dir` is a drop folder (never a collection root).
-//! The poll loop finds stable new files — size + mtime identical
-//! across two consecutive polls, so partial writes are never
-//! imported — and runs each through the exact upload quarantine
-//! path (`crate::upload_validate` + `crate::upload_import`):
-//! copy into quarantine, sniff + parse with scanner limits,
-//! hash dedupe, no-clobber copy into the uploads destination,
-//! DB transaction.
-//!
-//! Safety rules: symlinks are never followed (enumeration uses
-//! `symlink_metadata`; the copy opens via
-//! `SecureCollectionFs` with `follow_symlinks=false`), non-regular
-//! files (FIFO/socket/device) are rejected, hidden files and
-//! scanner ignore patterns are skipped, and the source is kept
-//! unless `watched_delete_on_import` is set (then only after a
-//! successful import or a deduplicated skip — never after a
-//! rejection). Files already present at startup are imported
-//! once by the same 2-poll + hash-dedupe rule (a restart never
-//! re-indexes the same bytes).
-//!
-//! Polling (not `notify`) is deliberate: the plan allows either,
-//! and a poll loop has no watcher state, no fd leaks, and a
-//! deterministic 2-poll stability rule that NFS/SMB cannot
-//! surprise. The default interval is 60 s (the plan's 1-minute
-//! poll); tests lower it via config. The task runs until the
-//! process exits (no graceful shutdown, mirroring the scan
-//! worker; an in-flight import is idempotent, so a restart
-//! converges).
+//! Watched import folder (optional, off by default): drop folder polled for stable files (2-poll size+mtime) via upload quarantine path.
+//! Never follows symlinks, rejects non-regular; source kept unless `watched_delete_on_import` (only after import/dedupe).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -42,18 +13,14 @@ pub(crate) struct WatchedConfig {
     pub delete_on_import: bool,
     pub poll_secs: u64,
     pub max_upload_bytes: u64,
-    /// Write-path factory (Slice 5): watermarks named s3
-    /// destinations need the store; the `()` form (feature off)
-    /// keeps the local-only behavior.
+    /// Write-path factory (s3 needs store; `()` keeps local-only).
     pub object_store_factory: crate::state::WriteFactory,
 }
 
-/// One observed stat: `(size, mtime_ns)` — the stability key.
+/// Observed stat `(size, mtime_ns)` stability key.
 type StatKey = (u64, i128);
 
-/// Spawn the poll loop (called only from `main` when
-/// `watched_dir` is set). Returns the handle; `None` when
-/// disabled.
+/// Spawn poll loop (`None` when disabled).
 pub(crate) fn spawn_watched(
     db: lgl_storage::Db,
     cfg: WatchedConfig,
@@ -91,14 +58,11 @@ pub(crate) async fn poll_once(
     pending: &mut HashMap<PathBuf, StatKey>,
     done: &mut HashMap<PathBuf, StatKey>,
 ) {
-    // Resolve the destination once per batch (no per-file
-    // lookup; a missing destination skips the whole batch).
+    // Resolve dest once per batch.
     let Some(coll) =
         crate::upload_import::resolve_watched_collection(db, &cfg.uploads_collection).await
     else {
         tracing::warn!("watched import: no managed destination; skipping poll batch");
-        // Files were not observed, so a later fixed config
-        // still gets a 2-poll stability window.
         return;
     };
     let current = match enumerate_files(&cfg.watched_dir) {
@@ -110,19 +74,13 @@ pub(crate) async fn poll_once(
     };
     let mut alive: HashSet<PathBuf> = HashSet::new();
     for path in current {
-        // `enumerate_files` already rejected non-regular files
-        // and symlinks; re-stat here is the stability key.
         let Some(key) = stat_key(&path) else { continue };
         alive.insert(path.clone());
         if done.get(&path) == Some(&key) {
             continue;
         }
         if pending.get(&path) == Some(&key) {
-            // Stable across 2 polls: import exactly once at
-            // this (size, mtime) version. The `done` record
-            // (success, dedupe, or rejection alike) prevents
-            // an infinite retry loop on a poison file; a later
-            // rewrite changes the key and is re-evaluated.
+            // Stable across 2 polls: import once; `done` blocks poison-file retries.
             match import_watched_file(db, cfg, &coll, &path).await {
                 WatchedOutcome::Imported { book_uuid, file_id } => {
                     tracing::info!(file = %path.display(), %book_uuid, file_id, "watched import complete");
@@ -137,8 +95,6 @@ pub(crate) async fn poll_once(
             done.insert(path.clone(), key);
             pending.remove(&path);
         } else {
-            // First observation or the file grew/changed since
-            // last poll: wait one more poll before trusting it.
             pending.insert(path, key);
         }
     }
@@ -153,18 +109,14 @@ pub(crate) enum WatchedOutcome {
     Rejected { reason: String },
 }
 
-/// Import one watched source file via quarantine. Never follows
-/// symlinks, never writes outside quarantine + destination.
+/// Import one watched file via quarantine. Never follows symlinks, never writes outside quarantine + dest.
 pub(crate) async fn import_watched_file(
     db: &lgl_storage::Db,
     cfg: &WatchedConfig,
     coll: &lgl_storage::CollectionRow,
     source: &Path,
 ) -> WatchedOutcome {
-    // Symlink + regular-file gate (enumeration checked already,
-    // but the import re-checks so a symlink swapped in between
-    // polls can never be followed — the open below is also
-    // `SecureCollectionFs` with follow disabled).
+    // Re-check (symlink may swap between polls).
     let sm = match std::fs::symlink_metadata(source) {
         Ok(m) => m,
         Err(e) => {
@@ -199,9 +151,6 @@ pub(crate) async fn import_watched_file(
             };
         }
     };
-    // Copy source → quarantine (descriptor-relative read, never
-    // a path re-open). The source is keyed read-only; the
-    // quarantine is the only writable target.
     let root = Path::new(&source).ancestors().nth(1).unwrap_or(source);
     let _ = root;
     let copy = copy_source_to_quarantine(source, &mut qfile, cfg.max_upload_bytes);
@@ -307,12 +256,7 @@ fn copy_source_to_quarantine(
     qfile: &mut std::fs::File,
     max_bytes: u64,
 ) -> Result<u64, CopyError> {
-    // Open the source descriptor-relative to its parent dir via
-    // `SecureCollectionFs` (follow disabled): a symlink, FIFO,
-    // or any escape outside the watched dir is rejected by the
-    // backend in one `openat2(RESOLVE_BENEATH)` call, so the
-    // copy can never read outside the watched tree even under a
-    // mid-poll symlink swap.
+    // Descriptor-relative open (no follow): symlink/escape rejected even under mid-poll swap.
     let parent = source.parent().unwrap_or(Path::new(""));
     let name = source
         .file_name()
@@ -330,8 +274,7 @@ fn copy_source_to_quarantine(
             CopyError::Rejected("source unreadable".to_string())
         }
     })?;
-    // Stream with the size cap (same 64 KB discipline as
-    // uploads; never buffers the whole file).
+    // Stream with size cap (never buffers whole file).
     let mut total: u64 = 0;
     let mut buf = vec![0u8; 65_536];
     {
@@ -359,19 +302,13 @@ fn copy_source_to_quarantine(
 }
 
 fn delete_source(source: &Path) {
-    // Only ever called after a verified import/dedupe, on a
-    // path already proven to be a regular file (never a
-    // symlink — `remove_file` on a symlink removes the link,
-    // but such sources never reach this point).
+    // Only after verified import/dedupe on proven regular file.
     if let Err(e) = std::fs::remove_file(source) {
         tracing::warn!(file = %source.display(), error = %e, "watched delete-on-import failed");
     }
 }
 
-/// Recursively enumerate importable files under `root`
-/// (regular files only, no symlinks, no follow, depth-capped at
-/// the scanner's 32). Hidden names and scanner ignore patterns
-/// are skipped; a file that vanishes mid-walk is skipped.
+/// Enumerate importable files (regular only, no follow, depth-capped 32; hidden/ignored skipped).
 fn enumerate_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
@@ -391,8 +328,6 @@ fn enumerate_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
                 continue;
             }
             if sm.file_type().is_dir() {
-                // Skip hidden dirs (defence in depth: also
-                // keeps `.git`/cache trees out of the import).
                 if entry.file_name().to_string_lossy().starts_with('.') {
                     continue;
                 }

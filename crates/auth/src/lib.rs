@@ -1,4 +1,4 @@
-//! Authentication and authorization (Phase 2).
+//! Authentication and authorization.
 //!
 //! - Passwords: argon2id PHC strings via [`hash_password`]/[`verify_password`].
 //! - Sessions: 32-byte secrets in cookies; only SHA-256 + prefix stored.

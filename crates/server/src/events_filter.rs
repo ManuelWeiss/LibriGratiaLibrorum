@@ -41,7 +41,7 @@ pub(crate) async fn filtered_payload(
             if kept.is_empty() {
                 return None;
             }
-            // Narrowed payload: only visible uuids (+ fields/actor).
+
             let mut out = serde_json::Map::new();
             out.insert(
                 "book_uuids".to_string(),
@@ -56,10 +56,8 @@ pub(crate) async fn filtered_payload(
             return Some(serde_json::Value::Object(out).to_string());
         }
         "book.merged" => {
-            // The losers are hidden post-merge, so their uuids cannot
-            // be re-checked; only the survivor's visibility gates the
-            // event, and `merged_from` is stripped (it would otherwise
-            // leak absorbed uuids to a survivor-only reader).
+            // Losers are hidden post-merge; only the survivor gates the
+            // event, and `merged_from` is stripped (it would leak uuids).
             let uuid = value.get("survivor_uuid")?.as_str()?;
             let visible = db
                 .visible_book_detail(user_id, is_admin, uuid)
@@ -80,10 +78,8 @@ pub(crate) async fn filtered_payload(
             return Some(serde_json::Value::Object(out).to_string());
         }
         "book.split" => {
-            // The new book is the existence-sensitive side. A reader of
-            // the new book gets the full payload; a reader of only the
-            // source gets a narrowed payload without the new uuid (no
-            // new-book existence leak, same narrowing as bulk).
+            // A reader of only the source gets a narrowed payload
+            // without the new uuid (no new-book existence leak).
             let source_uuid = value.get("source_uuid")?.as_str()?;
             let new_uuid = value.get("new_book_uuid")?.as_str()?;
             let new_visible = db
@@ -135,14 +131,10 @@ pub(crate) async fn filtered_payload(
         }
         "shelf.created" | "shelf.renamed" | "shelf.removed" | "shelf.book_added"
         | "shelf.book_removed" => {
-            // Shelves are own-only (the stored `shared` flag grants
-            // nothing — no shelf-share table), so only the shelf owner
-            // receives these; even an admin, who is never widened into
-            // another user's shelves (same rule as the REST reads), is
-            // suppressed. Pure payload check (`owner_user_id`), so
-            // `shelf.removed` — where the row is already gone — still
-            // reaches the owner and no DB lookup is needed. Fail closed
-            // on a missing/malformed owner id.
+            // Shelves are own-only (the `shared` flag grants nothing):
+            // only the owner receives these, never even admins. Pure
+            // payload check, so `shelf.removed` still reaches the owner
+            // without a DB lookup. Fail closed on malformed owner id.
             let owner = value.get("owner_user_id")?.as_i64()?;
             owner == user_id
         }
@@ -154,7 +146,7 @@ pub(crate) async fn filtered_payload(
     if !visible {
         return None;
     }
-    // Hygiene: file events forward ids only (strip from/to paths).
+    // Hygiene: file events forward ids only (paths stripped).
     if topic.starts_with("file.") {
         let file_id = value.get("file_id").and_then(|v| v.as_i64()).unwrap_or(-1);
         let mut out = serde_json::Map::new();

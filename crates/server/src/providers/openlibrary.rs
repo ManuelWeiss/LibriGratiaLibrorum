@@ -1,37 +1,19 @@
-//! Open Library candidate search (book suggestions via `EgressGuard`).
-//!
-//! Location: `providers/openlibrary.rs` groups every metadata provider
-//! under `providers/` (plan §12 item 3) so a future provider is a sibling
-//! module, not a new top-level domain file; the guard stays provider-
-//! agnostic in `egress.rs` and this module owns only Open Library URL
-//! building + defensive parsing. All network traffic goes through
-//! [`crate::egress::fetch`] with caller-passed limits; nothing is
-//! written to the database (candidates only).
-//!
-//! Endpoints (free, no key, HTTPS-only `https://openlibrary.org`):
-//!
-//! - ISBN present → `GET /isbn/{isbn}.json` (a single edition; Open
-//!   Library 302-redirects it to the edition, which the guard follows
-//!   with every hop re-validated).
-//! - Otherwise → `GET /search.json?q={title author}&limit={n}` (work
-//!   search).
-//!
-//! Parsing is defensive like the format parsers: unknown fields are
-//! ignored, missing fields become `None`/empty, and one bad record never
-//! fails the whole list (bad records are skipped).
+//! Open Library candidate search (book suggestions). All traffic goes
+//! through [`crate::egress::fetch`]; nothing is written to the DB.
+//! ISBN present → `GET /isbn/{isbn}.json`; otherwise
+//! `GET /search.json?q={title author}&limit={n}`. Parsing is defensive:
+//! unknown fields ignored, missing fields become `None`/empty, one bad
+//! record never fails the whole list.
 
 use crate::egress::{EgressError, FetchLimits, fetch};
 use crate::providers::ProviderCandidate;
 
-/// Default Open Library origin. Tests override the origin (and the
-/// transport) to a local mirror via `AppState`; production always uses
-/// this HTTPS origin.
+/// Default Open Library origin (production; tests use a local mirror).
 pub(crate) const OPENLIBRARY_BASE: &str = "https://openlibrary.org";
 
-/// Normalize an identifier value for the `/isbn/{…}` lookup: trim,
-/// drop hyphens/whitespace, upper-case (ISBN-10 check digit `X`).
-/// `None` means "not usable as an ISBN" (empty or control-bearing) and
-/// the caller falls back to title/author search.
+/// Normalize an identifier for the `/isbn/{…}` lookup (trim, drop
+/// hyphens/whitespace, upper-case). `None` = not usable; caller falls
+/// back to title/author search.
 pub(crate) fn normalize_isbn(raw: &str) -> Option<String> {
     if raw.chars().any(char::is_control) {
         return None;
@@ -48,10 +30,8 @@ pub(crate) fn normalize_isbn(raw: &str) -> Option<String> {
     }
 }
 
-/// Percent-encode one query/path component (unreserved
-/// `A-Za-z0-9-_.~` pass through; everything else becomes `%XX` over
-/// the UTF-8 bytes). Small local encoder so the guard gains no new
-/// dependency just to build provider URLs.
+/// Percent-encode one query/path component (unreserved `A-Za-z0-9-_.~`
+/// pass through; everything else becomes `%XX` over UTF-8 bytes).
 pub(crate) fn percent_encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
@@ -71,9 +51,7 @@ pub(crate) fn isbn_url(base: &str, isbn: &str) -> String {
 }
 
 /// `GET {base}/search.json?q=…&limit=…&fields=…` where `q` is the
-/// non-empty title/author parts joined by a space. `title`/`author`
-/// are pre-trimmed by the caller; empty parts are dropped so the query
-/// never starts/ends with a space.
+/// non-empty title/author parts joined by a space.
 pub(crate) fn search_url(base: &str, title: &str, author: &str, limit: usize) -> String {
     let base = base.trim_end_matches('/');
     let q = [title, author]
@@ -90,13 +68,11 @@ pub(crate) fn search_url(base: &str, title: &str, author: &str, limit: usize) ->
     )
 }
 
-/// Candidate search: ISBN lookup when `isbn` is usable, title/author
-/// search otherwise. `limits` are the caller's (the HTTP layer passes
-/// ~10s + ~1MiB); redirects are always allowed here because Open
-/// Library's `/isbn/{…}` 302-redirects to the edition — every hop is
-/// re-validated by the guard, so allowing redirects does not widen
-/// the SSRF surface. An ISBN the provider does not know answers with
-/// an empty list (the guard's `Non2xx 404`), never an error.
+/// Candidate search: ISBN lookup when usable, title/author search
+/// otherwise. Redirects are always allowed (Open Library 302s
+/// `/isbn/{…}` to the edition); every hop is re-validated, so the SSRF
+/// surface does not widen. An unknown ISBN answers with an empty list
+/// (404), never an error.
 pub(crate) async fn search_candidates(
     isbn: Option<&str>,
     title: Option<&str>,
@@ -123,11 +99,8 @@ pub(crate) async fn search_candidates(
     }
 }
 
-/// Parse `{docs: […]}` defensively: one bad record is skipped, never
-/// fails the list; a payload without a usable `docs` array (including
-/// non-JSON bytes, e.g. a provider HTML error page served as 200) is
-/// an empty list — a suggestion lookup never hard-fails on provider
-/// payload shape.
+/// Parse `{docs: […]}` defensively: one bad record is skipped; a
+/// payload without a usable `docs` array is an empty list.
 pub(crate) fn parse_search_docs(bytes: &[u8], limit: usize) -> Vec<ProviderCandidate> {
     let value: serde_json::Value = match serde_json::from_slice(bytes) {
         Ok(v) => v,
@@ -170,8 +143,7 @@ fn parse_search_doc(doc: &serde_json::Value) -> Option<ProviderCandidate> {
     })
 }
 
-/// Parse one `/isbn/{…}` edition defensively: missing key/title means
-/// "no candidate" (empty list upstream), never a hard failure.
+/// Parse one `/isbn/{…}` edition defensively (missing key/title = no candidate).
 pub(crate) fn parse_isbn_edition(bytes: &[u8], queried_isbn: &str) -> Vec<ProviderCandidate> {
     let value: serde_json::Value = match serde_json::from_slice(bytes) {
         Ok(v) => v,

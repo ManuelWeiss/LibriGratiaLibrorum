@@ -58,8 +58,7 @@ async fn fixture() -> SuggestFx {
     let (alice, bob, _admin) = seed_library_users(&db).await;
     let (alice_coll, bob_coll) =
         two_private_collections(&db, &alice, &bob, "/lib/alice", "/lib/bob", "write", "read").await;
-    // Identifier pair (alice-only, distinct titles/authors so only
-    // the identifier groups them).
+    // Identifier pair (distinct titles/authors; only the identifier groups).
     add_book(
         &db,
         alice_coll.id,
@@ -78,7 +77,7 @@ async fn fixture() -> SuggestFx {
         Some(("ISBN", "9781")),
     )
     .await;
-    // Triple group (N > 2: one row per group, not per pair).
+    // Triple group (one row per group, not per pair).
     add_book(
         &db,
         alice_coll.id,
@@ -192,12 +191,10 @@ async fn suggestion_id_for(db: &lgl_storage::Db, key_part: &str) -> i64 {
 async fn identifier_and_title_author_grouping() {
     let fx = fixture().await;
     assert!(fx.db.generate_merge_suggestions().await.unwrap() >= 3);
-    // Identifier triple + pair: exactly the 9781 pair and 9782 triple
-    // (cross 9789 hides from alice non-admin), plus the title pair.
+    // Identifier pair + triple + title pair (cross 9789 hides from both).
     let v = list_json(fx.app.clone(), Some(&fx.alice_cookie)).await;
     let items = v["items"].as_array().unwrap();
-    // Order is score desc: identifier (1.0) groups first, then
-    // title_author (0.9).
+    // Score desc: identifier (1.0) groups first, then title_author (0.9).
     assert_eq!(v["total"], 3);
     assert_eq!(items[0]["reason"], "identifier");
     assert_eq!(items[0]["score"], 1.0);
@@ -240,9 +237,8 @@ async fn identifier_and_title_author_grouping() {
         titles.iter().any(|t| t == "Rename One"),
         "renamed pair grouped: {titles:?}"
     );
-    // Social-edition ordering: after the rename both members share
-    // one title_sort, so member order falls back to book id and the
-    // list itself stays score/key-ordered (identifier first).
+    // After the rename both members share a title_sort, so member
+    // order falls back to book id; the list stays identifier-first.
     let first = &v["items"][0];
     assert_eq!(first["reason"], "identifier");
 }
@@ -251,16 +247,14 @@ async fn identifier_and_title_author_grouping() {
 async fn invisible_member_hidden_and_cross_user() {
     let fx = fixture().await;
     fx.db.generate_merge_suggestions().await.unwrap();
-    // Bob sees none of the alice-only groups (including the cross
-    // pair: bob's own member is visible to him, but the strict rule
-    // hides the whole group) — no title of alice's books leaks.
+    // Bob sees none of the alice-only groups (the whole cross group
+    // hides); no alice title leaks.
     let v = list_json(fx.app.clone(), Some(&fx.bob_cookie)).await;
     assert_eq!(v["total"], 0);
     let text = v.to_string();
     assert!(!text.contains("Isbn"), "no alice title leak: {text}");
     assert!(!text.contains("Isbn"), "no alice title leak: {text}");
-    // The cross group resolves for alice only through the strict
-    // filter as well (alice cannot see bob's member).
+    // The cross group is equally invisible to alice (strict filter).
     let cross = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM merge_suggestions WHERE group_key = 'id:isbn:9789'",
     )
@@ -338,9 +332,8 @@ async fn refresh_enqueues_same_job_and_accept_merges() {
     let v2: serde_json::Value = serde_json::from_slice(&b2).unwrap();
     assert_eq!(v1["id"], v2["id"], "re-refresh returns the same job");
     assert_eq!(v1["state"], "queued");
-    // The refresh enqueued over HTTP carries the caller's id; a
-    // re-refresh by another user returns the same row, initiator
-    // unchanged (never overwritten by the later caller).
+    // A re-refresh by another user returns the same row, initiator
+    // unchanged (never overwritten).
     let alice = fx.db.get_user_by_name("alice").await.unwrap();
     let job_id = v1["id"].as_i64().unwrap();
     assert_eq!(
@@ -375,9 +368,8 @@ async fn refresh_enqueues_same_job_and_accept_merges() {
         .await
         .unwrap();
     assert_eq!(before, after, "re-run duplicates nothing");
-    // Accept the ISBN pair (absent body fields = all members):
-    // survivor is the first listed, the loser hides, the suggestion
-    // is deleted, and exactly one merge audit lands.
+    // Accept the ISBN pair: survivor is the first listed, exactly one
+    // merge audit lands.
     let id = suggestion_id_for(&fx.db, "id:isbn:9781").await;
     let (s, _, b) = send(
         fx.app.clone(),
@@ -393,8 +385,7 @@ async fn refresh_enqueues_same_job_and_accept_merges() {
     assert_eq!(v["merged_from"].as_array().unwrap().len(), 1);
     assert_eq!(outbox_count(&fx.db, "book.merged").await, 1);
     let survivor = v["survivor_uuid"].as_str().unwrap().to_string();
-    // The accepted group is gone; the survivor still reads, the
-    // loser is the hidden detail 404.
+    // Accepted group is gone; survivor still reads.
     let v = list_json(fx.app.clone(), Some(&fx.alice_cookie)).await;
     assert_eq!(v["total"], 2, "accepted group removed, others stay");
     let (s, _, _) = get_with_cookie(
@@ -552,9 +543,7 @@ async fn dismiss_tombstones_and_write_gate() {
     assert_eq!(s1, StatusCode::NOT_FOUND);
     assert_eq!(s2, StatusCode::NOT_FOUND);
     assert_eq!(b1, b2);
-    // A visible-but-not-writable dismiss is the merge gate's 422:
-    // grant bob read-only on alice's collection, then bob tries to
-    // dismiss (and accept) the alice-only ISBN pair.
+    // A visible-but-not-writable dismiss is the merge gate's 422.
     let bob = fx.db.get_user_by_name("bob").await.unwrap();
     fx.db
         .grant_access(fx.alice_coll_id, bob.id, "read", Some("test"))

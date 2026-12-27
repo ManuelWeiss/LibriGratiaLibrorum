@@ -1,8 +1,4 @@
 //! Stored-row types: `FromRow` query mappings + merge-resolution payload.
-//!
-//! One module on purpose: these are plain data mappings with tiny
-//! `into_domain` converters that mirror the schema. Splitting them
-//! across `rows`/`rows2`/`rows_book` scattered that mirror for no gain.
 
 use crate::StorageError;
 use lgl_core::{Book, BookFile, Collection, CollectionMode, FileFormat, FileStatus};
@@ -13,9 +9,8 @@ pub struct CollectionRow {
     pub id: i64,
     pub uuid: String,
     pub name: String,
-    /// `None` only for `backend == "s3"` rows (migration 0012: the
-    /// local root is NULL there, never a display string). Local rows
-    /// always carry `Some`.
+    /// `None` only for `backend == "s3"` rows (local root is NULL
+    /// there, never a display string). Local rows always carry `Some`.
     pub root_path: Option<String>,
     pub mode: String,
     pub follow_symlinks: bool,
@@ -90,9 +85,8 @@ pub struct AuthorRef {
 }
 
 /// One book from the authz-filtered list. `authors` is filled by a
-/// batch author lookup (one query per page, `WHERE book_id IN (...)`,
-/// ordered by position) rather than by the row SELECT, so it is skipped
-/// by sqlx and never a `GROUP_CONCAT` string.
+/// batch lookup (one query per page) rather than by the row SELECT,
+/// so it is skipped by sqlx and never a `GROUP_CONCAT` string.
 #[derive(Debug, Clone, FromRow)]
 pub struct VisibleBookRow {
     pub id: i64,
@@ -108,17 +102,16 @@ pub struct VisibleBookRow {
     #[sqlx(skip)]
     pub authors: Vec<AuthorRef>,
     /// Raw stored relative path of the first `present` file the caller
-    /// may read (filter-then-first in SQL, same `collection_access` rule
-    /// as the list filter — never a global pick), `None` when the caller
-    /// can read no file of the book. The server turns this into the
-    /// `file_name` basename; the raw path is never exposed.
+    /// may read (filter-then-first in SQL, same `collection_access`
+    /// rule as the list filter), `None` when the caller can read no
+    /// file of the book. The server turns it into the `file_name`
+    /// basename; the raw path is never exposed.
     pub first_file_rel_path_raw: Option<String>,
 }
 
 /// One in-progress book for the Continue Reading listing: the same
 /// display fields as [`VisibleBookRow`] plus the caller's raw
-/// `progress_json` blob (the server parses it with `parse_progress`
-/// for percent + file annotation) and the row's `updated_at`.
+/// `progress_json` blob and the row's `updated_at`.
 #[derive(Debug, Clone, FromRow)]
 pub struct ReadingRow {
     pub id: i64,
@@ -151,8 +144,7 @@ pub struct VisibleBookFileRow {
 
 /// One downloadable file row plus its collection's backend location.
 /// `root_path` is `Some` only for local collections; s3 collections
-/// carry `None` there plus the bucket/prefix fields (Slice 3+ resolves
-/// those; this slice never opens them).
+/// carry `None` there plus the bucket/prefix fields.
 #[derive(Debug, Clone, FromRow)]
 pub struct VisibleDownloadRow {
     pub file_id: i64,
@@ -180,9 +172,7 @@ pub struct VisibleCoverRow {
 }
 
 /// One search hit: the visible-book columns plus FTS rank + snippet.
-/// `book_id` selects from `b.id` (not exposed to the API) so the page's
-/// authors can be batch-loaded; `authors` is skipped by sqlx and filled
-/// in Rust (see [`VisibleBookRow`]).
+/// `authors` is skipped by sqlx and filled in Rust.
 #[derive(Debug, Clone, FromRow)]
 pub struct SearchRow {
     pub book_id: i64,
@@ -198,8 +188,7 @@ pub struct SearchRow {
     #[sqlx(skip)]
     pub authors: Vec<AuthorRef>,
     /// Same filter-then-first raw path as
-    /// [`VisibleBookRow::first_file_rel_path_raw`]: the first `present`
-    /// file the caller may read, `None` when none is readable.
+    /// [`VisibleBookRow::first_file_rel_path_raw`].
     pub first_file_rel_path_raw: Option<String>,
     pub rank: f64,
     pub snippet: String,
@@ -276,10 +265,9 @@ pub enum ShelfBookAdd {
 }
 
 /// One `user_book_state` row (per-user rating/progress on a book).
-/// `updated_at` is ISO-8601 UTC text (`datetime('now')`); lexicographic
-/// comparison is chronological. Merge keeps the most-recent row per
-/// user; split moves the row only when `progress_json` names a file
-/// that moves (see `Tx::split_book`).
+/// `updated_at` is ISO-8601 UTC text; lexicographic comparison is
+/// chronological. Merge keeps the most-recent row per user; split
+/// moves the row only when `progress_json` names a file that moves.
 #[derive(Debug, Clone, FromRow)]
 pub struct UserBookStateRow {
     pub user_id: i64,
@@ -309,12 +297,10 @@ pub struct BookAssetRow {
     pub source_file_id: Option<i64>,
 }
 
-/// Metadata resolved by the server for a merge survivor (conflict rule
-/// computed outside storage: Calibre-locked wins, else most-recent,
-/// empty never beats non-empty). `authors`/`tags` are the full
-/// replacement lists, `identifiers` the full replacement pairs, and
-/// `locked_json` the union of every merged book's locked fields as a
-/// JSON array. Storage applies it verbatim.
+/// Metadata resolved by the server for a merge survivor. `authors` /
+/// `tags` are the full replacement lists, `identifiers` the full
+/// replacement pairs, and `locked_json` the union of every merged
+/// book's locked fields as a JSON array. Storage applies verbatim.
 #[derive(Debug, Clone)]
 pub struct MergeResolved {
     pub title: String,
@@ -347,9 +333,8 @@ pub struct BookRow {
     pub source_rating: Option<i64>,
     pub hidden: bool,
     pub metadata_locked_json: String,
-    /// Provenance envelope (migration 0005): merge survivor
-    /// `{"v":1,"merged_from":[...]}`, merge loser
-    /// `{"v":1,"merged_into_uuid":"..."}`, split product
+    /// Provenance envelope: merge survivor `{"v":1,"merged_from":[...]}`,
+    /// merge loser `{"v":1,"merged_into_uuid":"..."}`, split product
     /// `{"v":1,"split_from_uuid":"..."}`, otherwise `{"v":1}`.
     pub provenance_json: String,
     pub added_at: String,
@@ -397,19 +382,18 @@ pub struct BookFileRow {
     pub status: String,
     pub last_seen_at: String,
     pub missing_since: Option<String>,
-    /// Reference-transfer history (migration 0006): a versioned JSON
-    /// object `{"v":1,"transferred_from":[{collection_id, rel_path_raw,
-    /// rel_path_norm, content_hash}, ...]}` on the row that now fronts
+    /// Reference-transfer history: a versioned JSON object
+    /// `{"v":1,"transferred_from":[{collection_id, rel_path_raw,
+    /// rel_path_norm, content_hash}, ...]}` on the row now fronting
     /// the bytes. Past transfers are appended, never cleared: every
     /// prior source collection must keep suppressing the bytes still
     /// on disk under its root. `NULL` for files never transferred.
     pub transferred_from_json: Option<String>,
 }
 
-/// One flattened reference-transfer marker entry: which collection the
-/// bytes were transferred out of, at which relative path, with which
-/// full hash. The scanner loads every entry once per scan
-/// ([`Db::list_transferred_marks`]) and skips a fresh candidate whose
+/// One flattened reference-transfer marker entry: which collection
+/// the bytes were transferred out of, at which relative path, with
+/// which full hash. The scanner skips a fresh candidate whose
 /// (collection, raw path, hash) match exactly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransferredMark {
@@ -420,11 +404,11 @@ pub struct TransferredMark {
 }
 
 /// One file to re-home under the destination collection (storage
-/// executes the plan; the server resolves it). The marker `entry` is
-/// the source (collection, raw, norm, verified hash) history stamped
-/// onto the moved row. `verified_hash` is the byte hash confirmed at
-/// the destination path; when the stored row has no hash yet it is
-/// backfilled from it (mirrors scan refresh).
+/// executes the plan; the server resolves it). The marker `entry`
+/// is the source (collection, raw, norm, verified hash) history
+/// stamped onto the moved row. `verified_hash` is the byte hash
+/// confirmed at the destination path; when the stored row has no
+/// hash yet it is backfilled from it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileMove {
     pub file_id: i64,
@@ -448,10 +432,9 @@ pub struct FileMove {
 /// kept untouched: the new row mirrors the verified source bytes
 /// (`content_hash`, `format`), takes the destination stat captured
 /// after the staged copy (`size`, `mtime_ns`) and the scanner's own
-/// fingerprint of those dest bytes (`fingerprint`). `file_id` +
-/// `from_*` identify the source row for in-transaction re-validation
-/// (a file that changed since planning is
-/// [`StorageError::InvalidInput`], never a silent duplicate).
+/// fingerprint. `file_id` + `from_*` identify the source row for
+/// in-transaction re-validation (a file that changed since planning
+/// is [`StorageError::InvalidInput`], never a silent duplicate).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileCopy {
     pub file_id: i64,
@@ -471,10 +454,9 @@ pub struct FileCopy {
 }
 
 /// One source row that collapses into an already-tracked destination
-/// row (same bytes at the alias path: the dest row already represents
-/// the file). The source row is deleted and its transfer history entry
-/// is appended to the survivor row (the row that keeps fronting the
-/// bytes), so every prior source collection stays suppressed.
+/// row (same bytes at the alias path). The source row is deleted
+/// and its transfer history entry is appended to the survivor row,
+/// so every prior source collection stays suppressed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileJoin {
     pub file_id: i64,
@@ -551,8 +533,8 @@ pub struct JobRow {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     /// The user who enqueued this job over HTTP, or NULL for
-    /// CLI/system/watcher jobs (migration 0008). NULL-initiator jobs
-    /// are admin-visible only.
+    /// CLI/system/watcher jobs. NULL-initiator jobs are
+    /// admin-visible only.
     pub initiator_user_id: Option<i64>,
 }
 
@@ -591,13 +573,12 @@ pub struct TextHit {
     pub rank: f64,
 }
 
-/// Full text row search result (Phase B): Phase A-shaped metadata plus
-/// per-source scores and the fused score. `fts_rank` is the BM25 value
-/// (lower = better) when the chunk matched FTS; `vec_score` is the cosine
-/// (higher = closer) when it ranked by vector; `fused_score` is the value
-/// in the `rank` field of the API response for the active mode (BM25 for
-/// `fulltext`, cosine for `semantic`, RRF for `hybrid`). When embeddings
-/// are disabled `vec_score` is always `None`.
+/// Full text row search result: `fts_rank` is the BM25 value
+/// (lower = better) when the chunk matched FTS; `vec_score` is the
+/// cosine (higher = closer) when it ranked by vector; `fused_score`
+/// is the `rank` field of the API response for the active mode
+/// (BM25 for `fulltext`, cosine for `semantic`, RRF for `hybrid`).
+/// When embeddings are disabled `vec_score` is always `None`.
 #[derive(Debug, Clone, FromRow)]
 pub struct TextSearchHit {
     pub chunk_id: i64,
@@ -708,10 +689,10 @@ pub struct FieldValueRow {
     pub field_key: String,
 }
 
-/// One pending (or dismissed) merge-suggestion group (migration 0007):
-/// the deterministic `group_key`, why it matched (`identifier` |
-/// `title_author`), the confidence `score` (1.0 / 0.9), human-readable
-/// `detail` provenance, and its lifecycle `state`.
+/// One pending (or dismissed) merge-suggestion group: the
+/// deterministic `group_key`, why it matched (`identifier` |
+/// `title_author`), the confidence `score`, human-readable `detail`,
+/// and its lifecycle `state`.
 #[derive(Debug, Clone, FromRow)]
 pub struct SuggestionRow {
     pub id: i64,
@@ -723,12 +704,11 @@ pub struct SuggestionRow {
     pub created_at: String,
 }
 
-/// One listable suggestion: its row plus every member as the caller's
-/// visible book rows (author-aggregated, first-readable-file raw path —
-/// the server turns the path into the `file_name` basename). Members are
-/// ordered by `title_sort, id`; `book_count` equals the stored member
-/// count (the listing is strictly visible: a group with any invisible
-/// member is never returned, so the two counts always agree here).
+/// One listable suggestion: its row plus every member as the
+/// caller's visible book rows. Members are ordered by
+/// `title_sort, id`; `book_count` equals the stored member count
+/// (the listing is strictly visible: a group with any invisible
+/// member is never returned).
 #[derive(Debug, Clone)]
 pub struct SuggestionGroup {
     pub suggestion: SuggestionRow,

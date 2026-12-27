@@ -1,4 +1,4 @@
-//! Hostile-filesystem round (fuzz-scanner-3): control/whitespace
+//! Hostile-filesystem round: control/whitespace
 //! names, backslash components, non-UTF8, FIFO/socket, deep nesting,
 //! permissions, 0-byte/truncated, format lying, threaded parse
 //! limits, and hash-required moves. Invariants: no panic/hang,
@@ -184,7 +184,7 @@ async fn deep_nesting_beyond_32_is_skipped() {
 
 #[tokio::test]
 async fn warnings_are_capped_with_summary() {
-    // S5: 60 control-name skips (one warning each) collapse to 50
+    // 60 control-name skips (one warning each) collapse to 50
     // real entries plus `… and 10 more` (51 total).
     let (_d, db, root, cache) = test_setup().await;
     for i in 0..60 {
@@ -205,8 +205,7 @@ async fn case_collision_pairs_are_pinned() {
     let (_d, db, root, cache) = test_setup().await;
     // Same lowercased stem in one dir: current sibling grouping
     // merges them into one book (distinct hashes, same lower stem).
-    // Pinned so a future grouping change is deliberate; see report
-    // open item S2 (queued, not fixed here).
+    // Pinned so a future grouping change is deliberate.
     write(&root, "Case.epub", &sample_epub("Case", "Auth", "upper"));
     write(&root, "case.epub", &sample_epub("case", "Auth", "lower"));
     let r = scan(&db, &cache).await;

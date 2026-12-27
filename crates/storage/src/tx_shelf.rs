@@ -1,23 +1,19 @@
 //! Transactional shelf mutations: create / delete / book add / book
 //! remove, each landing its `shelf.*` outbox event in the same
-//! transaction as the change (the edit/bulk-edit `outbox_emit` style).
+//! transaction as the change.
 //!
-//! Shelves are own-only (the stored `shared` flag grants nothing —
-//! there is no shelf-share table), so every payload carries
-//! `owner_user_id`: the SSE filter in `crates/server/src/events_filter.rs`
-//! delivers an event only to the shelf owner, including `shelf.removed`
-//! where the payload is the only place the owner id survives the delete.
-//! Idempotent no-ops (re-adding a present book, re-removing an absent
-//! one) mutate nothing and emit nothing — no fake change fans out.
+//! Shelves are own-only (the stored `shared` flag grants nothing),
+//! so every payload carries `owner_user_id`: the SSE filter
+//! delivers an event only to the shelf owner, including
+//! `shelf.removed` where the payload is the only place the owner id
+//! survives the delete. Idempotent no-ops emit nothing.
 
 use crate::Tx;
 use crate::db_err;
 use crate::{ShelfBookAdd, ShelfRow, StorageError, new_uuid};
 
 impl<'c> Tx<'c> {
-    /// Insert an owned shelf and emit `shelf.created` atomically. The
-    /// row is read back on this connection, so the caller returns
-    /// exactly what committed.
+    /// Insert an owned shelf and emit `shelf.created` atomically.
     pub async fn create_shelf(
         &mut self,
         user_id: i64,
@@ -49,8 +45,7 @@ impl<'c> Tx<'c> {
 
     /// Delete an owned shelf (memberships cascade) and emit
     /// `shelf.removed` atomically. The payload is built from the
-    /// pre-delete row, since after the delete there is nothing to look
-    /// up. False when the shelf is not the caller's or does not exist.
+    /// pre-delete row. False when the shelf is not the caller's.
     pub async fn delete_shelf(
         &mut self,
         user_id: i64,
@@ -84,8 +79,7 @@ impl<'c> Tx<'c> {
 
     /// Remove a book from an owned shelf and emit `shelf.book_removed`
     /// atomically — only when a membership row actually went away.
-    /// Re-removing a non-member is still `true` (idempotent,
-    /// oracle-free) but emits nothing.
+    /// Re-removing a non-member is still `true` but emits nothing.
     pub async fn remove_shelf_book(
         &mut self,
         user_id: i64,
@@ -126,11 +120,10 @@ impl<'c> Tx<'c> {
 
     /// Batch shelf insert inside this transaction. Checks and inserts
     /// run on the same connection; the caller commits only on
-    /// [`ShelfBookAdd::Added`], so any other outcome rolls back with
-    /// zero writes. Every book is resolved before any insert, so a
-    /// single invisible/nonexistent uuid rejects the whole batch
-    /// without partial rows even before rollback. Each newly inserted
-    /// membership emits one `shelf.book_added` atomically with its row;
+    /// [`ShelfBookAdd::Added`], so any other outcome rolls back.
+    /// Every book is resolved before any insert, so a single
+    /// invisible/nonexistent uuid rejects the whole batch. Each newly
+    /// inserted membership emits one `shelf.book_added` atomically;
     /// re-adding a present book is a no-op and emits nothing.
     pub async fn add_shelf_books(
         &mut self,

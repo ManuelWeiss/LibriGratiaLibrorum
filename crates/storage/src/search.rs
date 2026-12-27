@@ -1,13 +1,9 @@
 //! FTS search over visible books (totals + hits, post-filter).
 //!
-//! Bind-order rule (Phase 6): `collection_id` is bound ONLY when the
-//! query is narrowed (`narrowed == true`), because the narrow clause
-//! adds a positional `?` to the CTE. Binding it unconditionally shifts
-//! every later bind (LIMIT received the limit value, OFFSET the
-//! offset — and in the non-admin rows query LIMIT received the
-//! `user_id`), silently returning empty pages while totals stayed
-//! correct. sqlx ignores extra *trailing* binds, so count-only queries
-//! masked the bug.
+//! Bind-order rule: `collection_id` is bound ONLY when the query is
+//! narrowed — it adds a positional `?` to the CTE, so binding it
+//! unconditionally shifts every later bind (LIMIT received the limit
+//! value, OFFSET the offset).
 
 use crate::Db;
 use crate::db_err;
@@ -18,14 +14,14 @@ use crate::sql_fragments::{
 use crate::{FacetCount, SearchFacets, SearchRow, StorageError, fts_escape};
 
 impl Db {
-    /// Full-text search over visible books (FTS5, plan section 7): only
-    /// books with >=1 accessible `present` file (hidden excluded) match.
-    /// `total` and every facet are computed over the whole post-filter
-    /// match set, before pagination, so counts never leak inaccessible
+    /// Full-text search over visible books (FTS5): only books with an
+    /// accessible `present` file (hidden excluded) match. `total`
+    /// and every facet are computed over the whole post-filter match
+    /// set, before pagination, so counts never leak inaccessible
     /// books. Facets are capped at 100 values per facet type.
     /// `collection_id` narrows to books with a present file in that
-    /// collection (Phase 6 `?collection=` filter; the caller resolves
-    /// the name only among readable collections).
+    /// collection (the caller resolves the name only among readable
+    /// collections).
     pub async fn search_visible_books(
         &self,
         user_id: i64,
@@ -239,8 +235,7 @@ impl Db {
         // The formats facet re-checks readability per file (the
         // matched CTE only proves the book is visible through SOME
         // readable file, so format counts join readable files only).
-        // Its extra `?` (the collection_access user) comes after the
-        // CTE binds, hence the separate body below.
+        // Its extra `?` comes after the CTE binds.
         let formats_q = sqlx::AssertSqlSafe(format!(
             "{}SELECT bf.format AS name, COUNT(DISTINCT m.book_id) AS count
              FROM matched m

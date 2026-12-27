@@ -1,11 +1,6 @@
-//! Provider-candidates contract tests (auth matrix + provider
-//! validation + happy path against a local fixture mirror).
-//!
-//! Live calls never hit the real Open Library: `AppState` points the
-//! provider origin at a local `127.0.0.1` mirror (test-only override)
-//! serving the same trimmed recordings as `providers_tests`. The
-//! guard's HTTPS/SNI/refused-before-handshake rules are covered in
-//! `egress_tests` against the local TLS rig, not here.
+//! Provider-candidates contract tests (auth matrix + validation +
+//! happy path against a local `127.0.0.1` mirror; never the real
+//! Open Library). Guard rules are covered in `egress_tests`.
 
 use axum::Router;
 use axum::extract::connect_info::MockConnectInfo;

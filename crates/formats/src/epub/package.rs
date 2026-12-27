@@ -300,7 +300,7 @@ pub(crate) fn local(qname: &str) -> &str {
 }
 
 /// Stricter than `enclosed_name` (which re-relativizes a leading
-/// `/`): plan §5 forbids absolute entries and any `..` component,
+/// `/`): absolute entries and any `..` component are forbidden,
 /// byte-wise so encoded names are covered too.
 fn entry_name_is_unsafe(raw: &[u8]) -> bool {
     if raw.contains(&0) || raw.first().is_some_and(|b| *b == b'/' || *b == b'\\') {

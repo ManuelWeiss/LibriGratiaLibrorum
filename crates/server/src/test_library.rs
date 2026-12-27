@@ -19,8 +19,7 @@ pub(crate) async fn seed_library_users(
     (alice, bob, admin)
 }
 
-/// Create the two private collections and grant access (levels and
-/// roots are fixture-specific: on-disk vs fake, write vs read).
+/// Create the two private collections and grant access.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn two_private_collections(
     db: &lgl_storage::Db,
@@ -102,8 +101,7 @@ pub(crate) async fn library_fixture() -> (tempfile::TempDir, lgl_storage::Db, Ro
     )
     .await
     .unwrap();
-    // One book with a file in each private collection: visible to both,
-    // each only via their own file.
+    // One book with a file in each private collection (each sees it via their own file).
     let both_book = db
         .insert_book("Both Worlds", "both worlds", None, None, None, None, None)
         .await
@@ -138,12 +136,9 @@ pub(crate) async fn library_fixture() -> (tempfile::TempDir, lgl_storage::Db, Ro
     (dir, db, app)
 }
 
-/// The reference-transfer fixture: two collections with overlapping
-/// (nested) roots. Destination `dst` lives under source `src`, so a
-/// file at `<src>/dst/<name>` is verifiably present under both roots.
-/// Alice writes both collections (transfer happy path); bob reads
-/// `dst` only (destination-visible-without-write probe + source-
-/// unreadable probe via a book visible through its destination file).
+/// Reference-transfer fixture: overlapping (nested) roots, so a file
+/// under `dst` is verifiably present under both. Alice writes both;
+/// bob reads `dst` only (visibility/write probes).
 pub(crate) struct MoveFixture {
     pub(crate) _dir: tempfile::TempDir,
     pub(crate) db: lgl_storage::Db,
@@ -158,9 +153,7 @@ pub(crate) struct MoveFixture {
     pub(crate) mover_file_id: i64,
     pub(crate) joiner_uuid: String,
     pub(crate) dst_twin_uuid: String,
-    /// The Mover book's (unique) content hash.
     pub(crate) mover_hash: String,
-    /// The Joiner + Dst Twin shared content hash.
     pub(crate) twin_hash: String,
 }
 
@@ -200,8 +193,7 @@ pub(crate) async fn move_fixture() -> MoveFixture {
     db.grant_access(dst_coll.id, bob.id, "read", Some("test"))
         .await
         .unwrap();
-    // Mover bytes are hash-unique (plain reassign); Joiner + Dst Twin
-    // share theirs (join case).
+    // Mover bytes are unique; Joiner + Dst Twin share theirs (join case).
     let bytes = epub_bytes();
     let hash = blake3::hash(&bytes).to_hex().to_string();
     let mut joiner_bytes = bytes.clone();
@@ -237,7 +229,6 @@ pub(crate) async fn move_fixture() -> MoveFixture {
         (book, file)
     }
 
-    // Mover: one present file in src whose bytes also sit under dst.
     let (mover, mover_file) = add(
         &db,
         "Mover",
@@ -247,7 +238,7 @@ pub(crate) async fn move_fixture() -> MoveFixture {
         &hash,
     )
     .await;
-    // Joiner: same shared bytes (own book in src).
+
     let (joiner, _joiner_file) = add(
         &db,
         "Joiner",
@@ -257,7 +248,7 @@ pub(crate) async fn move_fixture() -> MoveFixture {
         &shared_hash,
     )
     .await;
-    // Dst twin: destination book already tracking identical bytes.
+
     let (dst_twin, _) = add(
         &db,
         "Dst Twin",
@@ -291,16 +282,10 @@ pub(crate) async fn move_fixture() -> MoveFixture {
     }
 }
 
-/// The physical/copy fixture: two disjoint managed collections
-/// (`src-phys`, `dst-phys`) with real bytes on disk, plus a readonly
-/// source (`ro-src`) and a readonly destination (`ro-dst`) for the
-/// placement probes. Books:
-/// - Mover (`sub/mover.epub`): unique bytes — happy paths.
-/// - Joiner + Dst Twin: identical bytes, different paths — the
-///   exact-hash join case.
-/// - Alias (`alias.epub`) + dst Alias Twin (same path, same bytes).
-///
-/// Alice writes both managed collections; bob reads `dst-phys`.
+/// Physical/copy fixture: two disjoint managed collections with real
+/// bytes, a readonly source and readonly destination (placement
+/// probes), and Mover / Joiner + Dst Twin / Alias + Alias Twin books.
+/// Alice writes the managed collections; bob reads `dst-phys`.
 pub(crate) struct PhysicalFixture {
     pub(crate) _dir: tempfile::TempDir,
     pub(crate) db: lgl_storage::Db,
@@ -485,8 +470,7 @@ pub(crate) async fn file_name_fixture()
     let (alice, bob, _admin) = seed_library_users(&db).await;
     let (alice_coll, bob_coll) =
         two_private_collections(&db, &alice, &bob, "/lib/alice", "/lib/bob", "read", "read").await;
-    // Metadata-less book (empty title) in a nested path: the
-    // fallback must be the basename, never the path.
+    // Metadata-less book in a nested path (fallback is the basename).
     let nometa = db
         .insert_book("", "", None, None, None, None, None)
         .await
@@ -504,9 +488,7 @@ pub(crate) async fn file_name_fixture()
     )
     .await
     .unwrap();
-    // Shared book: one file per private collection. Filter-before-
-    // lookup means each user must get their own file, not the
-    // global first one.
+    // Shared book: each user must get their own file, not the global first one.
     let both = db
         .insert_book("Both Worlds", "both worlds", None, None, None, None, None)
         .await

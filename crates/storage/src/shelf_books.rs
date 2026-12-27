@@ -54,11 +54,10 @@ impl Db {
         Ok(Some(rows))
     }
     /// Add a visible book to an owned shelf (idempotent). Routes
-    /// through the transactional batch path (one-element slice), so the
-    /// insert and its `shelf.book_added` outbox event commit together.
-    /// The two failure outcomes are returned distinctly here but
-    /// callers must answer both with the identical 404 (no existence
-    /// oracle).
+    /// through the transactional batch path, so the insert and its
+    /// `shelf.book_added` outbox event commit together. The two
+    /// failure outcomes are returned distinctly here but callers must
+    /// answer both with the identical 404.
     pub async fn add_book_to_shelf(
         &self,
         user_id: i64,
@@ -72,14 +71,10 @@ impl Db {
     /// Add several visible books to an owned shelf, all-or-nothing in a
     /// single transaction (idempotent: already-present books are no-ops).
     /// The shelf check runs first; then every `book_uuid` must resolve to
-    /// a visible book under the same rule as [`Self::visible_book_detail`]
-    /// (≥1 `present` file in a readable collection; hidden excluded;
-    /// admins see all present books). If any uuid is invisible or
-    /// nonexistent, the transaction is dropped without committing, so
-    /// zero rows are written. The outcomes are returned distinctly here
-    /// but callers must answer them distinctly too: shelf misses are the
-    /// identical 404 and book misses are the generic 422 (bulk-edit
-    /// semantics, never naming the failing uuid).
+    /// a visible book under the same rule as [`Self::visible_book_detail`].
+    /// If any uuid is invisible or nonexistent, the transaction is dropped
+    /// without committing. Shelf misses are the identical 404 and book
+    /// misses are the generic 422.
     pub async fn add_books_to_shelf(
         &self,
         user_id: i64,
@@ -102,11 +97,10 @@ impl Db {
         }
     }
     /// Remove a book from an owned shelf. Idempotent and oracle-free:
-    /// returns false only when the shelf is not the caller's; removing
-    /// a book that is not on the shelf (or does not exist at all) still
-    /// succeeds, so the response cannot probe invisible books. An
-    /// actual removal emits `shelf.book_removed` in the same
-    /// transaction; removing an absent book emits nothing.
+    /// returns false only when the shelf is not the caller's;
+    /// removing a book that is not on the shelf still succeeds, so
+    /// the response cannot probe invisible books. An actual removal
+    /// emits `shelf.book_removed` in the same transaction.
     pub async fn remove_book_from_shelf(
         &self,
         user_id: i64,
@@ -119,8 +113,7 @@ impl Db {
         Ok(ok)
     }
     /// Delete an owned shelf (shelf_books cascade) and emit
-    /// `shelf.removed` in the same transaction. False when the shelf
-    /// is not the caller's or does not exist.
+    /// `shelf.removed` in the same transaction.
     pub async fn delete_shelf(&self, user_id: i64, shelf_uuid: &str) -> Result<bool, StorageError> {
         let mut tx = self.transaction().await?;
         let ok = tx.delete_shelf(user_id, shelf_uuid).await?;

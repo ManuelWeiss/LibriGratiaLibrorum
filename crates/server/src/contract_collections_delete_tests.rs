@@ -1,13 +1,6 @@
-//! DELETE /api/v1/collections/{name} contract tests.
-//!
-//! Owner/admin-only unregister with the orphan cascade: orphan books
-//! go with their file/shelf-membership rows, books with files in
-//! other collections keep the book and drop only this collection's
-//! file rows, shelf rows stay (emptied shelves are valid), and
-//! files on disk are never touched (byte-identical after DELETE,
-//! managed collections included). Invisible/nonexistent collections
-//! are the identical 404; a visible non-owner is 403; a scan in
-//! progress is 409; logged-out is the identical 401.
+//! DELETE /api/v1/collections/{name}: owner/admin-only unregister with
+//! the orphan cascade (files on disk are never touched; invisible is
+//! the identical 404, visible non-owner 403, scan-in-progress 409).
 use axum::http::StatusCode;
 use lgl_core::CollectionMode;
 

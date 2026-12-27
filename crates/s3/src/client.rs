@@ -2,49 +2,29 @@
 //!
 //! Construction (`from_config`): [`crate::StoreConfig`] is the
 //! `[s3]`/env defaults; [`crate::CollectionOverrides`] carries the
-//! per-collection `s3_region`/`s3_endpoint` from the collection row
-//! (Slice 3 maps `server`'s `S3Config` → `StoreConfig` and the row
-//! fields → overrides — this crate deliberately does not depend on
-//! the server/storage crates). Per-collection values WIN; fields left
-//! `None` inherit. Credentials come from the standard AWS chain via
-//! `aws-config` (D4, env-only): `aws_config::load_defaults` is lazy,
-//! so "no credentials" surfaces at the first operation, not here.
+//! per-collection region/endpoint. Per-collection values WIN; fields
+//! left `None` inherit. Credentials come from the standard AWS chain
+//! via `aws-config` (env-only, lazy — nothing surfaces until the
+//! first operation).
 //!
-//! Addressing: the SDK default is AWS virtual-hosted style. A
-//! configured `endpoint_url` switches to that endpoint (Cloudflare
-//! R2 = its endpoint URL + `region = "auto"`, both config only);
-//! `force_path_style` is for dev/test backends (SeaweedFS), never
-//! the shipped default.
+//! Addressing: SDK default is AWS virtual-hosted style. A configured
+//! `endpoint_url` switches to that endpoint; `force_path_style` is
+//! for dev/test backends only, never the shipped default.
 //!
 //! Timeouts/retries (SDK defaults are NOT acceptable for a bulk
-//! scanner — these are explicit, bounded, and documented here):
-//! - `connect_timeout = 5s`: a dead endpoint fails fast instead of
-//!   stalling every scan op for minutes;
-//! - `read_timeout = 30s`: time to the first response byte —
-//!   generous for slow-start proxies, tight for dead connections;
+//! scanner — these are explicit and bounded):
+//! - `connect_timeout = 5s`: a dead endpoint fails fast;
+//! - `read_timeout = 30s`: time to first response byte;
 //! - `operation_timeout = operation_attempt_timeout = 900s`: the
-//!   TOTAL budget per op including retries (15 min). 900s covers
-//!   the repo's 500 MiB upload cap at ~4.6 Mbps — the slowest
-//!   plausible WAN for a hosted install — while guaranteeing a
-//!   scanner op can never exceed 15 minutes no matter the retry
-//!   count. Attempt == total because a retry after a long-hung
-//!   streaming attempt is pointless; fast-failing attempts (5xx /
-//!   throttling) still retry well inside the budget;
-//! - `RetryConfig::standard().with_max_attempts(3)`: smithy
-//!   classification retries 5xx/429/timeouts with jittered backoff
-//!   and never retries 4xx; the 900s total caps everything.
+//!   TOTAL budget per op including retries (attempt == total
+//!   because a retry after a long-hung attempt is pointless);
+//! - `RetryConfig::standard().with_max_attempts(3)`: smithy retries
+//!   5xx/429/timeouts with jittered backoff, never 4xx; the 900s
+//!   total caps everything.
 //!
-//! Stalled-stream protection stays at the SDK default (throughput
-//! floor for mid-stream stalls); the four bounds above still cap
-//! the worst case. Per-call `tokio::time::timeout` wrappers are NOT
-//! added on top: the SDK's `operation_timeout` is the single budget
-//! source.
-//!
-//! Streaming put bodies are one-shot (the SDK cannot replay a
-//! consumed stream): a failed `put` must be retried by the caller
-//! with a fresh stream. The exact `content_length` is passed as the
-//! size hint, so a short/long body fails the operation instead of
-//! silently truncating.
+//! Streaming put bodies are one-shot: a failed `put` must be retried
+//! with a fresh stream. The exact `content_length` is the size hint,
+//! so a short/long body fails instead of silently truncating.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -65,7 +45,7 @@ use crate::{
 };
 
 /// `[s3]`/env defaults for a client: region / endpoint / addressing.
-/// No credentials by design (env-only chain, D4).
+/// No credentials by design (env-only chain).
 #[derive(Debug, Clone, Default)]
 pub struct StoreConfig {
     /// Region override (`None` = AWS chain default; R2 = `auto`).
@@ -77,12 +57,10 @@ pub struct StoreConfig {
 }
 
 impl StoreConfig {
-    /// Build the defaults from the `LGL_S3_*` environment (Slice 4:
-    /// the CLI scan path has no config file, so it shares exactly the
-    /// env names the server's `AppConfig` parses — one definition,
-    /// no drift). Empty/whitespace values mean unset; the boolean
-    /// accepts `1`/`true`/`yes`/`on` case-insensitively, matching
-    /// the server config parser.
+    /// Build the defaults from the `LGL_S3_*` environment (the CLI
+    /// scan path has no config file, so it shares exactly the env
+    /// names the server parses). Empty/whitespace values mean unset;
+    /// the boolean accepts `1`/`true`/`yes`/`on` case-insensitively.
     pub fn from_env() -> Self {
         let region = std::env::var("LGL_S3_REGION").ok().and_then(|v| {
             let t = v.trim().to_string();
@@ -109,18 +87,15 @@ impl StoreConfig {
 }
 
 /// The object key for one collection file: `<prefix>/<rel>`.
-/// `rel` is the collection-relative `norm` path (the same value the
-/// local descriptor-relative open uses); `prefix` carries no
+/// `rel` is the collection-relative `norm` path; `prefix` carries no
 /// trailing slash (validated at creation), so this join is exact.
-/// Shared by the server read path and the scanner so the two
-/// cannot drift.
+/// Shared by the read path and the scanner so the two cannot drift.
 pub fn object_key(prefix: &str, rel: &str) -> String {
     format!("{prefix}/{rel}")
 }
 
-/// Per-collection location overrides from the collection row
-/// (`CollectionRow.s3_region` / `s3_endpoint`). Any `Some` value
-/// wins over [`StoreConfig`]; `None` inherits.
+/// Per-collection location overrides from the collection row. Any
+/// `Some` value wins over [`StoreConfig`]; `None` inherits.
 #[derive(Debug, Clone, Default)]
 pub struct CollectionOverrides {
     pub region: Option<String>,
@@ -129,7 +104,7 @@ pub struct CollectionOverrides {
 
 /// The `aws-sdk-s3` store. `aws_sdk_s3::Client` is cheap and
 /// `Send + Sync`, so one store per (config, overrides) pair is
-/// build-once/reuse (Slice 3 builds it in `AppState`).
+/// build-once/reuse.
 #[derive(Debug)]
 pub struct S3ObjectStore {
     client: aws_sdk_s3::Client,
@@ -139,8 +114,8 @@ impl S3ObjectStore {
     /// Build a client from `[s3]`/env defaults + optional
     /// per-collection overrides. Never returns an error today
     /// (construction cannot fail; credential resolution is lazy and
-    /// surfaces at the first op), but the `Result` keeps the
-    /// constructor's fallibility for Slice 3 startup handling.
+    /// surfaces at the first op), but the `Result` preserves the
+    /// constructor's fallibility.
     pub async fn from_config(
         config: &StoreConfig,
         overrides: Option<&CollectionOverrides>,
@@ -177,19 +152,15 @@ impl S3ObjectStore {
 }
 
 /// Resolve the standard AWS credential chain exactly as
-/// [`S3ObjectStore::from_config`] loads it (`aws_config::load_defaults`,
-/// behavior-version-latest), and verify it yields credentials.
-///
-/// This is the Slice 3 D4 startup check: storage is not optional, so
-/// when an s3 collection exists the server must refuse to start if no
-/// chain (env / shared files / IMDS / ECS / ...) resolves. Checking
-/// env vars alone would false-positive on file/IMDS credentials, so
-/// the check goes through the chain provider itself — which means it
-/// may reach IMDS and is deliberately NOT called from `--check-config`
-/// (which stays I/O-free, shape only).
-///
-/// The error carries no credential material and no provider detail:
-/// only the sanitized `Other` token. Never log a returned credential.
+/// [`S3ObjectStore::from_config`] loads it, and verify it yields
+/// credentials. Storage is not optional, so when an s3 collection
+/// exists the server must refuse to start if no chain resolves.
+/// Checking env vars alone would false-positive on file/IMDS
+/// credentials, so the check goes through the chain provider itself
+/// — which means it may reach IMDS and is deliberately NOT called
+/// from `--check-config` (which stays I/O-free, shape only). The
+/// error carries no credential material and no provider detail:
+/// never log a returned credential.
 pub async fn resolve_credentials() -> Result<(), ObjectStoreError> {
     use aws_credential_types::provider::ProvideCredentials as _;
     let sdk_config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
@@ -241,8 +212,7 @@ impl ObjectStore for S3ObjectStore {
                 Some(t) => token = Some(t),
                 // Truncated without a token cannot be resumed: fail
                 // the whole enumeration rather than returning a
-                // partial listing as if it were complete (Slice 4
-                // blocks missing-marking on any enumeration error).
+                // partial listing as if it were complete.
                 None => {
                     return Err(ObjectStoreError::Other(
                         "list: truncated without continuation token".to_string(),
@@ -337,9 +307,8 @@ impl ObjectStore for S3ObjectStore {
         // Offline: the orchestrator stops before transmit, so this
         // never reaches the network. The response overrides become
         // signed `response-content-*` query parameters; a client
-        // `Range` header is unsigned and rides to S3 on the
-        // redirected request. Never log the returned URI (it carries
-        // the signature): callers hold it opaquely.
+        // `Range` header is unsigned and rides to S3. Never log the
+        // returned URI (it carries the signature).
         let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(ttl)
             .map_err(|_| ObjectStoreError::Other("presign_get: expiry out of range".to_string()))?;
         let mut req = self.client.get_object().bucket(bucket).key(key);
@@ -397,8 +366,7 @@ impl S3ObjectStore {
 /// Map an SDK failure onto [`ObjectStoreError`]. Service errors are
 /// classified by S3 error code first, HTTP status second; messages
 /// hold only the operation + code/status token — never SDK Display
-/// text (a compromised endpoint could echo request data back, and
-/// credential-adjacent strings must not reach logs).
+/// text (a compromised endpoint could echo request data back).
 fn map_error<E>(op: &str, err: &SdkError<E>) -> ObjectStoreError
 where
     E: aws_sdk_s3::error::ProvideErrorMetadata,
@@ -462,8 +430,7 @@ where
 }
 
 /// Convert a smithy timestamp to [`OffsetDateTime`]: second precision
-/// plus sub-second nanos (callers must not depend on sub-second
-/// differences — S3's `LastModified` is second-precision).
+/// plus sub-second nanos (S3 `LastModified` is second-precision).
 fn unix_seconds(secs: i64, nanos: u32) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(secs).unwrap_or(OffsetDateTime::UNIX_EPOCH)
         + time::Duration::nanoseconds(i64::from(nanos))
@@ -471,10 +438,8 @@ fn unix_seconds(secs: i64, nanos: u32) -> OffsetDateTime {
 
 /// A readable chunk stream over a `get_object` response body. The
 /// SDK `ByteStream` is exposed as `tokio::io::AsyncBufRead`
-/// (`into_async_read`, rt-tokio); this adapter yields each buffered
-/// chunk as one item and classifies a mid-read failure as
-/// `Transient` (the caller may re-GET; a broken connection is
-/// neither a missing object nor a bad request).
+/// (`into_async_read`, rt-tokio); a mid-read failure is `Transient`
+/// (the caller may re-GET).
 struct ReadStream {
     reader: Pin<Box<dyn tokio::io::AsyncBufRead + Send + Sync>>,
 }
@@ -505,8 +470,8 @@ impl Stream for ReadStream {
 
 /// An `http_body` request body over the caller's [`InputStream`],
 /// for feeding `put_object` via `ByteStream::from_body_1_x`. The
-/// exact `expected` length is the size hint: a body that yields the
-/// wrong byte count fails the operation rather than truncating.
+/// exact `expected` length is the size hint: a wrong byte count
+/// fails the operation rather than truncating.
 struct StreamBody {
     inner: InputStream,
     ended: bool,

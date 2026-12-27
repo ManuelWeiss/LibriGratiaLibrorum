@@ -1,18 +1,11 @@
 //! Provider candidate search (`GET /api/v1/books/{uuid}/provider-candidates`).
 //!
-//! Authz mirrors single-book metadata edit (`PATCH /api/v1/books/{uuid}`,
-//! plan §7 "Metadata edit / bulk edit"): write on ≥1 collection of the
-//! book. Candidates are edit-suggestion data for the (later) match-and-merge
-//! UI and every call is an outbound network request, so the stricter
-//! writer-only gate is deliberate: invisible/nonexistent/hidden are the
-//! identical 404, visible-but-read-only is 403 (same as edit, never
-//! 404), and bearer tokens need the `write` scope (same 401 as edit).
-//! Read-only callers could otherwise use the server as an outbound
-//! fetch amplifier; writers are exactly who will act on suggestions.
-//!
-//! No database writes in this slice: the handler only reads the book
-//! (title/authors/ISBN) to build the provider query and returns
-//! whatever the provider answers.
+//! Authz mirrors metadata edit: write on ≥1 collection of the book
+//! (invisible/nonexistent/hidden identical 404; visible-but-read-only
+//! 403; bearers need `write`). Writer-only is deliberate — every call is
+//! an outbound fetch, and read-only callers must not get a fetch
+//! amplifier. The handler only reads the book to build the query and
+//! returns whatever the provider answers (no DB writes).
 
 use std::time::Duration;
 
@@ -34,20 +27,11 @@ use crate::providers::{SUPPORTED_PROVIDERS, openlibrary};
 use crate::session::{authenticated_writer, db_ref};
 use crate::state::AppState;
 
-/// Candidate page size: small (suggestions, not a listing) and it
-/// bounds the provider payload, which justifies the byte cap below.
+/// Candidate page size (bounds the provider payload).
 const CANDIDATE_LIMIT: usize = 5;
 
-/// Outbound limits for provider fetches, justified here at the call
-/// site (the guard enforces caller-passed limits, defaults live here,
-/// not in the guard):
-/// - 10s total (DNS + connect + TLS handshake + read, across redirect
-///   hops): Open Library answers in <500ms typically; 10s tolerates
-///   slow networks without letting a stalled provider hold a handler
-///   worker for a minute.
-/// - 1MiB body cap: `search.json` with `limit=5` + `fields=` and one
-///   `/isbn/{…}` edition are tens of KiB; 1MiB is ~20× headroom that
-///   still stops a provider returning an unbounded payload.
+/// Outbound fetch limits (10s total across hops; 1MiB body cap —
+/// responses are tens of KiB, so the cap is ~20× headroom).
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
 const PROVIDER_MAX_BYTES: usize = 1024 * 1024;
 
@@ -56,26 +40,20 @@ fn provider_limits(state: &AppState) -> FetchLimits {
     limits.allow_redirects = true;
     #[cfg(test)]
     {
-        // The test mirror is a local `127.0.0.1` fixture server; only
-        // tests can set `test_provider_base`, so this never widens
-        // production (production has no such field and no loopback
-        // bypass — see `egress::FetchLimits`).
+        // Test mirror only (production has no loopback bypass).
         if state.test_provider_base.is_some() {
             limits.allow_loopback = true;
         }
     }
     #[cfg(not(test))]
     {
-        // Production never reads `state` here (the test-only branch
-        // above is compiled out); keep the parameter without warning.
         let _ = state;
     }
     limits
 }
 
-/// First usable `isbn`-scheme identifier as a normalized ISBN (any of
-/// `isbn`/`isbn_10`/`isbn_13`, case-insensitive, hyphens tolerated by
-/// the adapter's normalization). `None` means title/author search.
+/// First usable `isbn`-scheme identifier as a normalized ISBN.
+/// `None` means title/author search.
 fn pick_isbn(identifiers: &[(String, String)]) -> Option<String> {
     identifiers
         .iter()
@@ -88,11 +66,7 @@ fn pick_isbn(identifiers: &[(String, String)]) -> Option<String> {
         .and_then(|value| openlibrary::normalize_isbn(&value))
 }
 
-/// First author for the `author=`-style query part: the stored
-/// `authors` list is in position order, and Open Library search
-/// scores a single author best, so the first author is the query
-/// input (the remaining authors stay usable in the UI, just not in
-/// the query).
+/// First author for the query part (position-ordered list).
 fn first_author(authors: &[lgl_storage::AuthorRef]) -> Option<&str> {
     authors
         .first()
@@ -133,9 +107,7 @@ pub(crate) async fn provider_candidates(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    // Validated before any book lookup: the provider value is
-    // caller-supplied (not a secret), so 422 here leaks nothing about
-    // book existence.
+    // Validated before any book lookup (not a secret; 422 leaks nothing).
     let provider = params.provider.as_deref().unwrap_or("openlibrary");
     if !SUPPORTED_PROVIDERS.contains(&provider) {
         return unknown_provider_response(provider);

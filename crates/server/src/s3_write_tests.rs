@@ -1,5 +1,5 @@
-//! S3 write-path tests (Slice 5, ADR-0004): uploads + physical
-//! move/copy across local and s3 collections.
+//! S3 write-path tests: uploads + physical move/copy across local
+//! and s3 collections.
 //!
 //! Only compiled with the `s3` feature (ADR D6); every test runs
 //! against a [`FakeObjectStore`] injected through the `AppState`
@@ -76,8 +76,6 @@ async fn fetch_object(fake: &FakeObjectStore, bucket: &str, key: &str) -> Vec<u8
     out
 }
 
-// ---- counting write wrapper ----
-
 #[derive(Debug, Default, Clone, Copy)]
 struct Counts {
     stat: usize,
@@ -152,8 +150,6 @@ impl ObjectStore for CountingWriteStore {
         self.inner.delete(bucket, key).await
     }
 }
-
-// ---- fixture ----
 
 struct WriteFx {
     _dir: tempfile::TempDir,

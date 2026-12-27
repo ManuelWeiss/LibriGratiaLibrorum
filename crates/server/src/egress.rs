@@ -1,12 +1,7 @@
-//! SSRF-safe outbound HTTP fetch (plan §1.5 + Phase 4 provider/webhook egress).
-//!
-//! This guard lives in the server crate, not a new crate for ~200 lines of
-//! shared fetch logic, and it holds no secrets/config. One crate-local
-//! enforcement point is reusable by the upcoming metadata providers and
-//! webhook delivery, which both run as server jobs: resolve every A/AAAA,
-//! refuse if ANY address is loopback/private/link-local/reserved/multicast/
-//! unspecified or a cloud-metadata address, connect to the pinned validated
-//! IP, re-validate redirect hops, enforce timeouts and a body-size cap.
+//! SSRF-safe outbound HTTP fetch for metadata providers/webhooks.
+//! Resolve every A/AAAA, refuse if ANY is loopback/private/link-local/
+//! reserved/multicast/unspecified/metadata, connect to the pinned IP,
+//! re-validate redirect hops; enforce timeout + body-size cap.
 #![expect(dead_code)]
 
 use std::fmt;
@@ -19,11 +14,8 @@ use tokio::net::TcpStream;
 
 const HEADER_LIMIT: usize = 16 * 1024;
 const MAX_REDIRECTS: usize = 5;
-/// Cloud-metadata addresses, refused explicitly in addition to the
-/// loopback/private/link-local/reserved rules below:
-/// - `169.254.169.254` (AWS/GCP/Azure IMDS; also link-local)
-/// - `100.100.100.100` (Alibaba Cloud metadata; in 100.64.0.0/10)
-/// - `fd00:ec2::254` (AWS IMDS over IPv6; also unique-local)
+/// Cloud-metadata addresses, refused beyond the loopback/private/link-local
+/// rules: IMDS (`169.254.169.254`, `100.100.100.100`, `fd00:ec2::254`).
 const CLOUD_METADATA_V4: [Ipv4Addr; 2] = [
     Ipv4Addr::new(169, 254, 169, 254),
     Ipv4Addr::new(100, 100, 100, 100),
@@ -37,20 +29,15 @@ pub(crate) struct FetchLimits {
     pub(crate) timeout: Duration,
     pub(crate) max_bytes: usize,
     pub(crate) allow_redirects: bool,
-    /// Test-only loopback bypass. The field is `#[cfg(test)]`, so production
-    /// builds have no such field and cannot set it; config has no knob.
+    /// Test-only loopback bypass (`#[cfg(test)]`; production has no knob).
     #[cfg(test)]
     pub(crate) allow_loopback: bool,
-    /// Test-only trust anchor for the local TLS rig (a self-signed CA the
-    /// test trusts; never used in production). `None` means production
-    /// roots (bundled Mozilla roots — see [`tls_root_store`]). `#[cfg(test)]`
-    /// so production builds cannot inject untrusted roots.
+    /// Test-only TLS trust anchor; production always uses bundled roots.
     #[cfg(test)]
     pub(crate) test_tls_roots: Option<rustls::RootCertStore>,
 }
 
 impl FetchLimits {
-    /// Caller-passed limits; defaults live at future call sites, not here.
     pub(crate) fn new(timeout: Duration, max_bytes: usize) -> Self {
         Self {
             timeout,
@@ -130,11 +117,8 @@ struct ParsedUrl {
     dns_name: String,
     literal_ip: Option<IpAddr>,
     port: u16,
-    /// `true` for `https://` (TLS to the validated pinned IP with SNI =
-    /// `dns_name`), `false` for `http://` (plain TCP to the same pinned
-    /// IP). Default ports differ (80 vs 443) and the `Host`-header suffix
-    /// rule needs the scheme default, so the scheme is carried, not
-    /// re-derived from the port.
+    /// TLS when `https://`. Carried, not re-derived from the port (the
+    /// Host-header suffix rule needs the scheme default).
     use_tls: bool,
     path: String,
 }
@@ -150,10 +134,8 @@ struct ResponseHeaders {
     location: Option<String>,
 }
 
-/// Fetch with caller-passed limits; the guard enforces them. The `timeout`
-/// is a single total deadline for DNS + connect + (TLS handshake) + read
-/// across all hops, so HTTPS handshakes are bounded identically to plain
-/// HTTP reads.
+/// Fetch with caller-passed limits. `timeout` is one total deadline for
+/// DNS + connect + (TLS) + read across all hops.
 pub(crate) async fn fetch(url: &str, limits: FetchLimits) -> Result<Vec<u8>, EgressError> {
     let timeout = limits.timeout;
     tokio::time::timeout(timeout, fetch_with_redirects(url, &limits))
@@ -182,16 +164,8 @@ async fn fetch_with_redirects(url: &str, limits: &FetchLimits) -> Result<Vec<u8>
     }
 }
 
-/// Production trust roots: bundled Mozilla roots (`webpki-roots`).
-/// `rustls-native-certs` was considered and rejected: it couples the
-/// guard to the host distro trust store (missing/stale in minimal
-/// containers, different roots per host → different verification
-/// results for the same build), while bundled roots are pinned to the
-/// binary and deterministic. The tradeoff is that root rotation needs
-/// a dependency bump rather than an OS update — accepted, since the
-/// guard already runs with no config knobs.
-/// In tests, a custom store (the rig's CA) can be injected via
-/// `FetchLimits::test_tls_roots`; `None` always means production roots.
+/// Production trust roots: bundled Mozilla roots pinned to the binary
+/// (never the host distro store). Tests may inject `test_tls_roots`.
 #[cfg(test)]
 fn tls_root_store(test_roots: Option<&rustls::RootCertStore>) -> rustls::RootCertStore {
     match test_roots {
@@ -226,10 +200,7 @@ fn tls_client_config(
 }
 
 async fn fetch_once(parsed: &ParsedUrl, limits: &FetchLimits) -> Result<OnceOutcome, EgressError> {
-    // Refused-target rules apply BEFORE any handshake: `resolve_and_validate`
-    // validates the DNS/literal addresses and only the first validated,
-    // pinned IP is connected to. No TCP connect and no TLS ClientHello are
-    // ever sent to a refused address (asserted in tests for `https://`).
+    // Refused addresses get no TCP connect and no TLS ClientHello.
     let connect_addr = resolve_and_validate(parsed, limits.allows_loopback()).await?;
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: lgl-egress/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n",
@@ -239,13 +210,8 @@ async fn fetch_once(parsed: &ParsedUrl, limits: &FetchLimits) -> Result<OnceOutc
         .await
         .map_err(|_| EgressError::ConnectFailed)?;
     if parsed.use_tls {
-        // Secure combination: SNI = original hostname, certificate
-        // verified against that hostname, TCP connected to the
-        // DNS-validated pinned IP. The IP never re-resolves by name, so
-        // a DNS-rebinding answer cannot swap the TLS endpoint after the
-        // guard check; rustls verifies the certificate's SAN against
-        // `dns_name` (hostname, or IP-SAN when the URL host is already
-        // a literal IP).
+        // Pinned IP + SNI = original hostname: a re-resolution cannot
+        // swap the TLS endpoint after the guard check.
         let server_name = rustls::pki_types::ServerName::try_from(parsed.dns_name.clone())
             .map_err(|_| EgressError::TlsFailed)?;
         #[cfg(test)]
@@ -309,14 +275,11 @@ async fn resolve_and_validate(
         addrs
     };
     validate_resolved_addrs(&addrs, allow_loopback)?;
-    // Pinned validation: connect to the validated IP, never re-resolve by name.
     Ok(addrs[0])
 }
 
-/// Re-validation hook: rejects if ANY resolved address is refused. Called
-/// for the initial URL and for every redirect hop, so a redirect cannot
-/// smuggle the client to a private/metadata target. Refused errors carry
-/// no resolved address and no body.
+/// Reject if ANY resolved address is refused (runs per redirect hop so a
+/// redirect cannot smuggle the client to a private/metadata target).
 fn validate_resolved_addrs(addrs: &[SocketAddr], allow_loopback: bool) -> Result<(), EgressError> {
     for addr in addrs {
         if is_refused_address(addr.ip(), allow_loopback) {
@@ -555,8 +518,7 @@ fn join_location(base: &ParsedUrl, location: &str) -> Result<String, EgressError
     }
     let scheme = if base.use_tls { "https" } else { "http" };
     if let Some(rest) = location.strip_prefix("//") {
-        // Scheme-relative: inherit the base scheme (re-validated on the
-        // next hop like any other redirect target).
+        // Scheme-relative: inherit the base scheme.
         return Ok(format!("{scheme}://{rest}"));
     }
     let origin = format!("{scheme}://{}", base.host_header);
@@ -751,7 +713,6 @@ where
     let mut body: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        // Read one CRLF-terminated size line.
         let line_end = loop {
             if let Some(pos) = find_crlf(&buf) {
                 break pos;
@@ -776,7 +737,6 @@ where
             .map_err(|_| EgressError::InvalidResponse("malformed chunk size"))?;
         buf.drain(..line_end + 2);
         if size == 0 {
-            // Consume trailers until the empty line.
             loop {
                 let end = loop {
                     if let Some(pos) = find_crlf(&buf) {

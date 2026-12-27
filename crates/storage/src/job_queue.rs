@@ -13,9 +13,6 @@ impl Db {
     /// unchanged — in particular its initiator is NEVER overwritten
     /// by a later caller, so a stranger cannot steal visibility of
     /// another user's job by re-enqueueing the same key.
-    // 8 args: the 6 enqueue fields + initiator are one call shape
-    // at every site; a params struct would churn every caller/test
-    // for no safety gain (same precedent as `books.rs`).
     #[allow(clippy::too_many_arguments)]
     pub async fn enqueue_job(
         &self,
@@ -185,12 +182,10 @@ impl Db {
             }
         }
     }
-    /// Newest-first listing for admin visibility: `id` is monotonic with
-    /// creation, so `ORDER BY id DESC` puts the most recently enqueued
-    /// jobs first regardless of priority (unlike `list_jobs`, which is
-    /// priority-first for claiming). The limit is applied in SQL, so
-    /// callers get the newest window instead of paging a
-    /// priority-ordered window and re-sorting it in the handler.
+    /// Newest-first listing for admin visibility: `id` is monotonic
+    /// with creation, so `ORDER BY id DESC` puts the most recently
+    /// enqueued jobs first regardless of priority. The limit is
+    /// applied in SQL.
     pub async fn list_jobs_newest(
         &self,
         limit: i64,

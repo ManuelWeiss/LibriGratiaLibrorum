@@ -1,16 +1,7 @@
 //! Open Library adapter unit tests (no network): URL building +
-//! defensive parsing against small recorded fixtures.
-//!
-//! The fixtures below are trimmed by hand from real public Open
-//! Library API responses (the `Clean Code` search + ISBN edition
-//! documented at https://openlibrary.org/dev/docs/api/search and
-//! https://openlibrary.org/isbn/9780132350884.json): keys, titles,
-//! authors, years and cover ids are the real values, unrelated large
-//! fields (table of contents, IA ids, …) are dropped to keep the
-//! fixture small. There are no secrets in these payloads (public
-//! metadata), and tests never hit the real API — parsing is checked
-//! against these recordings, `fetch` is checked against the local
-//! TLS rig in `egress_tests`.
+//! defensive parsing against hand-trimmed recorded fixtures from real
+//! public Open Library responses (public metadata, no secrets; `fetch`
+//! is checked against the local TLS rig in `egress_tests`).
 
 use std::time::Duration;
 

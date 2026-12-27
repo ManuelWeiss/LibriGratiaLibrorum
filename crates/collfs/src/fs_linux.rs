@@ -2,8 +2,7 @@
 //! the collection-root fd. No canonicalize-then-open anywhere on this path.
 //!
 //! The struct + fd helpers come first; the `SecureCollectionFs`
-//! implementation follows. (Split read/write pieces were merged back:
-//! they are one backend, one module.)
+//! implementation follows.
 
 use crate::{
     FileMetadata, FsError, OpenedFile, RelativePath, SecureCollectionFs, check_components,
@@ -29,8 +28,8 @@ fn tmp_name() -> String {
 }
 
 /// Production backend: every open is one `openat2` syscall against the
-/// root fd with `RESOLVE_BENEATH` (plus `NO_SYMLINKS` unless following is
-/// enabled). No canonicalize-then-open anywhere on this path.
+/// root fd with `RESOLVE_BENEATH` (plus `NO_SYMLINKS` unless following
+/// is enabled).
 pub struct RustixCollectionFs {
     root_fd: OwnedFd,
     follow_symlinks: bool,

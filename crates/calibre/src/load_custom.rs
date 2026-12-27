@@ -82,7 +82,7 @@ pub(crate) async fn load_custom_columns(
                 for vr in &vrows {
                     let book: Option<i64> = vr.try_get("book").ok();
                     let val: Option<String> = vr.try_get("val").ok();
-                    // Single EPUB boundary (S1): custom values go
+                    // Single EPUB boundary: custom values go
                     // through `clean_text_field` (strip + truncate).
                     if let (Some(book), Some(val)) = (book, val)
                         && let Some(cleaned) = clean_text_field(&val, limits.max_field_len)

@@ -1,12 +1,11 @@
-//! Error type for [`crate::ObjectStore`] operations.
-//!
-//! No variant ever carries credentials, request payloads, or raw SDK
-//! error text: the AWS mapping keeps only the S3 error code (and the
-//! HTTP status as a fallback), so even a hostile endpoint that echoes
-//! request data back cannot inject secrets into logs through error
-//! strings. `NotFound` / `Forbidden` / `Transient` / `Permanent` carry
-//! no message at all; the two message variants hold only the code /
-//! operation tokens described above.
+//! Error type for [`crate::ObjectStore`] operations. No variant
+//! ever carries credentials, request payloads, or raw SDK error
+//! text: the mapping keeps only the S3 error code (and HTTP status
+//! as fallback), so a hostile endpoint that echoes request data
+//! cannot inject secrets through error strings. `NotFound` /
+//! `Forbidden` / `Transient` / `Permanent` carry no message;
+//! `Transient` / `Permanent` / `Other` hold only the code /
+//! operation tokens.
 
 use thiserror::Error;
 

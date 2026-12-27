@@ -3,7 +3,6 @@ use crate::StorageError;
 use crate::db_err;
 use crate::new_uuid;
 
-/// Shared `Db`/`Tx` implementation of `upsert_asset`.
 pub(crate) async fn upsert_asset_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,
@@ -29,7 +28,6 @@ pub(crate) async fn upsert_asset_on(
     Ok(())
 }
 
-/// Shared `Db`/`Tx` implementation of `insert_identifier`.
 pub(crate) async fn insert_identifier_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,
@@ -46,7 +44,6 @@ pub(crate) async fn insert_identifier_on(
     Ok(())
 }
 
-/// Shared `Db`/`Tx` implementation of `link_author`.
 pub(crate) async fn link_author_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,
@@ -65,7 +62,6 @@ pub(crate) async fn link_author_on(
     Ok(())
 }
 
-/// Shared `Db`/`Tx` implementation of `link_tag`.
 pub(crate) async fn link_tag_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     book_id: i64,
@@ -80,7 +76,6 @@ pub(crate) async fn link_tag_on(
     Ok(())
 }
 
-/// Shared `Db`/`Tx` implementation of `list_files_by_collection`.
 pub(crate) async fn list_files_by_collection_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     collection_id: i64,
@@ -94,7 +89,6 @@ pub(crate) async fn list_files_by_collection_on(
     .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `mark_missing`.
 pub(crate) async fn mark_missing_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     ids: &[i64],
@@ -114,7 +108,6 @@ pub(crate) async fn mark_missing_on(
     Ok(n)
 }
 
-/// Shared `Db`/`Tx` implementation of `refresh_file`.
 pub(crate) async fn refresh_file_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     id: i64,
@@ -138,7 +131,6 @@ pub(crate) async fn refresh_file_on(
     Ok(())
 }
 
-/// Shared `Db`/`Tx` implementation of `set_file_hash`.
 pub(crate) async fn set_file_hash_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     id: i64,
@@ -153,8 +145,7 @@ pub(crate) async fn set_file_hash_on(
     Ok(())
 }
 
-/// Bundled params for `insert_file_on` (avoids repeating the public
-/// `Db`/`Tx::insert_file` many-argument signature in the shared impl).
+/// Bundled params for `insert_file_on`.
 pub(crate) struct FileInsert<'a> {
     pub(crate) book_id: i64,
     pub(crate) collection_id: i64,
@@ -167,7 +158,6 @@ pub(crate) struct FileInsert<'a> {
     pub(crate) content_hash: Option<&'a str>,
 }
 
-/// Shared `Db`/`Tx` implementation of `get_file`.
 pub(crate) async fn get_file_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     id: i64,
@@ -180,7 +170,6 @@ pub(crate) async fn get_file_on(
         .ok_or_else(|| StorageError::NotFound(format!("file id {id}")))
 }
 
-/// Shared `Db`/`Tx` implementation of `insert_file`.
 pub(crate) async fn insert_file_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     p: FileInsert<'_>,
@@ -209,7 +198,6 @@ pub(crate) async fn insert_file_on(
     get_file_on(&mut *ex, id).await
 }
 
-/// Shared `Db`/`Tx` implementation of `update_file_format`.
 pub(crate) async fn update_file_format_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     id: i64,
@@ -224,7 +212,6 @@ pub(crate) async fn update_file_format_on(
     Ok(())
 }
 
-/// Shared `Db`/`Tx` implementation of `set_file_present`.
 pub(crate) async fn set_file_present_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     id: i64,
@@ -241,7 +228,6 @@ pub(crate) async fn set_file_present_on(
     Ok(())
 }
 
-/// Shared `Db`/`Tx` implementation of `find_present_by_hash`.
 pub(crate) async fn find_present_by_hash_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     collection_id: i64,
@@ -258,10 +244,9 @@ pub(crate) async fn find_present_by_hash_on(
     .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of the path lookups the transfer
-/// resolver uses (dest-side row at the alias path). Raw lookup first
-/// (every row in the collection is keyed by raw); the norm lookup
-/// catches an NFC-colliding alias the raw lookup misses.
+/// Lookups the transfer resolver uses (dest-side row at the alias
+/// path). Raw lookup first; the norm lookup catches an
+/// NFC-colliding alias the raw lookup misses.
 pub(crate) async fn file_at_path_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     collection_id: i64,
@@ -277,8 +262,7 @@ pub(crate) async fn file_at_path_on(
     .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of the norm path lookup (see
-/// [`file_at_path_on`]).
+/// Norm path lookup (see [`file_at_path_on`]).
 pub(crate) async fn file_at_norm_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     collection_id: i64,
@@ -294,7 +278,6 @@ pub(crate) async fn file_at_norm_on(
     .map_err(db_err)
 }
 
-/// Shared `Db`/`Tx` implementation of `touch_file`.
 pub(crate) async fn touch_file_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     id: i64,
@@ -307,7 +290,6 @@ pub(crate) async fn touch_file_on(
     Ok(())
 }
 
-/// Shared `Db`/`Tx` implementation of `update_file_paths`.
 pub(crate) async fn update_file_paths_on(
     ex: &mut sqlx::sqlite::SqliteConnection,
     id: i64,

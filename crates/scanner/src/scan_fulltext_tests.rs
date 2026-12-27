@@ -1,6 +1,6 @@
-//! Scanner full-text hook tests (Phase B): scans embed vectors when a
-//! provider is configured; a model/identity change re-embeds on rescan;
-//! no embedder preserves Phase A (text only, no vectors).
+//! Scanner full-text hook tests: scans embed vectors when a
+//! provider is configured; a model/identity change re-embeds on
+//! rescan; no embedder means text only, no vectors.
 
 use crate::scanner_tests::{sample_epub, test_opts, test_setup};
 use lgl_embed::MockProvider;

@@ -1,19 +1,11 @@
 //! Admin scan-lock visibility + force-release
 //! (`/api/v1/admin/scans`, `/api/v1/admin/collections/{name}/scan-lock/release`).
 //!
-//! Separate from `scan.rs` (trigger_scan): this module is the admin
-//! surface over `scanner_state`, while `scan.rs` triggers scans.
-//! Keeping them apart honors the ~250-line guideline — `scan.rs`
-//! stays the trigger handler, this file stays the lock admin view.
-//!
 //! Every route gates on `require_admin` FIRST (before any collection
-//! lookup), so non-admins learn nothing: logged-out is the identical
-//! 401, an authenticated non-admin is 403 `forbidden` even for an
-//! unknown collection name (no existence oracle on the release
-//! route). The list is one SQL join over every collection
-//! (`Db::list_scan_locks`), never N+1. `locked_until` /
-//! `last_outcome` are safe operational data (no paths, secrets, or
-//! tokens in the DTOs).
+//! lookup), so non-admins learn nothing: logged-out identical 401,
+//! non-admin 403 even for an unknown name (no existence oracle). The
+//! list is one SQL join over every collection (`list_scan_locks`),
+//! never N+1.
 
 use axum::Json;
 use axum::extract::{Path, State};

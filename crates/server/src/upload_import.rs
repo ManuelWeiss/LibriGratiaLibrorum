@@ -1,27 +1,5 @@
-//! Quarantine → managed-collection import (shared by uploads +
-//! watched imports).
-//!
-//! One import path for both entry points: hash-dedupe against the
-//! destination collection, no-clobber copy into the collection
-//! root (server-chosen flat name, client filename discarded),
-//! re-hash verify, then one DB transaction (book + relations +
-//! file + cover cache + outbox). That mirrors what a scan would
-//! commit for the same bytes — same `ParseLimits` validation in
-//! `upload_validate`, same metadata/title fallback, same
-//! `book.created` / `file.added` events, same content-addressed
-//! cover cache — without a whole-collection rescan per file. A
-//! later scan finds the row at its path and touches it (no
-//! duplicate), so the two paths converge.
-//!
-//! Destination policy (documented choice, plan §12 item 5):
-//! `uploads_collection` config is a collection NAME. When set, that
-//! collection is the destination for every upload and watched
-//! import. When unset, uploads go to the first writable managed
-//! collection for the caller (alphabetical by name, the same
-//! order `visible_collections` returns); watched imports (no
-//! caller) go to the first managed collection by name overall.
-//! A non-managed or non-writable destination is a caller error
-//! (400) — uploads never write into readonly collections.
+//! Quarantine → managed-collection import (uploads + watched): hash-dedupe, no-clobber flat placement, re-hash, one DB transaction.
+//! Destination: `uploads_collection` NAME when set, else first writable managed (uploads) / first managed (watched); never readonly (400).
 
 use std::path::Path;
 
@@ -33,7 +11,7 @@ use crate::errors::{internal_error, not_found_response, problem};
 use crate::state::WriteFactory;
 use crate::upload_validate::ValidatedUpload;
 
-/// Who initiated the import (for the audit log line only).
+/// Who initiated the import (audit log only).
 pub(crate) struct ImportActor {
     pub user_id: Option<i64>,
 }
@@ -44,10 +22,7 @@ pub(crate) struct ImportOutcome {
     pub deduplicated: bool,
 }
 
-/// Resolve the uploads destination for an authenticated caller.
-/// Invisible/nonexistent configured collections are the identical
-/// 404 (no oracle); a visible collection that is not writable
-/// managed is 400.
+/// Resolve uploads destination: invisible/nonexistent → identical 404; visible non-writable-managed → 400.
 pub(crate) async fn resolve_upload_collection(
     db: &lgl_storage::Db,
     ctx: &lgl_auth::AuthnContext,
@@ -80,11 +55,7 @@ pub(crate) async fn resolve_upload_collection(
                 return Err(internal_error());
             }
         };
-        // The configured destination is an explicit operator
-        // choice (Slice 5): an s3 collection is eligible when
-        // named — but the unconfigured pick below stays
-        // local-only, so a managed s3 collection can never become
-        // the destination by name-order accident.
+        // Configured s3 eligible when named; unconfigured pick stays local-only.
         if !can_write || coll.mode != "managed" || !matches!(coll.backend.as_str(), "local" | "s3")
         {
             return Err(problem(
@@ -102,11 +73,7 @@ pub(crate) async fn resolve_upload_collection(
             return Err(internal_error());
         }
     };
-    // Ordered by (name, id) in SQL; first writable managed wins.
-    // S3 destinations are deliberately excluded from the
-    // name-order pick (Slice 5: an s3 collection must never win
-    // by name-order accident): the operator names it explicitly
-    // through `uploads_collection` instead.
+    // First writable managed local wins (s3 never by name-order accident).
     let picked = rows
         .iter()
         .find(|r| r.mode == "managed" && r.level == "write" && r.backend == "local");
@@ -123,10 +90,7 @@ pub(crate) async fn resolve_upload_collection(
     }
 }
 
-/// Resolve the watched-import destination (no caller): the
-/// configured name when set, else the first managed collection
-/// by name. No authz, no oracle: a missing destination is a
-/// config error, logged, never answered over HTTP.
+/// Resolve watched destination: configured name else first managed; missing → config error, logged only.
 pub(crate) async fn resolve_watched_collection(
     db: &lgl_storage::Db,
     uploads_collection: &Option<String>,
@@ -157,24 +121,12 @@ pub(crate) async fn resolve_watched_collection(
             return None;
         }
     };
-    // `list_collections` is ORDER BY name; first managed local wins.
-    // (S3 destinations need an explicit configured name; the
-    // unconfigured name-order pick stays local-only so an s3
-    // collection can never win by name-order accident.)
+    // First managed local by name (s3 needs explicit configured name).
     all.into_iter()
         .find(|c| c.mode == "managed" && c.backend == "local")
 }
 
-/// Import one validated quarantine file into `coll`. Handles the
-/// hash dedupe (same bytes already present → existing ids,
-/// `deduplicated: true`, no disk write), the no-clobber unique
-/// placement, and the DB commit. The quarantine file is deleted
-/// by the caller on every path.
-///
-/// Disk/DB split: the file is copied first, then the row is
-/// inserted. A crash between the two leaves an untracked file
-/// that the next scan picks up (fingerprint + hash converge),
-/// never a row pointing at missing bytes.
+/// Import one validated quarantine file: hash dedupe, no-clobber placement, DB commit. File first, row second (crash leaves untracked file, never row-on-missing-bytes).
 pub(crate) async fn import_validated(
     db: &lgl_storage::Db,
     data_dir: &Path,
@@ -186,9 +138,7 @@ pub(crate) async fn import_validated(
 ) -> Result<ImportOutcome, Response> {
     #[cfg(not(feature = "s3"))]
     let _ = factory;
-    // Dedupe by content hash within this collection only (a hash
-    // in another collection is a different book there and must
-    // not leak through a dest-scoped response).
+    // Dedupe within this collection only (cross-collection hash must not leak).
     let dup = match db
         .find_present_by_hash(coll.id, &validated.content_hash)
         .await
@@ -214,9 +164,6 @@ pub(crate) async fn import_validated(
             deduplicated: true,
         });
     }
-    // S3 destination (Slice 5): quarantine file → `put` → re-hash
-    // from the stored object → commit (see `import_validated_s3`).
-    // Feature-off builds keep the fail-closed backstop below.
     #[cfg(feature = "s3")]
     if coll.backend == "s3" {
         return import_validated_s3(db, data_dir, coll, validated, stem, actor, factory).await;
@@ -232,11 +179,7 @@ pub(crate) async fn import_validated(
             return Err(internal_error());
         }
     };
-    // Unique flat placement: try `<stem>.<ext>`, then `-1`, `-2`, …
-    // Both the disk (NOREPLACE) and the DB (raw/norm uniques)
-    // refuse a collision; either sends us to the next suffix. No
-    // overwrite ever: a different-hash file at the same name is
-    // kept and we take the next name.
+    // Unique flat placement: next suffix on disk or DB collision; never overwrite.
     let rel = place_file(db, &*fs, coll, validated, stem).await?;
     let rel_ref = RelativePath {
         raw: rel.clone(),
@@ -245,9 +188,7 @@ pub(crate) async fn import_validated(
             rel.nfc().collect()
         },
     };
-    // Re-hash the destination copy (must equal the quarantine
-    // hash): a short copy is a server inconsistency, and the
-    // caller removes the dest file + quarantine before answering.
+    // Re-hash dest copy (must equal quarantine hash; mismatch removes staged copy).
     let dest_hash = {
         let mut opened = match fs.open_read(&rel_ref) {
             Ok(o) => o,
@@ -301,13 +242,7 @@ pub(crate) async fn import_validated(
     Ok(inserted)
 }
 
-/// Import one validated quarantine file into an s3 collection
-/// (Slice 5): unique flat placement through the probed
-/// no-clobber put, re-hash from the stored object (the ranged
-/// GET inside `put_no_clobber`), then the same DB commit as the
-/// local path. The quarantine file is deleted by the caller on
-/// every exit path (unchanged). Store failures are sanitized
-/// tokens in logs only — never a bucket/key/credential.
+/// Import into an s3 collection: no-clobber placement + re-hash, same DB commit; logs sanitized only.
 #[cfg(feature = "s3")]
 async fn import_validated_s3(
     db: &lgl_storage::Db,
@@ -350,10 +285,7 @@ async fn import_validated_s3(
                 return Err(internal_error());
             }
         };
-    // The row's size/mtime come from the verified destination
-    // stat (the landed object's real size + second-precision
-    // mtime); the fingerprint is the validated quarantine one
-    // (scanner-format, same bytes).
+    // Row stat from verified landed object; fingerprint from quarantine (same bytes).
     let meta = lgl_collfs::FileMetadata {
         len: outcome.size,
         mtime_ns: outcome.mtime_ns,
@@ -394,9 +326,7 @@ async fn place_file(
         if attempt > 100 {
             return Err(internal_error());
         }
-        // Fast-path DB collision check (incl. norm collisions):
-        // a row at the raw name or its NFC form already means
-        // the next suffix, without touching the disk.
+        // Fast-path DB collision (raw/norm present → next suffix, no disk touch).
         let norm: String = {
             use unicode_normalization::UnicodeNormalization;
             candidate.nfc().collect()
@@ -427,8 +357,6 @@ async fn place_file(
             Ok(_) => return Ok(candidate),
             Err(FsError::AlreadyExists) => continue,
             Err(FsError::UnsafePath) => {
-                // Server-generated names never trip this; fail
-                // closed rather than probing the FS.
                 return Err(internal_error());
             }
             Err(e) => {
@@ -589,8 +517,7 @@ fn stem_of_file(rel: &str) -> &str {
     }
 }
 
-/// The audit log line (tracing only — ids + hashes, never
-/// secrets, paths, or contents).
+/// Audit log (ids + hashes only; never secrets/paths/contents).
 fn audit(
     actor: &ImportActor,
     coll: &lgl_storage::CollectionRow,

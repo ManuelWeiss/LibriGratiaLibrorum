@@ -13,10 +13,8 @@ use crate::progress::progress_display_fields;
 use crate::session::authenticated_db;
 use crate::state::AppState;
 
-/// Build the `BookDetailDto` response for an already-authorized book
-/// row: readable files + relations + the shared field mapping. The
-/// `files_log` message is the handler-specific warn text for the file
-/// lookup failure (kept per-handler so logs do not change).
+/// Build the `BookDetailDto` for an already-authorized book row:
+/// readable files + relations + the shared field mapping.
 pub(crate) async fn detail_response(
     db: &lgl_storage::Db,
     user_id: i64,
@@ -35,10 +33,8 @@ pub(crate) async fn detail_response(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    // Same write check the single-edit PATCH handler runs
-    // (`load_for_edit`): ≥1 `present` file in a collection the caller
-    // may write to. Computed for every detail response (GET and the
-    // post-PATCH re-read) so the UI can gate the edit form on it.
+    // `editable` gates the UI edit form (write on ≥1 present file's
+    // collection); the server re-checks on PATCH regardless.
     let editable = match db.book_is_writable(user_id, is_admin, &row.uuid).await {
         Ok(v) => v,
         Err(e) => {
@@ -46,8 +42,7 @@ pub(crate) async fn detail_response(
             return internal_error();
         }
     };
-    // Per-user progress/rating for this caller (best-effort display
-    // fields: a failed lookup leaves them null, never a 500).
+    // Per-user progress/rating (best-effort: failure leaves them null).
     let (user_rating, progress_percent, progress_updated_at) =
         match db.get_user_book_state(user_id, row.id).await {
             Ok(state) => progress_display_fields(state.as_ref()),
@@ -88,10 +83,8 @@ pub(crate) async fn detail_response(
     .into_response()
 }
 
-/// Relation values for a detail response: tags by name and identifiers
-/// as a scheme → value map. Authors ride on the visible row itself
-/// (`VisibleBookRow.authors`, batch-loaded in position order), so the
-/// detail DTO's `authors` list is lossless without a second query.
+/// Relation values for a detail response: tags by name, identifiers as
+/// a scheme → value map (authors ride on the visible row itself).
 pub(crate) async fn detail_relations(
     db: &lgl_storage::Db,
     book_id: i64,

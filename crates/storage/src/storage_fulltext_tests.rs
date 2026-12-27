@@ -1,4 +1,4 @@
-//! Full-text chunk storage tests (Phase A).
+//! Full-text chunk storage tests.
 
 use crate::TextChunk;
 use crate::storage_tests::test_db;

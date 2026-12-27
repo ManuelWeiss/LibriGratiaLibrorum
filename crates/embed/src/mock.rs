@@ -9,7 +9,7 @@
 //!
 //! The query/document prefix convention of the real model is deliberately
 //! NOT applied here: the mock treats the input as given (tests that pin
-//! prefix behavior test [`crate::nomic_prefix`], not the mock).
+//! prefix behavior test [`crate::EmbedInputType::nomic_prefix`], not the mock).
 
 use crate::error::{EmbedError, EmbedInputType};
 use crate::provider::EmbeddingProvider;

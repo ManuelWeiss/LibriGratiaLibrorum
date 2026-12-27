@@ -1,4 +1,4 @@
-//! S3 read-path contract tests (Slice 3, ADR-0004 D1/D2/D4).
+//! S3 read-path contract tests.
 //!
 //! All tests are `#[cfg(feature = "s3")]` (this module is only
 //! compiled with the feature) and run against a counting
@@ -28,8 +28,6 @@ use crate::test_build::{epub_bytes, mobi_bytes};
 use crate::test_extra::assert_problem_title;
 use crate::test_library::{alice_bob_cookies, seed_library_users};
 use crate::test_support::*;
-
-// ---- counting / mutating fake wrapper ----
 
 #[derive(Debug, Default)]
 struct Counts {
@@ -134,8 +132,6 @@ impl ObjectStore for CountingStore {
         self.inner.delete(bucket, key).await
     }
 }
-
-// ---- fixture ----
 
 struct S3Fixture {
     _dir: tempfile::TempDir,
@@ -281,8 +277,6 @@ fn download_uri(uuid: &str, file_id: i64) -> String {
 fn content_uri(uuid: &str, file_id: i64) -> String {
     format!("/api/v1/books/{uuid}/files/{file_id}/content")
 }
-
-// ---- tests ----
 
 #[tokio::test]
 async fn s3_download_200_whole_and_sniffed_mime() {

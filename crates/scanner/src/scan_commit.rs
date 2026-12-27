@@ -40,8 +40,8 @@ pub(crate) async fn commit_scan(
     let mut moved_ids: HashSet<i64> = HashSet::new();
     for p in fresh {
         // A vanished row is a move candidate only on a full-hash
-        // match (plan section 9.2: "Move detection requires
-        // full-hash confirmation"). The fingerprint alone
+        // match ("Move detection requires full-hash confirmation").
+        // The fingerprint alone
         // (size + head/tail) is craftable adversarially (same size
         // and head/tail, different middle) and must never steal a
         // book's identity. `parse_new` already hashed the new

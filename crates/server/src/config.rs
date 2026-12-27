@@ -1,23 +1,17 @@
-//! Server configuration: TOML file + `LGL_` env overrides.
-//!
-//! Security-relevant defaults (plan section 3):
-//! - `bind_addr` defaults to loopback only; LAN/public exposure is opt-in.
-//! - `trusted_proxies` defaults to empty: no `X-Forwarded-*` trust.
-//! - HTTP Basic is refused over plain HTTP unless explicitly allowed for LAN dev.
+//! Server configuration: TOML + `LGL_` env overrides. Secure defaults: loopback-only bind, no `X-Forwarded-*` trust, Basic-over-HTTP refused unless LAN opt-in.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
-    /// Bind address. Default loopback; publish explicitly (Docker `-p`, reverse proxy).
+    /// Bind address (default loopback).
     #[serde(default = "default_bind")]
     pub bind_addr: String,
     /// Data directory: db.sqlite, cache/, plugins/, logs/.
     #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
-    /// Optional isolated reader origin (Phase 4). Same-origin sandbox is a
-    /// warned dev fallback, never the shipped default.
+    /// Optional isolated reader origin; same-origin is dev fallback only.
     #[serde(default)]
     pub reader_base_url: Option<String>,
     /// Roots under which non-admins may create private collections.
@@ -34,63 +28,33 @@ pub struct AppConfig {
     /// Explicit, loud opt-in for Basic-over-HTTP on a trusted LAN. Default off.
     #[serde(default)]
     pub allow_basic_over_http_lan: bool,
-    /// Outbox retention in days: rows older than this are pruned by the
-    /// background worker. Webhooks are off, so retention is purely
-    /// age-based; the newest row and any claimed (in-flight) row are
-    /// always kept (see `Db::prune_outbox`).
+    /// Outbox retention days (newest + in-flight rows kept).
     #[serde(default = "default_outbox_retention_days")]
     pub outbox_retention_days: u32,
-    /// SSE connection caps: every live `GET /api/v1/events` stream is one
-    /// task polling the DB every 250 ms, so unbounded streams are an
-    /// unbounded poll load. `sse_max_connections` bounds live streams
-    /// server-wide; `sse_max_connections_per_user` bounds one account's
-    /// (tab-hoard / reconnect-storm defense). Over-cap requests get a
-    /// 429 `rate_limited` problem response with `Retry-After: 5`.
+    /// SSE caps (global + per-user); over-cap → 429 + `Retry-After: 5`.
     #[serde(default = "default_sse_max_connections")]
     pub sse_max_connections: u32,
     #[serde(default = "default_sse_max_connections_per_user")]
     pub sse_max_connections_per_user: u32,
-    /// Managed-upload size cap in bytes (plan §12 item 5 / §11
-    /// quarantine flow). A single file larger than this answers 413
-    /// `payload_too_large` before any indexing. Default 500 MiB.
-    /// Must be > 0 and ≤ the formats hard cap (2 GB compressed).
+    /// Managed-upload cap (default 500 MiB; rejects → 413); must be > 0 and ≤ 2 GB.
     #[serde(default = "default_max_upload_bytes")]
     pub max_upload_bytes: u64,
-    /// Managed collection NAME that receives uploads + watched
-    /// imports (`collections.name`, not a uuid or path). When `None`
-    /// (default) the first writable managed collection for the
-    /// caller is used (alphabetical by name — see `upload_import`);
-    /// watched imports (no caller) fall back to the first managed
-    /// collection by name overall.
+    /// Managed collection NAME receiving uploads/watched; `None` → first writable (uploads) / first managed (watched).
     #[serde(default)]
     pub uploads_collection: Option<String>,
-    /// Watched import folder (optional, off by default). When set
-    /// and readable, the server polls it (`watched_poll_secs`) for
-    /// stable new files and imports them into the uploads
-    /// destination via the same quarantine flow as uploads.
+    /// Watched import folder (off by default; polls stable files via quarantine flow).
     #[serde(default)]
     pub watched_dir: Option<PathBuf>,
-    /// When true, watched source files are deleted after a
-    /// successful import (or a deduplicated skip). Default false:
-    /// copy, never move, for safety.
+    /// Delete watched source after import/dedupe (default false: copy, never move).
     #[serde(default)]
     pub watched_delete_on_import: bool,
-    /// Watched-dir poll interval in seconds (default 60 = the
-    /// plan's 1-minute poll; lower it for tests).
+    /// Watched poll interval (default 60 s).
     #[serde(default = "default_watched_poll_secs")]
     pub watched_poll_secs: u64,
-    /// Local semantic embeddings (Phase B full-text search). OFF by
-    /// default: FTS-only behaviour is byte-identical to Phase A. When
-    /// enabled, indexing embeddings run locally via the configured
-    /// model and `/api/v1/search/text` gains `semantic`/`hybrid` modes.
-    /// Model weights download on first use into
-    /// `<data_dir>/fastembed_cache` (first run needs network).
+    /// Local semantic embeddings (off by default: FTS-only); weights cached under data dir.
     #[serde(default)]
     pub embeddings: EmbeddingsConfig,
-    /// S3 endpoint defaults (ADR-0004 D4, Slice 1): region /
-    /// endpoint_url / force_path_style for the s3 backend. Carries
-    /// NO credentials (env-only AWS chain, never in config), and is
-    /// never contacted in this slice (shape validation only).
+    /// S3 endpoint defaults (region/endpoint/style); carries NO credentials (env-only chain).
     #[serde(default)]
     pub s3: S3Config,
 }
@@ -128,16 +92,7 @@ impl Default for EmbeddingsConfig {
     }
 }
 
-/// `[s3]` table of `config.toml` (ADR-0004 D4/D6, Slice 1; presigned
-/// downloads Slice 7).
-///
-/// Defaults are sensible for AWS: no forced endpoint (virtual-
-/// hosted style), no region override (AWS chain default),
-/// virtual-hosted addressing (`force_path_style = false`).
-/// Cloudflare R2 overrides both: `region = "auto"` and
-/// `endpoint_url = "https://<account>.r2.cloudflarestorage.com"`.
-/// Credentials are NEVER here: standard AWS env chain plus
-/// `LGL_S3_*` for endpoint/region/style only.
+/// `[s3]` table; credentials NEVER here (env chain only). R2: `region = "auto"` + `endpoint_url` override.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct S3Config {
     #[serde(default)]
@@ -146,16 +101,10 @@ pub struct S3Config {
     pub endpoint_url: Option<String>,
     #[serde(default)]
     pub force_path_style: bool,
-    /// Opt-in presigned downloads (Slice 7, ADR-0004 D1-B): when
-    /// `true`, s3-collection downloads answer `302` to a
-    /// short-lived presigned S3 URL (S3 serves the bytes, incl.
-    /// Range); local collections NEVER redirect. Default `false`:
-    /// the Slice 3 proxied path, byte-identical.
+    /// Opt-in presigned downloads (302 to short-lived S3 URL); local never redirects; default proxied.
     #[serde(default)]
     pub presigned_downloads: bool,
-    /// Presigned-URL lifetime in seconds (default 300 = 5 minutes;
-    /// SigV4 presigns cap at one week). A captured URL replays
-    /// until expiry even after logout/revocation — keep this short.
+    /// Presigned-URL lifetime (default 300); captured URL replays until expiry.
     #[serde(default = "default_presigned_ttl_secs")]
     pub presigned_ttl_secs: u64,
 }
@@ -372,24 +321,7 @@ impl AppConfig {
                 anyhow::bail!("unknown embeddings.model: {}", self.embeddings.model);
             }
         }
-        // [s3] shape validation only here. The D4 credential-chain
-        // fail-closed check ("an s3 collection exists but no
-        // credential chain resolves") CANNOT live here, without
-        // I/O:
-        // 1. `--check-config` never opens the database (it returns
-        //    before `Db::open` in `main`), and its trigger — "an s3
-        //    collection exists" — is only knowable from the database.
-        // 2. Resolving the AWS chain is not no-I/O either:
-        //    `aws_config::load_defaults` is itself lazy (parses env /
-        //    shared files), but verifying that the chain resolves
-        //    (`.provide()`) can reach IMDS over the network, and
-        //    checking env vars alone would false-positive on credentials
-        //    from files or IMDS.
-        // Slice 3 therefore runs the check at real startup, after
-        // `Db::open` (`crate::object_store::ensure_s3_credentials`,
-        // `s3` feature only), where the database is available and the
-        // same chain the client uses is resolved. `--check-config`
-        // stays I/O-free by design: shape validation only.
+        // s3 shape only; credential-chain check needs DB + resolves chain at real startup (see `ensure_s3_credentials`).
         if let Some(region) = self.s3.region.as_deref()
             && lgl_storage::validate_s3_region(Some(region)).is_err()
         {
@@ -400,11 +332,7 @@ impl AppConfig {
         {
             anyhow::bail!("s3.endpoint_url must be an http(s) URL with a host");
         }
-        // Shape only: the SigV4 presigner rejects TTLs over one
-        // week (`PresigningConfig`), and a zero TTL would mint
-        // already-dead URLs. The TTL is validated unconditionally
-        // (like `watched_poll_secs`): a mis-set zero is wrong even
-        // with presigned downloads off.
+        // TTL unconditionally (SigV4 caps at 1 week; zero mints dead URLs).
         if !(1..=604800).contains(&self.s3.presigned_ttl_secs) {
             anyhow::bail!("s3.presigned_ttl_secs must be 1..=604800");
         }

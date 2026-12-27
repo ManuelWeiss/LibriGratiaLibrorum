@@ -1,4 +1,4 @@
-//! S3 presigned-download contract tests (Slice 7, ADR-0004 D1-B).
+//! S3 presigned-download contract tests.
 //!
 //! Only compiled with the `s3` feature (D6) and run against a
 //! counting [`lgl_s3::FakeObjectStore`] whose `presign_get` is a

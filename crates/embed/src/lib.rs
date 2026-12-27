@@ -1,4 +1,4 @@
-//! Local embedding providers for semantic full-text search (Phase B).
+//! Local embedding providers for semantic full-text search.
 //!
 //! There are NO API embedding providers, ever (project rule): inference is
 //! always local. The real provider is nomic-embed-text-v1.5 via fastembed

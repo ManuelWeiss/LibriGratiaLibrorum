@@ -31,17 +31,12 @@ pub(crate) fn unauthenticated() -> Response {
     )
 }
 
-/// The one 404 every invisible-or-nonexistent object answers with:
-/// book detail, download, and cover are byte-identical, so probing an
-/// id cannot tell "exists but not yours" from "does not exist".
+/// The one 404 (invisible == nonexistent; probing cannot distinguish).
 pub(crate) fn not_found_response() -> Response {
     problem(StatusCode::NOT_FOUND, "not_found", "resource not found")
 }
 
-/// Authorized, but the bytes are not there (missing on disk / unreadable
-/// collection root / corrupt cache entry). 503 (not 404): the database
-/// authoritatively says the object is present, so its absence is a
-/// server-side inconsistency, never a caller-visible "not found".
+/// Authorized but bytes missing: 503 (DB says present) — never caller-visible "not found".
 pub(crate) fn file_unavailable() -> Response {
     problem(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -50,17 +45,12 @@ pub(crate) fn file_unavailable() -> Response {
     )
 }
 
-/// Visible to the caller but not writable by them (read-only access).
-/// Book existence is already authorized to be revealed by the detail
-/// read, so 403 here leaks nothing the caller cannot already see.
+/// Visible but not writable (existence already revealed by detail read).
 pub(crate) fn forbidden_response() -> Response {
     problem(StatusCode::FORBIDDEN, "forbidden", "not allowed")
 }
 
-/// A Calibre-locked field was targeted by an edit. The detail is
-/// generic (it names no book and no field) in both single and bulk
-/// edits, so the response cannot be used to probe locked fields of
-/// books the caller cannot edit.
+/// Calibre-locked field targeted (generic detail; names no book/field).
 pub(crate) fn locked_field_response() -> Response {
     problem(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -69,10 +59,7 @@ pub(crate) fn locked_field_response() -> Response {
     )
 }
 
-/// Bulk edit rejected because at least one listed book is not editable
-/// by the caller (invisible, nonexistent, hidden, or not writable).
-/// Generic detail: it never identifies which uuid failed, so a batch
-/// cannot be used as an existence oracle for invisible books.
+/// Bulk edit: ≥1 book not editable (generic; names no uuid — no existence oracle).
 pub(crate) fn not_editable_response() -> Response {
     problem(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -81,11 +68,7 @@ pub(crate) fn not_editable_response() -> Response {
     )
 }
 
-/// Collection scan rejected because the collection is visible but not
-/// writable by the caller. Generic detail following the bulk-edit
-/// [`not_editable_response`] precedent: it names no collection, so a
-/// scan attempt cannot be used as an oracle for collections the caller
-/// cannot write to (invisible collections are the identical 404).
+/// Scan on visible-but-not-writable collection (generic; names no collection).
 pub(crate) fn not_scannable_response() -> Response {
     problem(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -94,12 +77,7 @@ pub(crate) fn not_scannable_response() -> Response {
     )
 }
 
-/// Book move rejected: a listed book is visible but the caller lacks
-/// the required access (read on a source collection — or write on the
-/// destination) for it, or a file is not verifiably under the
-/// destination root. Generic detail following [`not_editable_response`]:
-/// it names no book, file, or collection, so a move attempt cannot be
-/// used as an existence oracle for invisible books.
+/// Book move rejected for access/placement (generic; names no book/file/collection).
 pub(crate) fn not_movable_response() -> Response {
     problem(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -108,11 +86,7 @@ pub(crate) fn not_movable_response() -> Response {
     )
 }
 
-/// `?provider=` names an unsupported metadata provider. A bogus value
-/// is never silently submitted to another provider, so the supported
-/// list is answered honestly here (the extension point for future
-/// providers, never 404). The detail names the value the caller sent
-/// (caller-supplied, not a secret) plus the supported list.
+/// Unsupported `provider` (bogus never forwarded; supported list echoed honestly).
 pub(crate) fn unknown_provider_response(provider: &str) -> Response {
     problem(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -121,10 +95,7 @@ pub(crate) fn unknown_provider_response(provider: &str) -> Response {
     )
 }
 
-/// The provider fetch failed (DNS/timeout/TLS/non-2xx/over-cap through
-/// the egress guard). Generic detail: the egress error (which may carry
-/// a redirect location or resolved address) is logged server-side,
-/// never echoed to the caller.
+/// Provider fetch failed (generic; egress error logged server-side only).
 pub(crate) fn provider_unavailable() -> Response {
     problem(
         StatusCode::BAD_GATEWAY,
@@ -133,11 +104,7 @@ pub(crate) fn provider_unavailable() -> Response {
     )
 }
 
-/// Move `mode` is not one of `"transfer"`, `"physical"`, `"copy"`
-/// (plan §2.2). A bogus mode is never silently submitted as another
-/// one, so the available modes are answered honestly here. The
-/// detail names the mode the caller sent (caller-supplied, not a
-/// secret).
+/// Move `mode` unsupported (bogus never submitted as another mode).
 pub(crate) fn unsupported_mode_response(mode: &str) -> Response {
     problem(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -148,12 +115,7 @@ pub(crate) fn unsupported_mode_response(mode: &str) -> Response {
     )
 }
 
-/// Batch shelf-add rejected because at least one listed book is not
-/// visible to the caller (invisible, nonexistent, or hidden). Generic
-/// detail: it never identifies which uuid failed, so a batch cannot be
-/// used as an existence oracle — the same rule as
-/// [`not_editable_response`] for bulk edits. The shelf itself is still
-/// the identical 404 for foreign/nonexistent uuids.
+/// Batch shelf-add: ≥1 book not visible (generic; names no uuid).
 pub(crate) fn not_addable_response() -> Response {
     problem(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -162,9 +124,7 @@ pub(crate) fn not_addable_response() -> Response {
     )
 }
 
-/// State-changing routes: a presented bearer token must carry the
-/// `write` scope (sessions carry full rights). Fails with the identical
-/// 401 as every other token failure, never a distinct write error.
+/// State-changing routes: bearer must carry `write` scope (identical 401 otherwise).
 pub(crate) fn require_write_scope(ctx: &lgl_auth::AuthnContext) -> Result<(), Response> {
     match &ctx.token_scopes {
         None => Ok(()),
@@ -173,10 +133,7 @@ pub(crate) fn require_write_scope(ctx: &lgl_auth::AuthnContext) -> Result<(), Re
     }
 }
 
-/// Extract a query parameter struct, mapping an extractor rejection to
-/// the uniform 400 `invalid_input` (same shape for every paginated
-/// listing; `log` is the `tracing::warn!` message, `message` the
-/// generic 400 detail).
+/// Extract a query struct → uniform 400 `invalid_input`.
 pub(crate) fn query_params<Q>(
     query: Result<Query<Q>, axum::extract::rejection::QueryRejection>,
     log: &'static str,
@@ -191,8 +148,7 @@ pub(crate) fn query_params<Q>(
     }
 }
 
-/// Extract a JSON request body, mapping an extractor rejection to the
-/// uniform 400 `invalid_input` (`log` is the warn message).
+/// Extract a JSON body → uniform 400 `invalid_input`.
 pub(crate) fn json_body<T>(
     body: Result<axum::Json<T>, axum::extract::rejection::JsonRejection>,
     log: &'static str,
@@ -216,12 +172,7 @@ pub(crate) fn parse_pagination(limit: Option<i64>, offset: Option<i64>) -> (i64,
     (limit, offset)
 }
 
-/// Unsatisfiable or unparsable single byte-range on the inline
-/// content endpoint (plan §12, slice 2). 416 carrying
-/// `Content-Range: bytes */total` plus `Accept-Ranges: bytes`, so a
-/// client can learn the size and retry without a range. The
-/// `problem+json` body follows the uniform shape (title
-/// `range_not_satisfiable`); the total is a length, not a secret.
+/// Unsatisfiable/unparsable range → 416 + `Content-Range: bytes */total`.
 pub(crate) fn range_not_satisfiable(total: u64) -> Response {
     let mut resp = problem(
         StatusCode::RANGE_NOT_SATISFIABLE,
@@ -240,10 +191,7 @@ pub(crate) fn range_not_satisfiable(total: u64) -> Response {
     resp
 }
 
-/// Uploaded file exceeds the configured `max_upload_bytes` cap
-/// (plan §12 item 5). Distinct from the uniform 400 `invalid_input`
-/// so clients can tell "too big, do not retry as-is" from "bad
-/// content" without probing sizes.
+/// Upload > `max_upload_bytes` → 413 `payload_too_large` (distinct from 400).
 pub(crate) fn payload_too_large() -> Response {
     problem(
         StatusCode::PAYLOAD_TOO_LARGE,
@@ -268,9 +216,7 @@ pub(crate) fn internal_error() -> Response {
     )
 }
 
-/// SSE connection caps reached (global / per-user live streams): the
-/// existing `rate_limited` problem shape plus `Retry-After: 5`, so
-/// clients back off instead of reconnect-looping into 429s.
+/// SSE caps reached → `rate_limited` + `Retry-After: 5`.
 pub(crate) fn sse_capacity_response() -> Response {
     let mut resp = problem(
         StatusCode::TOO_MANY_REQUESTS,

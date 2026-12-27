@@ -33,7 +33,7 @@ async fn handle_stable_batch_rejects_unknown_collection() {
 /// started (generation has to increase) and then exit on shutdown.
 /// Polls instead of sleeping fixed amounts. If notify is unavailable
 /// in some sandboxes the poll times out and this test fails loudly;
-/// the coverage must be kept (see report).
+/// the coverage must be kept.
 #[tokio::test]
 async fn watcher_scans_created_file_and_shuts_down() {
     let (_dir, db, root, cache, coll_id) = setup().await;

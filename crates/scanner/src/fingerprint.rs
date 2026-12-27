@@ -8,10 +8,9 @@ const HASH_CHUNK: usize = 1024 * 1024;
 /// The single fingerprint construction: `blake3(size_le ||
 /// head || tail?)`, rendered `"{size:x}:{hex}"`. `tail` is `None`
 /// when `size <= 64 KB`. Public so the S3 scan's ranged probes and
-/// the server's S3 write path (Slice 5 destination verify) reuse
-/// this exact Hasher sequence instead of re-implementing it —
-/// move detection compares fingerprints across backends, so the
-/// construction must not fork.
+/// the server's S3 write path reuse this exact Hasher sequence
+/// instead of re-implementing it — move detection compares
+/// fingerprints across backends, so the construction must not fork.
 pub fn fingerprint_hash(size: u64, head: &[u8], tail: Option<&[u8]>) -> String {
     let mut h = Hasher::new();
     h.update(&size.to_le_bytes());

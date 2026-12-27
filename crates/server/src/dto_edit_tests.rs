@@ -1,12 +1,6 @@
-//! `BookPatch` tri-state deserialization unit tests.
-//!
-//! The contract: missing key → `None` (keep), explicit `null` →
-//! `Some(None)` (clear), value → `Some(Some(v))` (set). Before
-//! `deserialize_opt_opt`, plain `Option<Option<T>>` collapsed `null`
-//! into `None`, so scalar-only clears arrived empty (400) and mixed
-//! clears silently kept the old value. These tests pin the split at
-//! the type level; the end-to-end clear behavior is in `edit_tests`
-//! and `bulk_edit_tests`.
+//! `BookPatch` tri-state deserialization unit tests: missing key →
+//! `None` (keep), explicit `null` → `Some(None)` (clear), value →
+//! `Some(Some(v))` (set). End-to-end clear behavior is in `edit_tests`.
 
 use crate::dto_edit::BookPatch;
 use crate::edit_validate::{patched_field_names, validate_patch};
